@@ -48,7 +48,7 @@ Mnemosyne transforms `.hprof` heap dumps into **actionable insights** — giving
 - Suitable for multi-gigabyte heap dumps
 - `mnemosyne-cli parse` and `mnemosyne-cli analyze` now accept `--mode auto|deep|overview`; `auto` flips to overview at 4 GiB by default and can be overridden with `MNEMOSYNE_OVERVIEW_AUTO_THRESHOLD`
 - Overview mode is a streaming, graph-free triage path with approximate shallow sizes only. Retained sizes, dominator data, and leak suspects remain deep-mode-only.
-- `mnemosyne-cli analyze` and `mnemosyne-cli leaks` both use graph-backed retained sizes when the object graph is available, then fall back to heuristics with provenance markers
+- `mnemosyne-cli analyze` and `mnemosyne-cli leaks` use graph-backed retained sizes; when no object graph can be built, leak suspects are reported as not available
 - `mnemosyne-cli analyze --group-by class|package|classloader|superclass` now renders graph-backed histogram tables with instance, shallow-size, and retained-size totals, plus an unreachable-object summary when full parsing succeeds
 - Optional investigation reports now hang off the same graph-backed path: `mnemosyne-cli analyze --threads --strings --collections --classloaders --duplicate-arrays --top-instances` adds per-thread retained-size views, duplicate-string analysis, duplicate primitive-array detection, collection waste inspection, classloader summaries, and top-instance ranking in one run
 - `--classloaders` now also detects cross-loader duplicate classes (MAT's "Duplicate Classes" report -- the classic Tomcat/Jetty/Spring hot-redeploy leak: same class name loaded by 2+ distinct classloaders) alongside the existing single-loader `potential_leaks` heuristic, plus a bounded parent-loader ancestor chain per loader
@@ -57,7 +57,7 @@ Mnemosyne transforms `.hprof` heap dumps into **actionable insights** — giving
 - `--top-n` and `--min-capacity` let you tune report depth and collection noise floor without changing the underlying analysis pipeline
 - Parse summaries and leak listings now render aligned terminal tables at the CLI boundary, with follow-up disclosure sections when width-bounded cells truncate long values
 - Parse summaries describe heap record categories by aggregate bytes/share/entries so the lightweight view does not imply class-level retained-size semantics
-- Authentic GC path finder now tries full `ObjectGraph` BFS first, then budget-limited parsing, then synthetic fallback when needed; `--all-paths [--by-class <class>] [--max-paths <n>]` enumerates every GC root path up to a shared budget instead of just the shortest one
+- GC paths come from a breadth-first search of the full `ObjectGraph`, or are reported as not available; `--all-paths [--by-class <class>] [--max-paths <n>]` enumerates every GC root path up to a shared budget instead of just the shortest one
 - `mnemosyne-cli analyze --by-referrer` ranks objects by incoming-reference count ("group by referrer"), and `mnemosyne-cli inspect <heap> --object-id <id> [--retain-field-data]` gives a focused single-object view (fields, refs in/out, dominator context) on the CLI/MCP, not just the UI
 - `analyze --threads` now resolves `ROOT_JAVA_FRAME` / `ROOT_JNI_LOCAL` GC roots into per-frame local-variable listings (`local:` / `jni-local:` lines)
 - `mnemosyne-cli snapshot save|load|list|rm` caches a parsed object graph + dominator tree to disk (keyed by heap SHA-256), and `--snapshot <hash-or-path>` / `--refresh` on `analyze`, `leaks`, `gc-path`, `inspect`, and `query` skip the binary parse entirely on a cache hit — parse-once-query-many for repeat triage, with no flags needed at all for silent auto-discovery
@@ -85,7 +85,7 @@ Mnemosyne transforms `.hprof` heap dumps into **actionable insights** — giving
   - HTTP client response leaks
   - ClassLoader leaks
   - Cache & collection leaks
-- `mnemosyne-cli analyze` and `mnemosyne-cli leaks` both attempt object-graph → dominator → retained-size analysis first, then fall back to heuristics with provenance markers when graph parsing is unavailable
+- `mnemosyne-cli analyze` and `mnemosyne-cli leaks` run object-graph → dominator → retained-size analysis; without an object graph they report leak suspects as not available
 - Graph-backed suspect ranking now scores leaks using retained/shallow ratio, accumulation-point detection, dominated-object counts, and short reference-chain context while preserving backward compatibility via optional response fields
 - AI explanations across `rules`, `stub`, and provider-backed modes
 - CLI-first leak conversation mode via `mnemosyne-cli chat <heap.hprof>`, with `/focus <leak-id>`, `/list`, `/help`, and `/exit`
@@ -410,18 +410,14 @@ Potential leaks:
 
   Leak: leak-usersession-1
     Description: Cache growing unbounded, cleanup thread blocked
-    Provenance:
-      [SYNTHETIC] generated from histogram heuristics
 
   Leak: leak-okhttp-1
     Description: Unclosed HTTP response bodies
-    Provenance:
-      [SYNTHETIC] generated from histogram heuristics
 ```
 
 Long leak IDs and class names stay recoverable even when the terminal table bounds cell width; Mnemosyne emits disclosure sections immediately after the table whenever truncation occurs.
 
-Tune the heuristics per run with `--leak-kind`. Repeat the flag (or provide a comma list) to emit one synthetic entry per requested category:
+Filter by kind with `--leak-kind`. Repeat the flag or provide a comma list:
 
 ```bash
 mnemosyne-cli leaks heap.hprof --leak-kind cache --leak-kind thread
@@ -433,9 +429,9 @@ Need to scope results to multiple namespaces? `--package` accepts comma-delimite
 mnemosyne-cli leaks heap.hprof --package com.example --package org.demo
 ```
 
-Under the hood Mnemosyne now filters real class stats with those package prefixes before it ever synthesizes candidates, which keeps the CLI/MCP output focused on the code you actually own.
+The package prefixes filter the suspects, which keeps the CLI/MCP output focused on the code you own.
 
-Both `mnemosyne-cli leaks` and `mnemosyne-cli analyze` now attempt graph-backed analysis first, then fall back to heuristics with explicit provenance when the heap dump lacks enough object-graph detail. `analyze` additionally surfaces dominator metrics and richer graph detail in its report output.
+Both `mnemosyne-cli leaks` and `mnemosyne-cli analyze` use graph-backed analysis. When a dump yields no object graph, leak suspects are reported as not available. `analyze` additionally surfaces dominator metrics and richer graph detail in its report output.
 
 When graph-backed analysis succeeds, `mnemosyne-cli analyze` can also print a grouped histogram (`--group-by class|package|classloader`), an unreachable-object summary, optional thread/string/collection/classloader/top-instance reports, and `mnemosyne-cli diff` augments the existing record-level comparison with class-level retained-size deltas.
 
@@ -513,7 +509,7 @@ GC path for 0x0000000033333333:
 #1 -> java.lang.Object [0x0000000033333333] via leakyField
 ```
 
-Mnemosyne now resolves GC paths by trying full `ObjectGraph` BFS first via `trace_on_object_graph()`, then a budget-limited `GcGraph`, and only then a synthetic path if the heap dump omits the needed records or exceeds the configured sampling budget.
+Mnemosyne resolves GC paths by a breadth-first search over the same roots and references as the dominator tree. An object with no path, or a dump with no object graph, is an error: no path is ever guessed.
 
 #### Full AI-powered analysis
 ```bash

@@ -65,7 +65,7 @@ mnemosyne-cli leaks heap.hprof --leak-kind cache --leak-kind thread
 Notes:
 
 - `leaks` attempts the graph-backed path first
-- if that path is unavailable, Mnemosyne falls back to heuristic output with provenance markers
+- if no object graph can be built, `leaks` fails and says leak suspects are not available
 - zero-result runs print `No leak suspects detected.` explicitly
 - there is no `--exclude-package` flag
 

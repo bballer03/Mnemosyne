@@ -157,8 +157,8 @@ Behavior:
 
 - `min_severity` feeds `leaks`, `analyze`, `explain`, and MCP analysis surfaces unless a command-level override is passed
 - `min_severity` also feeds `mnemosyne-cli chat` startup; chat analyzes once with those same filters and either shows the top-3 shortlist or an explicit healthy-heap context when nothing survives filtering
-- `packages` acts as an allow-list when real class names are available and still shapes fallback leak synthesis when the graph-backed path cannot provide enough detail
-- `leak_types` restricts both the real leak list and the fallback synthetic list
+- `packages` acts as an allow-list when real class names are available
+- `leak_types` restricts the leak list
 
 Supported leak kinds:
 

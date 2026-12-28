@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q8 (2026-12-29) What a dump with no object graph returns (P0-08)
+`leaks`, `explain`, `chat`, `fix`, `detect_leaks` and `create_ai_session` used to
+answer with leaks guessed from record statistics. **Choice:** they now fail with
+"leak suspects are not available"; `analyze` still succeeds, with no leaks and a
+note saying why. `gc-path` also fails (exit 8) instead of inventing a path, and
+no longer stops at depth 6 by default. **Reason:** an empty list would read as
+"no leaks", and CLAUDE.md forbids guessing.
+Answer:
+
 ## Q7 (2026-12-29) Dumps that hold two heap snapshots
 MAT refuses three of its test dumps unless told which heap snapshot to read.
 **Choice:** the harness compares against the first (`#1`). **Reason:** it is

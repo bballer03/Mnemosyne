@@ -605,13 +605,11 @@ Find a path from an object to a GC root.
 }
 ```
 
-The implementation tries, in order:
-
-1. full `ObjectGraph` BFS
-2. budget-limited fallback graph parsing
-3. synthetic path construction from summary data
-
-Synthetic or fallback paths are labeled in `provenance`.
+The path comes from a breadth-first search over the same roots and references as
+the dominator tree, with no depth limit unless `max_depth` is given. An unknown
+object id, an object with no path, or a dump with no object graph is an error.
+A path is never guessed. `field` is absent when the name of a reference is not
+known (array elements, static fields, graphs loaded from a snapshot).
 
 ## `create_ai_session`
 
