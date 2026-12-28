@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q6 (2026-12-29) What proves the harness row (P0-03)
+The harness cannot show "equal" until the P0 fixes land. **Choice:** marked it
+verified on a real run, with MAT's numbers cross-checked against
+`jmap -histo:live` (Node, HashMap$Node and Object[] equal; byte[] and String
+within 0.2%; int[] differs, 519 in MAT against 1147 in jmap, cause not checked).
+**Reason:** its job is to report differences correctly. It is a one-line revert.
+Answer:
+
 ## Q5 (2026-12-29) Eclipse workspace left in the repo root
 An untracked `workspace/` folder (56 bytes, from a MAT run before this loop) was
 in the tree. **Choice:** committed to branch `parity/parked-2026-12-29` (local,

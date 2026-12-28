@@ -4,11 +4,11 @@ NEXT: BUILD phase=0
 # Now
 
 **Phase:** 0 Truth
-**Current row:** P0-03 (differential harness against MAT)
-**Next three rows:** P0-04, P0-01, P0-02
+**Current row:** P0-04 (reference dump set)
+**Next three rows:** P0-01, P0-02, P0-05
 **Blocked:** none
 
 ## Last session
-- SETUP done: claims A to D reproduced on JDK 21 (ledger notes), docs archived, rules in CLAUDE.md.
-- Not re-checked: the 213,680 to 1,670 figure and the 78.6 GB figure (they need the P0-01/02 fixes).
-- MAT headless works: `../mat-app/ParseHeapDump.sh <copy of dump> -data <tmp dir> -command=histogram -format=csv -unzip org.eclipse.mat.api:query` (writes index files beside the dump).
+- P0-03 verified: `scripts/parity/diff.py DUMP...` (needs `cargo build --release -p mnemosyne-cli`; exit 1 means differences).
+- It reports many differences today; those are the P0 rows. P0-04 should give it a generated dump set (inheritance, statics, weak refs).
+- MAT reuses its indexes, so extra queries on a parsed dump take seconds; `show_retained_set <class>` gives a class's retained size.

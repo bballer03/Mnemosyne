@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Compare Mnemosyne with Eclipse MAT on the same heap dumps.
+
+Usage: scripts/parity/diff.py DUMP.hprof [DUMP.hprof ...]
+
+Each dump is copied to a temporary directory first, because both tools write
+files beside the dump. MAT is taken from $MAT_HOME (default ../mat-app) and
+Mnemosyne from $MNEMOSYNE_BIN (default target/release/mnemosyne-cli).
+
+Exit status: 0 everything equal, 1 differences, 2 a tool failed.
+"""
+
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+MAT = Path(os.environ.get("MAT_HOME", REPO.parent / "mat-app")) / "ParseHeapDump.sh"
+BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"))
+
+# MAT cuts query output at a UI preference unless told otherwise.
+NO_LIMIT = 100_000_000
+TOP = 10  # classes and dominator tree entries whose retained size is checked
+SHOWN = 15  # differences printed per section
+
+PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double".split()))
+
+
+class ToolError(RuntimeError):
+    pass
+
+
+def java_name(name):
+    """`[Ljava/lang/Object;` -> `java.lang.Object[]`."""
+    element = name.lstrip("[")
+    depth = len(name) - len(element)
+    if depth:
+        element = element[1:-1] if element.startswith("L") else PRIMITIVES.get(element, element)
+    return element.replace("/", ".") + "[]" * depth
+
+
+def csv_rows(text):
+    rows = list(csv.reader(io.StringIO(text)))
+    return rows[1:]
+
+
+def parse_histogram(text):
+    """{class name: (objects, shallow)}; same-named classes of two loaders are summed."""
+    table = {}
+    for row in csv_rows(text):
+        objects, shallow = table.get(row[0], (0, 0))
+        table[row[0]] = (objects + int(row[1]), shallow + int(row[2]))
+    return table
+
+
+def parse_dominators(text):
+    """[(address, retained)] for the top level of MAT's dominator tree."""
+    return [
+        (int(re.search(r"@ (0x[0-9a-f]+)", row[0]).group(1), 16), int(row[2]))
+        for row in csv_rows(text)
+    ]
+
+
+def our_histogram(report):
+    table = {}
+    for entry in report["histogram"]["entries"]:
+        name = java_name(entry["key"])
+        objects, shallow, retained = table.get(name, (0, 0, 0))
+        table[name] = (
+            objects + entry["instance_count"],
+            shallow + entry["shallow_size"],
+            retained + entry["retained_size"],
+        )
+    return table
+
+
+def non_java_names(report):
+    return sum(e["key"] != java_name(e["key"]) for e in report["histogram"]["entries"])
+
+
+def diff_totals(mat, report):
+    """[(what, MAT, Mnemosyne)] for the object count and the used heap."""
+    ours = our_histogram(report)
+    pairs = [
+        ("objects", sum(n for n, _ in mat.values()), report["summary"]["total_objects"]),
+        ("shallow bytes", sum(s for _, s in mat.values()), sum(v[1] for v in ours.values())),
+    ]
+    return [p for p in pairs if p[1] != p[2]]
+
+
+def diff_histogram(mat, report):
+    """[(class, MAT (objects, shallow), ours)], biggest shallow difference first."""
+    ours = {name: v[:2] for name, v in our_histogram(report).items()}
+    rows = [
+        (name, mat.get(name), ours.get(name))
+        for name in mat.keys() | ours.keys()
+        if mat.get(name) != ours.get(name)
+    ]
+    return sorted(rows, key=lambda r: (-abs((r[1] or (0, 0))[1] - (r[2] or (0, 0))[1]), r[0]))
+
+
+def diff_dominators(mat, report):
+    """[(address, MAT retained, ours or None)] for MAT's top entries."""
+    ours = {
+        int(d["object_id"], 16): d["retained_size"]
+        for d in report["graph"]["dominators"]
+        if d["immediate_dominator"] is None
+    }
+    return [(a, r, ours.get(a)) for a, r in mat if ours.get(a) != r]
+
+
+def run(command, log):
+    with open(log, "w") as out:
+        status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT).returncode
+    if status:
+        raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
+
+
+def mat_query(dump, command, limit=NO_LIMIT):
+    """Run one MAT query and return its CSV. Later calls reuse MAT's indexes."""
+    work = dump.parent
+    shutil.rmtree(work / f"{dump.stem}_Query", ignore_errors=True)
+    run(
+        [str(MAT), str(dump), "-data", str(work / "workspace"), f"-command={command}",
+         "-format=csv", "-unzip", f"-limit={limit}", "org.eclipse.mat.api:query"],
+        work / "mat.log",
+    )
+    found = list((work / f"{dump.stem}_Query").rglob("*.csv"))
+    if len(found) != 1:
+        raise ToolError(f"MAT gave no table for {command!r}:\n{(work / 'mat.log').read_text()[-2000:]}")
+    return found[0].read_text()
+
+
+def compare(source, work):
+    dump = work / "dump.hprof"
+    shutil.copyfile(source, dump)
+
+    out = work / "mnemosyne.json"
+    run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh",
+         "--output-file", str(out)], work / "mnemosyne.log")
+    report = json.loads(out.read_text())
+
+    mat = parse_histogram(mat_query(dump, "histogram"))
+    ours = our_histogram(report)
+
+    # A class's retained size is the retained set of all its instances.
+    largest = sorted(mat, key=lambda n: -mat[n][1])[:TOP]
+    claimed = sorted(ours, key=lambda n: -ours[n][2])[:TOP]
+    retained = []
+    for name in sorted(set(largest) | (set(claimed) & set(mat))):
+        table = parse_histogram(mat_query(dump, f"show_retained_set {name}"))
+        expected = sum(s for _, s in table.values())
+        actual = ours[name][2] if name in ours else None
+        if expected != actual:
+            retained.append((name, expected, actual))
+
+    dominators = parse_dominators(mat_query(dump, "dominator_tree", limit=TOP))
+
+    print(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
+    sections = [
+        ("totals (MAT, Mnemosyne)", diff_totals(mat, report)),
+        ("histogram (objects, shallow)", diff_histogram(mat, report)),
+        ("class retained size", retained),
+        (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
+    ]
+    different = 0
+    for title, rows in sections:
+        print(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
+        for name, expected, actual in rows[:SHOWN]:
+            print(f"    {name}: MAT {expected} / Mnemosyne {actual}")
+        different += len(rows)
+    bad_names = non_java_names(report)
+    print(f"  class names not in Java form: {bad_names}")
+    return different + bad_names
+
+
+def main(dumps):
+    if not dumps:
+        print(__doc__, file=sys.stderr)
+        return 2
+    different = 0
+    for source in map(Path, dumps):
+        with tempfile.TemporaryDirectory(prefix="parity-") as work:
+            try:
+                different += compare(source, Path(work))
+            except (ToolError, OSError) as error:
+                print(f"== {source}: {error}", file=sys.stderr)
+                return 2
+    return 1 if different else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
