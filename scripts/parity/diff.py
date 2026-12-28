@@ -34,6 +34,18 @@ FIRST_SNAPSHOT = "#1"
 TOP = 10  # classes and dominator tree entries whose retained size is checked
 SHOWN = 15  # differences printed per section
 
+SAMPLE = 3  # instances of each class below whose field values are checked
+# Classes with inherited fields, to check that instances are decoded in file order.
+# `x.@` is the address of a reference, `toString(x)` the text of a string. Leaf
+# declares `name` again: MAT's OQL gives the inherited one, so it is not asked.
+FIELD_CHECKS = {
+    "DumpSet$Leaf": ["baseLong", "baseByte", "middleShort", "flag", "letter", "value",
+                     "baseRef.@", "middleRef.@", "leafRef.@"],
+    "DumpSet$Empty": ["baseLong", "baseByte", "baseRef.@", "toString(name)"],
+    "java.util.ArrayList": ["size", "modCount", "elementData.@"],
+    "java.util.LinkedHashMap": ["size", "modCount", "threshold", "head.@", "tail.@", "table.@"],
+}
+
 PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double".split()))
 
 
@@ -83,6 +95,65 @@ def our_histogram(report):
             retained + entry["retained_size"],
         )
     return table
+
+
+def field_query(name, fields):
+    columns = ["s.@objectAddress"]
+    for field in fields:
+        if field.endswith(".@"):
+            columns.append(f"s.{field[:-2]}.@objectAddress")
+        elif field.startswith("toString("):
+            columns.append(f"toString(s.{field[9:-1]})")
+        else:
+            columns.append(f"s.{field}")
+    return f'oql "SELECT {', '.join(columns)} FROM {name} s"'
+
+
+def field_value(field, text):
+    """One form for a value as MAT prints it and as `inspect` prints it."""
+    if field.startswith("toString("):
+        return text.removeprefix('"').removesuffix('"')
+    if text in ("", "null"):
+        return None
+    if field.endswith(".@"):
+        return int(text, 0)
+    if text in ("true", "false") or field == "letter":
+        return text
+    return float(text) if "." in text or "E" in text else int(text)
+
+
+def diff_fields(dump, classes):
+    """[(instance and field, MAT, ours)] for a few instances of FIELD_CHECKS."""
+    rows = []
+    for name, fields in FIELD_CHECKS.items():
+        if name not in classes:
+            continue
+        for row in csv_rows(mat_query(dump, field_query(name, fields), limit=SAMPLE)):
+            address = hex(int(row[0]))
+            out = dump.parent / "inspect.json"
+            with open(out, "w") as stdout:
+                status = subprocess.run(
+                    [str(BIN), "inspect", str(dump), "--object-id", address,
+                     "--retain-field-data", "--format", "json"],
+                    stdout=stdout, stderr=subprocess.PIPE, text=True)
+            if status.returncode:
+                rows.append((f"{name} {address}", "found", status.stderr.strip()[-200:]))
+                continue
+            ours = {}
+            for entry in json.loads(out.read_text()).get("fields") or []:
+                # The first field of a name is the one the class itself declares.
+                ours.setdefault(entry["name"], entry["value"])
+            for field, text in zip(fields, row[1:]):
+                key = field[9:-1] if field.startswith("toString(") else field.removesuffix(".@")
+                expected = field_value(field, text)
+                try:
+                    # MAT gives null for a field this JDK's class does not have.
+                    actual = field_value(field, ours.get(key, "null"))
+                except ValueError:
+                    actual = f"unreadable: {ours.get(key)!r}"
+                if expected != actual:
+                    rows.append((f"{name} {address} {field}", expected, actual))
+    return rows
 
 
 def without_graph(report):
@@ -151,6 +222,8 @@ def mat_query(dump, command, limit=NO_LIMIT, snapshot=None):
     if len(found) == 1:
         return found[0].read_text()
     log = (work / "mat.log").read_text()
+    if "OQLQuery$OQLTextResult" in log:
+        return ""  # MAT writes no table for an OQL query with no rows.
     if snapshot is None and "Multiple heap dump snapshots" in log:
         return mat_query(dump, command, limit, FIRST_SNAPSHOT)
     raise ToolError(f"MAT gave no table for {command!r}:\n{log[-2000:]}")
@@ -187,6 +260,7 @@ def compare(source, work):
         ("histogram (objects, shallow)", diff_histogram(mat, report)),
         ("class retained size", retained),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
+        ("instance field values", diff_fields(dump, mat)),
     ]
     if no_graph:
         print("  Mnemosyne built no object graph for this dump")

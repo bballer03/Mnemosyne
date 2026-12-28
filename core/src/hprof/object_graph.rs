@@ -323,8 +323,8 @@ fn class_field_layout(
             return;
         };
 
-        collect(classes, class_info.super_class_id, fields);
         fields.extend(class_info.instance_fields.iter().cloned());
+        collect(classes, class_info.super_class_id, fields);
     }
 
     let mut fields = Vec::new();
@@ -444,10 +444,11 @@ mod tests {
     }
 
     fn encode_test_field_data() -> Vec<u8> {
+        // HPROF order: the class's own fields, then the inherited ones.
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&42i32.to_be_bytes());
         bytes.extend_from_slice(&0x99u64.to_be_bytes());
         bytes.push(1);
+        bytes.extend_from_slice(&42i32.to_be_bytes());
         bytes
     }
 
@@ -612,11 +613,11 @@ mod tests {
 
         let fields = read_all_fields(&object, &graph.classes, 8);
         assert_eq!(fields.len(), 3);
-        assert_eq!(fields[0], ("count".into(), FieldValue::Int(42)));
         assert_eq!(
-            fields[1],
+            fields[0],
             ("next".into(), FieldValue::ObjectRef(Some(0x99)))
         );
-        assert_eq!(fields[2], ("active".into(), FieldValue::Boolean(true)));
+        assert_eq!(fields[1], ("active".into(), FieldValue::Boolean(true)));
+        assert_eq!(fields[2], ("count".into(), FieldValue::Int(42)));
     }
 }

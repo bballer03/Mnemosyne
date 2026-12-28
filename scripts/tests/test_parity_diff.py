@@ -64,6 +64,13 @@ class ParityDiffTest(unittest.TestCase):
         self.assertEqual(diff.diff_dominators([(1, 2)], fixed), [(1, 2, None)])
         self.assertEqual(len(diff.diff_histogram(self.mat, fixed)), 2)
 
+    def test_field_values_of_both_tools_take_one_form(self):
+        self.assertEqual(diff.field_value("ref.@", "4027585848"),
+                         diff.field_value("ref.@", "0x00000000f0101538"))
+        self.assertIsNone(diff.field_value("ref.@", "null"))
+        self.assertEqual(diff.field_value("toString(name)", '"leaf"'), "leaf")
+        self.assertEqual(diff.field_value("value", "4"), diff.field_value("value", "4.0"))
+
 
 if __name__ == "__main__":
     unittest.main()

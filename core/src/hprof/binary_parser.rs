@@ -110,7 +110,7 @@ struct RawFieldDescriptor {
 struct ParserState {
     graph: ObjectGraph,
     raw_classes: HashMap<ClassId, RawClassInfo>,
-    /// Cache of fully-resolved field layouts (super fields first).
+    /// Cache of fully-resolved field layouts, in instance dump order.
     layout_cache: HashMap<ClassId, Vec<RawFieldDescriptor>>,
     retain_field_data: bool,
 }
@@ -610,7 +610,7 @@ fn parse_instance_dump<R: Read>(
     let class_id = read_id(reader, id_size)?;
     let data_len = reader.read_u32::<BigEndian>()?;
 
-    // Resolve full field layout (inherited fields first).
+    // Resolve full field layout, inherited fields included.
     let layout = resolve_layout(&state.raw_classes, &mut state.layout_cache, class_id);
 
     let mut references = Vec::new();
@@ -821,21 +821,12 @@ fn resolve_layout(
     }
 
     let raw = raw_classes.get(&class_id)?;
-    let mut fields = Vec::new();
-
-    // Recurse into superclass first.
+    // HPROF instance data holds the class's own fields, then its superclass's.
+    let mut fields = raw.instance_fields.clone();
     if raw.super_class_id != 0 {
         if let Some(super_fields) = resolve_layout(raw_classes, cache, raw.super_class_id) {
             fields.extend(super_fields);
         }
-    }
-
-    // Append this class's own fields.
-    for f in &raw.instance_fields {
-        fields.push(RawFieldDescriptor {
-            name_string_id: f.name_string_id,
-            field_type: f.field_type,
-        });
     }
 
     cache.insert(class_id, fields.clone());
@@ -1112,6 +1103,42 @@ mod tests {
         let obj3 = graph.objects.get(&0x2003).expect("0x2003 should exist");
         assert_eq!(obj3.class_id, 0x200);
         assert!(obj3.references.is_empty());
+    }
+
+    #[test]
+    fn instance_data_holds_own_fields_before_inherited_ones() {
+        use crate::hprof::{read_field, test_fixtures::HeapDumpBuilder, FieldValue};
+
+        let mut heap = HeapDumpBuilder::new(8);
+        heap.add_class_dump(0x100, 0, 4, &[(1, field_types::INT)]);
+        heap.add_class_dump(0x200, 0x100, 12, &[(2, field_types::OBJECT)]);
+        let mut data = 0x2002u64.to_be_bytes().to_vec();
+        data.extend_from_slice(&42i32.to_be_bytes());
+        heap.add_instance_dump(0x2001, 0x200, &data);
+        let mut builder = HprofBuilder::new(8);
+        builder
+            .add_string(1, "count")
+            .add_string(2, "next")
+            .add_heap_dump(heap.build());
+
+        let graph = parse_hprof_with_options(
+            &builder.build(),
+            ParseOptions {
+                retain_field_data: true,
+            },
+        )
+        .expect("parse should succeed");
+        let object = &graph.objects[&0x2001];
+
+        assert_eq!(object.references, vec![0x2002]);
+        assert_eq!(
+            read_field(object, &graph.classes, "next", 8),
+            Some(FieldValue::ObjectRef(Some(0x2002)))
+        );
+        assert_eq!(
+            read_field(object, &graph.classes, "count", 8),
+            Some(FieldValue::Int(42))
+        );
     }
 
     #[test]
