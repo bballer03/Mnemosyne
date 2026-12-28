@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Compare two dumps</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<nav aria-label="Results" style="display: flex; align-items: stretch; height: 34px; background: var(--pan); border-bottom: 1px solid var(--line)">
+<a href="Overview.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Overview</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Histogram</a>
+<a href="Dominators.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Dominator tree</a>
+<a href="Compare.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); background: var(--bg); box-shadow: inset 0 2px 0 var(--acc); font-weight: 500">Compare</a>
+<button aria-label="New query tab" style="width: 38px; color: var(--mut); font-size: 17px">+</button>
+</nav>
+<div style="flex: 1; display: flex; min-height: 0">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; flex-wrap: wrap; gap: 18px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line)"><span><span style="color: var(--mut)">Before</span> <span class="m">orders-api-0600.hprof</span></span><button aria-label="Swap before and after" style="color: var(--mut)">⇄</button><span><span style="color: var(--mut)">After</span> <span class="m">orders-api-oom.hprof</span></span><div style="display: flex; align-items: center; gap: 8px"><span style="color: var(--mut)">Show</span><button style="font-weight: 500; box-shadow: 0 1px 0 var(--acc)">Difference</button><button style="color: var(--mut)">Percent</button><button style="color: var(--mut)">Both values</button></div><button style="margin-left: auto; color: var(--mut)">Export</button></div>
+<table class="t m" style="">
+<thead><tr><th scope="col" style="width: 34%; text-align: left">Class</th><th scope="col" style="width: 13%; text-align: right">Objects before</th><th scope="col" style="width: 13%; text-align: right">Objects after</th><th scope="col" style="width: 13%; text-align: right">Difference</th><th scope="col" style="width: 27%; text-align: right">Shallow difference, MB ↓</th></tr></thead>
+<tbody>
+<tr><th scope="row"><i>java.util.</i>HashMap$Node</th><td style="text-align: right">3,811,540</td><td style="text-align: right">9,640,212</td><td style="text-align: right">+5,828,672</td><td style="text-align: right"><b style="width: 180px"></b>+177.9</td></tr>
+<tr><th scope="row"><i>com.acme.orders.</i>LineItem</th><td style="text-align: right">1,648,030</td><td style="text-align: right">4,721,768</td><td style="text-align: right">+3,073,738</td><td style="text-align: right"><b style="width: 170px"></b>+117.3</td></tr>
+<tr><th scope="row"><i>java.math.</i>BigDecimal</th><td style="text-align: right">1,648,112</td><td style="text-align: right">4,721,900</td><td style="text-align: right">+3,073,788</td><td style="text-align: right"><b style="width: 170px"></b>+117.3</td></tr>
+<tr><th scope="row"><i>java.lang.</i>String</th><td style="text-align: right">3,020,118</td><td style="text-align: right">8,112,604</td><td style="text-align: right">+5,092,486</td><td style="text-align: right"><b style="width: 168px"></b>+116.6</td></tr>
+<tr class="s"><th scope="row"><i>com.acme.orders.</i>Order</th><td style="text-align: right">412,008</td><td style="text-align: right">1,180,442</td><td style="text-align: right">+768,434</td><td style="text-align: right"><b style="width: 60px"></b>+41.0</td></tr>
+<tr><th scope="row"><i>java.time.</i>LocalDateTime</th><td style="text-align: right">561,204</td><td style="text-align: right">1,622,318</td><td style="text-align: right">+1,061,114</td><td style="text-align: right"><b style="width: 35px"></b>+24.3</td></tr>
+<tr><th scope="row"><i>java.util.</i>ArrayList</th><td style="text-align: right">421,900</td><td style="text-align: right">1,196,084</td><td style="text-align: right">+774,184</td><td style="text-align: right"><b style="width: 26px"></b>+17.7</td></tr>
+<tr><th scope="row"><i>com.acme.payments.</i>PaymentAttempt</th><td style="text-align: right">412,870</td><td style="text-align: right">412,870</td><td style="text-align: right">0</td><td style="text-align: right">0.0</td></tr>
+<tr><th scope="row"><i>java.util.</i>UUID</th><td style="text-align: right">41,310</td><td style="text-align: right">36,902</td><td style="text-align: right">−4,408</td><td style="text-align: right">−0.1</td></tr>
+<tr><th scope="row"><i>com.acme.http.</i>RequestContext</th><td style="text-align: right">58,114</td><td style="text-align: right">41,207</td><td style="text-align: right">−16,907</td><td style="text-align: right">−1.0</td></tr>
+</tbody>
+</table>
+<div style="padding: 18px 14px; color: var(--mut); max-width: 640px">The heap grew from 1,008.3 MB to 1,842.6 MB in 15 hours. Order, LineItem and BigDecimal grew together, so look at what holds the orders.</div>
+</main>
+</div>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>10 of 18,402 classes shown · 1 selected</span><span style="margin-left: auto">Matched by class name and class loader</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

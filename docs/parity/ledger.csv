@@ -1,0 +1,104 @@
+id,phase,area,capability,mat_reference,today,status,evidence,notes
+P0-01,0,truth,Decode instance fields in HPROF order (own class first then superclasses),org.eclipse.mat.hprof HprofRandomAccessParser,wrong,todo,,resolve_layout() in core/src/hprof/binary_parser.rs puts superclass fields first. ArrayList.elementData decodes to garbage
+P0-02,0,truth,Class objects are graph nodes; static fields plus superclass and class loader are edges,org.eclipse.mat.hprof Pass1Parser + Pass2Parser,wrong,todo,,static_references is parsed and never read. Objects held by a static are reported unreachable
+P0-03,0,truth,Differential harness: run MAT headless and Mnemosyne on the same dump and diff the tables,tasks/batch.dita + reference/inspections/query_report.dita,missing,todo,,Nothing else may be marked verified before this row is
+P0-04,0,truth,Reference dump set from a small Java generator plus MAT's own test dumps read from the sibling clone,org.eclipse.mat.tests/dumps,missing,todo,,Existing 467 core unit tests pass with either field order so synthetic fixtures are not enough
+P0-05,0,truth,Shallow sizes: headers and alignment and compressed oops for instances and arrays,org.eclipse.mat.hprof Pass1Parser + HprofParserHandlerImpl,wrong,todo,,Arrays have no header and always use 8-byte references on 64-bit dumps
+P0-06,0,truth,Primitive arrays get their real class (byte[] int[] ...),histogram,wrong,todo,,All shown together as <unknown>
+P0-07,0,truth,Group retained size is the retained set of the group and not the sum of nested members,concepts/shallowretainedheap.dita,wrong,todo,,60000-node linked list shows 78.6 GB retained on a 14 MB dump once P0-01 and P0-02 are fixed
+P0-08,0,truth,Never show an invented GC path or a heuristic leak as a result,path2gc,wrong,todo,,build_synthetic_path() returns HEAP_DUMP_SEGMENT$Holder for a real object. Return a plain not-found instead
+P0-09,0,truth,One object count everywhere,heap_dump_overview,wrong,todo,,Same dump reports 42579 / 21444 / 235124 in different places
+P0-10,0,truth,Java style class names (java.lang.String and byte[]) in every output,histogram,partial,todo,,CLI prints java/lang/String and [Ljava/lang/Object;
+P0-11,0,truth,Snapshot cache is invalidated when the parser or graph code changes,n/a,wrong,todo,,Cache is reused after a parser fix so old wrong numbers survive. Needs --refresh today
+P0-12,0,truth,Unreachable objects removed by default with an option to keep them,-keep_unreachable_objects,partial,todo,,
+P0-13,0,truth,README algorithm claims match the code,n/a,wrong,todo,,Docs say Lengauer-Tarjan. Code calls petgraph simple_fast which is a different algorithm
+P1-01,1,engine,Dense u32 object ids with compact outbound and inbound reference arrays,org.eclipse.mat.parser index,missing,todo,,Today one HashMap entry with two Vecs per object plus a petgraph copy
+P1-02,1,engine,On-disk index written once and memory-mapped on reopen,org.eclipse.mat.parser index files,partial,todo,,Replaces today's serialized snapshot cache
+P1-03,1,engine,Read field values lazily from the dump by offset,HprofRandomAccessParser,missing,todo,,Replaces --retain-field-data and its reparse
+P1-04,1,engine,Dominator tree and retained sizes on the compact graph,dominator_tree,partial,todo,,
+P1-05,1,engine,Snapshot API: the only way features read the heap,org.eclipse.mat.snapshot.ISnapshot,missing,todo,,
+P1-06,1,engine,ObjectSet: every row in every result can yield the objects it stands for,IContextObject + IContextObjectSet + IHeapObjectArgument,missing,todo,,The idea that makes MAT useful
+P1-07,1,engine,Query registry: name + category + typed arguments + accepted input,@CommandName @Argument + QueryRegistry,missing,todo,,CLI + MCP + UI menus all generated from it
+P1-08,1,engine,Result types: table / tree / text / composite with typed columns and paging,IResultTable + IResultTree,missing,todo,,
+P1-09,1,engine,Column operations in the engine: sort / filter / totals / group,reference/workbench.dita,partial,todo,,
+P1-10,1,engine,Local server mode so the real UI runs in a browser against a real dump,n/a,missing,todo,,Binds to 127.0.0.1 with a token. Needed to test the UI without packaging
+P1-11,1,engine,Open .hprof.gz directly,org.eclipse.mat.hprof SeekableStream,missing,todo,,Fails today with invalid header
+P1-12,1,engine,Dumps with several heaps inside: list them and choose one,-snapshot_identifier,unchecked,todo,,
+P1-13,1,engine,Progress and cancel for parse and every query,IProgressListener,partial,todo,,
+P2-01,2,workbench,New shell: tabs + side inspector + status bar replacing the stacked panels,HeapEditor + MultiPaneEditor,missing,todo,,No histogram row is visible at 1440x900 today
+P2-02,2,workbench,Virtualized table and tree with sort + regex filter row + totals row + resizable columns,reference/workbench.dita,missing,todo,,
+P2-03,2,workbench,Right-click menu on any row built from the query registry,reference/selectingqueries.dita,missing,todo,,No context menu exists anywhere in the UI
+P2-04,2,workbench,Results open as new tabs with a navigation history,NavigatorView,missing,todo,,
+P2-05,2,workbench,Command palette and argument dialog for any query,QueryBrowser,missing,todo,,
+P2-06,2,workbench,Keyboard: arrows + enter + copy + find + open by address,OpenObjectByIdAction,missing,todo,,
+P2-07,2,overview,Heap overview with details and biggest objects,OverviewPane + pie_biggest_objects + heap_dump_overview,partial,todo,,
+P2-08,2,histogram,Class histogram with filter + grouping by package / superclass / class loader,histogram,partial,todo,,
+P2-09,2,histogram,Calculate retained size for selected rows: estimate and precise,HistogramPane,missing,todo,,
+P2-10,2,objects,List objects with outgoing references as an expandable tree,list_objects,partial,todo,,
+P2-11,2,objects,List objects with incoming references as an expandable tree,list_objects -inbound,partial,todo,,
+P2-12,2,objects,Show objects by class: outgoing and incoming,class_references,missing,todo,,
+P2-13,2,objects,Inspector follows the selection: statics + attributes + class hierarchy + value,InspectorView,partial,todo,,
+P2-14,2,dominators,Dominator tree as objects or grouped by class / class loader / package,dominator_tree + DominatorPane,partial,todo,,
+P2-15,2,dominators,Open selected objects in the dominator tree,show_dominator_tree,missing,todo,,
+P2-16,2,dominators,Immediate dominators with skip pattern,immediate_dominators,missing,todo,,
+P2-17,2,paths,Path to GC roots with next path on demand,path2gc,wrong,todo,,See P0-08
+P2-18,2,paths,Exclude weak / soft / phantom references or custom fields from paths,path2gc -excludes,missing,todo,,
+P2-19,2,paths,Merge shortest paths to GC roots for a set of objects,merge_shortest_paths,missing,todo,,
+P2-20,2,objects,Show retained set,show_retained_set,missing,todo,,
+P2-21,2,objects,Customized retained set with excluded references,customized_retained_set,missing,todo,,
+P2-22,2,objects,GC roots by type,gc_roots,partial,todo,,
+P2-23,2,objects,Copy: address / class name / value / OQL / selection; save value to file,copy.dita,missing,todo,,
+P3-01,3,leaks,Leak suspects report: suspects + accumulation point + path + keywords,leakhunter,partial,todo,,Compare with MAT on dumps that have a known leak
+P3-02,3,leaks,Find leaks query,find_leaks,partial,todo,,
+P3-03,3,leaks,Big drops in dominator tree,big_drops_in_dominator_tree,missing,todo,,
+P3-04,3,leaks,Top consumers by object / class / loader / package,top_consumers + top_consumers_html,partial,todo,,
+P3-05,3,leaks,Component report for a selection,component_report,missing,todo,,
+P3-06,3,leaks,Top components report,component_report_top,missing,todo,,
+P3-07,3,leaks,Reference leaks (referent strongly held by its own referrer),reference_leak,missing,todo,,
+P3-08,3,reports,Shareable single-file HTML report: suspects / overview / top components,META-INF/reports,partial,todo,,
+P3-09,3,basics,Unreachable objects histogram,unreachable_objects,wrong,todo,,Depends on P0-01 and P0-02
+P3-10,3,basics,System properties,system_properties,missing,todo,,
+P4-01,4,threads,Thread overview with stacks and locals as an expandable tree,thread_overview,partial,todo,,
+P4-02,4,threads,Thread details,thread_details,partial,todo,,
+P4-03,4,threads,Thread stacks,thread_stack,partial,todo,,
+P4-04,4,classloaders,Class loader explorer,ClassLoaderExplorerQuery,partial,todo,,
+P4-05,4,classloaders,Duplicate classes,duplicate_classes,exists,todo,,Not compared with MAT yet
+P4-06,4,collections,Known-collection table: how to read size and backing array per JDK and library class,inspections/collectionextract,partial,todo,,Do this first. The other collection rows depend on it
+P4-07,4,collections,Collections grouped by size,collections_grouped_by_size,missing,todo,,
+P4-08,4,collections,Collection fill ratio,collection_fill_ratio,partial,todo,,
+P4-09,4,collections,Array fill ratio,array_fill_ratio,missing,todo,,
+P4-10,4,collections,Arrays grouped by size,arrays_grouped_by_size,missing,todo,,
+P4-11,4,collections,Map collision ratio,map_collision_ratio,missing,todo,,
+P4-12,4,collections,Hash entries,hash_entries,missing,todo,,
+P4-13,4,collections,Extract list values,extract_list_values,missing,todo,,
+P4-14,4,collections,Extract hash set values,hash_set_values,missing,todo,,
+P4-15,4,collections,Primitive arrays with a constant value,primitive_arrays_with_a_constant_value,missing,todo,,
+P4-16,4,strings,Find strings by regex,find_strings,partial,todo,,
+P4-17,4,strings,Group by value (duplicate strings and more),group_by_value,partial,todo,,
+P4-18,4,strings,Waste in char arrays,waste_in_char_arrays,partial,todo,,Check what it should mean for JDK 9+ compact strings
+P4-19,4,references,Soft / weak / phantom / finalizer reference statistics,references_statistics + soft_ weak_ phantom_ finalizer_references_statistics,missing,todo,,
+P4-20,4,finalizers,Finalizer overview: thread + queue + in processing + thread locals,finalizer_overview,missing,todo,,
+P4-21,4,basics,Sample objects,sample_objects,missing,todo,,
+P4-22,4,basics,Select objects by field,select_objects_by_field,missing,todo,,
+P5-01,5,oql,OQL grammar compared with MAT's handbook syntax,oql + reference/bnfofoql.dita,partial,todo,,
+P5-02,5,oql,OQL built-in functions and attributes,reference/propertyaccessors.dita,partial,todo,,
+P5-03,5,oql,OQL editor: completion + error position + history + results as object sets,OQLPane,partial,todo,,
+P5-04,5,compare,Compare histograms of two dumps,delta_histogram,partial,todo,,
+P5-05,5,compare,Compare basket: any tables or trees with difference and percentage modes,CompareTablesQuery + CompareBasketView,missing,todo,,
+P5-06,5,compare,Leak report between two snapshots,leakhunter2 + find_leaks2,partial,todo,,
+P5-07,5,compare,Snapshot comparison overview report,comparison_report,partial,todo,,
+P5-08,5,export,Export any table or tree as CSV / TXT / HTML,tasks/exportdata.dita,missing,todo,,
+P5-09,5,export,Run any query headless from the CLI,-command=,missing,todo,,Falls out of P1-07
+P5-10,5,export,Export a reduced or redacted HPROF,export_hprof,missing,later,,
+P6-01,6,ai,AI and MCP tools call the query registry instead of their own code paths,n/a,partial,todo,,
+P6-02,6,ai,AI panel sits beside the workbench and explains the current selection,n/a,partial,todo,,
+P6-03,6,ai,Every AI statement links to the row or object it came from,n/a,partial,todo,,
+P6-04,6,release,Keep ci-check / flame graphs / object diff working on the new engine,n/a,exists,todo,,Mnemosyne features that MAT does not have
+P6-05,6,release,Old UI routes and old engine paths deleted,n/a,exists,todo,,
+P6-06,6,release,README rewritten from verified rows only,n/a,wrong,todo,,
+X-01,X,dropped,IBM dump formats (DTFJ / PHD / javacore),org.eclipse.mat.dtfj + ibmdumps,missing,proposed-drop,,Needs a JVM
+X-02,X,dropped,Eclipse OSGi bundle explorer and leaking bundles,bundle_registry + leaking_bundles,missing,proposed-drop,,
+X-03,X,dropped,JRuby resolver and Jetty / WildFly class loader names,org.eclipse.mat.jruby.resolver,missing,proposed-drop,,
+X-04,X,dropped,Open source file in the Eclipse IDE,open_source_file,partial,proposed-drop,,Mnemosyne has its own source mapping
+X-05,X,dropped,Eclipse docking / cheat sheets / update site,org.eclipse.mat.ui.rcp,missing,proposed-drop,,
+X-06,X,dropped,Acquire a heap dump from a running JVM,tasks/acquiringheapdump.dita,missing,proposed-drop,,Cheap to add later by calling jcmd

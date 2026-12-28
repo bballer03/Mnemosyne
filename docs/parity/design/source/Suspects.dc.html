@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Leak suspects</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<nav aria-label="Results" style="display: flex; align-items: stretch; height: 34px; background: var(--pan); border-bottom: 1px solid var(--line)">
+<a href="Overview.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Overview</a>
+<a href="Suspects.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); background: var(--bg); box-shadow: inset 0 2px 0 var(--acc); font-weight: 500">Leak suspects</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Histogram</a>
+<a href="Dominators.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Dominator tree</a>
+<button aria-label="New query tab" style="width: 38px; color: var(--mut); font-size: 17px">+</button>
+</nav>
+<div style="flex: 1; display: flex; min-height: 0">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="max-width: 860px; padding: 26px 32px; display: flex; flex-direction: column; gap: 20px">
+<div><div style="color: var(--bad); font-weight: 600">Suspect 1 of 2</div><h1 style="margin: 6px 0 0; font-size: 21px; font-weight: 600; line-height: 1.4">One OrderCache holds 1,204.8 MB. The memory sits in a single hash table with 1,180,442 orders, each small.</h1></div>
+<table class="t m" style="">
+<thead><tr><th scope="col" style="width: 56%; text-align: left">Evidence</th><th scope="col" style="width: 44%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">Retained by this object</th><td style="text-align: left">1,204.8 MB, 65.4% of heap</td></tr>
+<tr><th scope="row">Memory gathers in</th><td style="text-align: left">HashMap$Node[2097152] @ 0x700000010</td></tr>
+<tr><th scope="row">Entries</th><td style="text-align: left">1,180,442</td></tr>
+<tr><th scope="row">Largest single entry</th><td style="text-align: left">18.5 KB</td></tr>
+<tr><th scope="row">Kept alive by</th><td style="text-align: left">static OrderCache.INSTANCE</td></tr>
+<tr><th scope="row">GC root</th><td style="text-align: left">Thread "main"</td></tr>
+</tbody>
+</table>
+<section><h2 style="margin: 0 0 10px; font-size: 14px; font-weight: 600">What keeps it alive</h2><div style="padding: 6px 0 0">
+<div style="display: flex; gap: 14px; min-height: 58px"><div style="display: flex; flex-direction: column; align-items: center; width: 14px; padding-top: 4px"><div style="box-sizing: border-box; width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--mut)"></div><div style="flex: 1; width: 2px; background: var(--line)"></div></div><div style="padding-bottom: 12px; min-width: 0"><div class="m" style="font-size: 13.5px; overflow-wrap: anywhere"><i>com.acme.orders.</i><span style="font-weight: 600">OrderCache</span> <i>@ 0x6c0a41f88</i></div><div style="color: var(--mut)">The object you asked about. Retains 1,204.8 MB.</div></div></div>
+<div style="display: flex; gap: 14px; min-height: 58px"><div style="display: flex; flex-direction: column; align-items: center; width: 14px; padding-top: 4px"><div style="box-sizing: border-box; width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--mut)"></div><div style="flex: 1; width: 2px; background: var(--line)"></div></div><div style="padding-bottom: 12px; min-width: 0"><div class="m" style="font-size: 13.5px; overflow-wrap: anywhere">static field INSTANCE of class <i>com.acme.orders.</i>OrderCache <i>@ 0x6c0a40100</i></div><div style="color: var(--mut)">A static field lives as long as its class.</div></div></div>
+<div style="display: flex; gap: 14px; min-height: 58px"><div style="display: flex; flex-direction: column; align-items: center; width: 14px; padding-top: 4px"><div style="box-sizing: border-box; width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--mut)"></div><div style="flex: 1; width: 2px; background: var(--line)"></div></div><div style="padding-bottom: 12px; min-width: 0"><div class="m" style="font-size: 13.5px; overflow-wrap: anywhere">element [214] in classes of <i>org.springframework.boot.loader.launch.</i>LaunchedClassLoader <i>@ 0x6c0012a40</i></div><div style="color: var(--mut)">The application class loader.</div></div></div>
+<div style="display: flex; gap: 14px; min-height: 58px"><div style="display: flex; flex-direction: column; align-items: center; width: 14px; padding-top: 4px"><div style="box-sizing: border-box; width: 12px; height: 12px; border-radius: 6px; background: var(--acc)"></div></div><div style="padding-bottom: 12px; min-width: 0"><div class="m" style="font-size: 13.5px; overflow-wrap: anywhere">contextClassLoader of <i>java.lang.</i>Thread <i>@ 0x6c0010008</i> "main"</div><div style="color: var(--mut)">GC root: live thread.</div></div></div>
+</div>
+</section>
+<div style="display: flex; flex-wrap: wrap; gap: 10px"><a href="Dominators.dc.html" style="display: flex; align-items: center; height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 4px">Open in dominator tree</a><a href="References.dc.html" style="display: flex; align-items: center; height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 4px">List the orders</a><a href="Suspects.dc.html" style="display: flex; align-items: center; height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 4px">Save report</a></div>
+</div>
+</main>
+<aside aria-label="Ask AI" style="width: 360px; border-left: 1px solid var(--line); background: var(--pan); display: flex; flex-direction: column">
+<div style="display: flex; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line)"><span style="font-weight: 600">Ask AI</span><button style="color: var(--mut)">Close</button></div>
+<div style="padding: 8px 14px; color: var(--mut); border-bottom: 1px solid var(--line)">Looking at: <span class="m" style="color: var(--tx)">Suspect 1, OrderCache</span></div>
+<div style="flex: 1; padding: 16px 14px; display: flex; flex-direction: column; gap: 16px">
+<div style="align-self: flex-end; max-width: 85%; padding: 8px 12px; background: var(--up); border-radius: 6px">Why does this map never shrink?</div>
+<div style="display: flex; flex-direction: column; gap: 10px"><div><a href="Dominators.dc.html" class="m" style="color: var(--acc); text-decoration: underline; text-underline-offset: 2px">maxEntries</a> is -1 and <a href="Dominators.dc.html" class="m" style="color: var(--acc); text-decoration: underline; text-underline-offset: 2px">lastEviction</a> is null, so nothing has ever been removed from this cache.</div><div>The map holds <a href="Dominators.dc.html" class="m" style="color: var(--acc); text-decoration: underline; text-underline-offset: 2px">1,180,442 orders</a>. The oldest was created on 2 November, 28 days before the dump.</div><div>If -1 means no limit in your code, set a size or an expiry time. I can’t see the source, so check that first.</div></div>
+<div style="color: var(--mut); font-size: 12px">Written by AI. Linked values come from the heap.</div>
+</div>
+<div style="padding: 12px 14px; border-top: 1px solid var(--line)"><label for="q" style="display: block; margin-bottom: 6px; color: var(--mut)">Ask about the selection</label><div style="display: flex; gap: 8px"><input id="q" style="flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px"><button style="height: 32px; padding: 0 12px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Ask</button></div></div>
+</aside>
+</div>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>Next: Suspect 2, StandardManager, 71.3 MB, 3.9%</span><span style="margin-left: auto">Keywords: OrderCache, HashMap$Node[], LaunchedClassLoader</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

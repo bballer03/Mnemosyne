@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Query arguments</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<nav aria-label="Results" style="display: flex; align-items: stretch; height: 34px; background: var(--pan); border-bottom: 1px solid var(--line)">
+<a href="Overview.dc.html" style="display: flex; align-items: center; padding: 0 16px; color: var(--mut); border-right: 1px solid var(--line)">Overview</a>
+<a href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; padding: 0 16px; background: var(--bg); border-right: 1px solid var(--line); box-shadow: inset 0 2px 0 var(--acc); font-weight: 500">Histogram</a>
+<a href="Dominators.dc.html" style="display: flex; align-items: center; padding: 0 16px; color: var(--mut); border-right: 1px solid var(--line)">Dominator tree</a>
+<a href="Paths.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; color: var(--mut); border-right: 1px solid var(--line)">Paths to GC roots <span class="m">OrderCache</span></a>
+<button aria-label="New query tab" style="width: 38px; color: var(--mut); font-size: 17px">+</button>
+</nav><div style="flex: 1; display: flex; min-height: 0">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 18px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line)">
+<div style="display: flex; align-items: center; gap: 8px"><span style="color: var(--mut)">Group by</span><button style="font-weight: 500; box-shadow: 0 1px 0 var(--acc)">Class</button><button style="color: var(--mut)">Package</button><button style="color: var(--mut)">Superclass</button><button style="color: var(--mut)">Class loader</button></div>
+<div style="display: flex; align-items: center; gap: 8px; flex: 1; max-width: 330px; height: 28px; padding: 0 10px; border: 1px solid var(--acc); border-radius: 4px"><label for="f2" style="color: var(--mut)">Filter</label><input id="f2" class="m" value="acme|java" style="flex: 1; min-width: 0"><span style="color: var(--mut); font-size: 12px">regex</span></div>
+<button style="margin-left: auto; color: var(--mut)">Retained: exact</button><button style="color: var(--mut)">Units: MB</button><button style="color: var(--mut)">Export</button>
+</div>
+<table class="t m">
+<thead><tr><th scope="col" style="width: 48%">Class</th><th scope="col" style="width: 13%">Objects</th><th scope="col" style="width: 12%">Shallow</th><th scope="col" style="width: 13%; color: var(--tx)">Retained ↓</th><th scope="col" style="width: 14%; text-align: left">Share of heap</th></tr></thead>
+<tbody>
+<tr><th scope="row"><i>java.util.</i>HashMap</th><td>1,204,377</td><td>55.1</td><td>1,262.3</td><td style="text-align: left"><b style="width: 69px"></b>68.5%</td></tr>
+<tr><th scope="row"><i>java.util.</i>HashMap$Node[]</th><td>1,204,410</td><td>118.7</td><td>1,241.0</td><td style="text-align: left"><b style="width: 67px"></b>67.4%</td></tr>
+<tr><th scope="row"><i>java.util.</i>HashMap$Node</th><td>9,640,212</td><td>294.2</td><td>1,238.4</td><td style="text-align: left"><b style="width: 67px"></b>67.2%</td></tr>
+<tr class="s"><th scope="row"><i>com.acme.orders.</i>OrderCache</th><td>1</td><td>24 B</td><td>1,204.8</td><td style="text-align: left"><b style="width: 65px"></b>65.4%</td></tr>
+<tr class="s"><th scope="row"><i>com.acme.orders.</i>Order</th><td>1,180,442</td><td>63.0</td><td>1,012.6</td><td style="text-align: left"><b style="width: 55px"></b>55.0%</td></tr>
+<tr><th scope="row"><i>java.lang.</i>String</th><td>8,112,604</td><td>185.7</td><td>741.2</td><td style="text-align: left"><b style="width: 40px"></b>40.2%</td></tr>
+<tr class="s"><th scope="row"><i>com.acme.orders.</i>LineItem</th><td>4,721,768</td><td>180.1</td><td>588.3</td><td style="text-align: left"><b style="width: 32px"></b>31.9%</td></tr>
+<tr><th scope="row"><i>java.math.</i>BigDecimal</th><td>4,721,900</td><td>180.1</td><td>252.6</td><td style="text-align: left"><b style="width: 14px"></b>13.7%</td></tr>
+<tr><th scope="row"><i>java.lang.</i>Object[]</th><td>1,231,552</td><td>96.4</td><td>231.5</td><td style="text-align: left"><b style="width: 13px"></b>12.6%</td></tr>
+<tr><th scope="row"><i>java.util.</i>ArrayList</th><td>1,196,084</td><td>27.4</td><td>214.9</td><td style="text-align: left"><b style="width: 12px"></b>11.7%</td></tr>
+<tr><th scope="row"><i>java.time.</i>LocalDateTime</th><td>1,622,318</td><td>37.1</td><td>98.7</td><td style="text-align: left"><b style="width: 5px"></b>5.4%</td></tr>
+<tr><th scope="row"><i>com.acme.payments.</i>PaymentAttempt</th><td>412,870</td><td>18.9</td><td>96.2</td><td style="text-align: left"><b style="width: 5px"></b>5.2%</td></tr>
+<tr><th scope="row"><i>java.util.concurrent.</i>ConcurrentHashMap$Node</th><td>388,204</td><td>11.8</td><td>74.5</td><td style="text-align: left"><b style="width: 4px"></b>4.0%</td></tr>
+<tr><th scope="row"><i>java.util.concurrent.</i>ConcurrentHashMap</th><td>2,914</td><td>0.2</td><td>71.3</td><td style="text-align: left"><b style="width: 4px"></b>3.9%</td></tr>
+<tr><th scope="row" title="com.acme.orders.internal.pricing.promotion.PromotionEligibilityRuleEvaluationContextHolder$CachedResult"><i>com.acme…promotion.</i>PromotionEligibilityRuleEvaluationContextHolder$CachedResult</th><td>88,412</td><td>3.4</td><td>41.7</td><td style="text-align: left"><b style="width: 2px"></b>2.3%</td></tr>
+<tr><th scope="row"><i>java.util.</i>LinkedHashMap$Entry</th><td>402,118</td><td>15.3</td><td>39.2</td><td style="text-align: left"><b style="width: 2px"></b>2.1%</td></tr>
+<tr><th scope="row"><i>java.lang.</i>Class</th><td>18,402</td><td>2.1</td><td>36.8</td><td style="text-align: left"><b style="width: 2px"></b>2.0%</td></tr>
+<tr><th scope="row"><i>java.lang.reflect.</i>Method</th><td>96,204</td><td>8.1</td><td>22.4</td><td style="text-align: left"><b style="width: 1px"></b>1.2%</td></tr>
+<tr><th scope="row"><i>java.lang.</i>Integer</th><td>1,420,771</td><td>21.7</td><td>21.7</td><td style="text-align: left"><b style="width: 1px"></b>1.2%</td></tr>
+<tr><th scope="row"><i>java.util.concurrent.locks.</i>ReentrantLock$NonfairSync</th><td>214,006</td><td>6.5</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+<tr><th scope="row"><i>java.lang.ref.</i>WeakReference</th><td>121,336</td><td>5.6</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+<tr><th scope="row"><i>java.util.</i>Optional</th><td>98,540</td><td>1.5</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+<tr><th scope="row"><i>com.acme.http.</i>RequestContext</th><td>41,207</td><td>2.5</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+<tr><th scope="row"><i>com.acme.audit.</i>AuditEvent</th><td>38,115</td><td>1.7</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+<tr><th scope="row"><i>java.util.</i>UUID</th><td>36,902</td><td>1.1</td><td><button style="color: var(--acc)">Calculate</button></td><td><br></td></tr>
+</tbody>
+</table>
+</main><aside aria-label="Inspector" style="width: 340px; border-left: 1px solid var(--line); background: var(--pan); display: flex; flex-direction: column">
+<div style="padding: 12px 14px; border-bottom: 1px solid var(--line)">
+<div style="color: var(--mut); font-size: 12px">Inspector · last selected of 3</div>
+<div class="m" style="margin-top: 4px; font-weight: 600; font-size: 14px; overflow-wrap: anywhere">com.acme.orders.OrderCache</div>
+<div class="m" style="margin-top: 2px; color: var(--mut)">1 instance @ 0x6c0a41f88</div>
+</div>
+<table class="t m" style="width: 100%">
+<thead><tr><th scope="col" style="width: 40%">Fields</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">orders</th><td style="text-align: left"><button style="color: var(--acc)">HashMap, 1,180,442</button></td></tr>
+<tr><th scope="row">maxEntries</th><td style="text-align: left">-1</td></tr>
+<tr><th scope="row">lastEviction</th><td style="text-align: left; color: var(--dim)">null</td></tr>
+<tr><th scope="row">name</th><td style="text-align: left">"orders-v2"</td></tr>
+</tbody>
+</table>
+<table class="t m" style="width: 100%; margin-top: 14px">
+<thead><tr><th scope="col" style="width: 40%">Statics</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">INSTANCE</th><td style="text-align: left"><button style="color: var(--acc)">this OrderCache</button></td></tr>
+<tr><th scope="row">log</th><td style="text-align: left"><button style="color: var(--acc)">ch.qos.logback…Logger</button></td></tr>
+</tbody>
+</table>
+<div style="padding: 14px; display: flex; flex-direction: column; gap: 6px">
+<div style="color: var(--mut); font-size: 12px">Class</div>
+<div class="m">Object › AbstractCache › <span style="font-weight: 600">OrderCache</span></div>
+<div class="m" style="color: var(--mut)">Loaded by LaunchedClassLoader @ 0x6c0012a40</div>
+</div>
+<div style="margin-top: auto; padding: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px">
+<div>Kept alive by one GC root.</div>
+<a href="Paths.dc.html" style="display: flex; align-items: center; justify-content: center; height: 32px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Show path to GC root</a>
+</div>
+</aside></div>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px">
+<span>25 of 9,871 matching classes</span><span style="color: var(--tx)">3 selected · 5,902,211 objects · 243.1 MB shallow</span>
+<span style="margin-left: auto">Calculating retained size, 19 of 9,871</span><button style="color: var(--acc)">Cancel</button>
+</footer><div style="position: absolute; inset: 0; background: rgba(0,0,0,.45)"></div>
+<div role="dialog" aria-label="Collection fill ratio" style="position: absolute; left: 50%; top: 130px; width: 600px; margin-left: -300px; background: var(--up); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 18px 50px rgba(0,0,0,.4)">
+<div style="padding: 18px 22px 14px; border-bottom: 1px solid var(--line)"><h1 style="margin: 0; font-size: 17px; font-weight: 600">Collection fill ratio</h1><div style="margin-top: 4px; color: var(--mut)">Shows how much of each collection’s space is in use, so you can find ones that are too big.</div></div>
+<div style="padding: 18px 22px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 6px 16px; align-items: center"><label for="a1">Objects</label><input id="a1" class="m" value="java.util.HashMap" style="height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px"><span></span><span style="color: var(--mut); font-size: 12px">1,204,377 objects, from your selection</span></div>
+<div style="display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 6px 16px; align-items: center"><label for="a2">Segments</label><input id="a2" class="m" value="5" style="height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px"><span></span><span style="color: var(--mut); font-size: 12px">How many groups to split 0 to 100% into</span></div>
+<details><summary style="cursor: pointer; color: var(--mut)">For a collection class of your own</summary></details>
+</div>
+<div style="display: flex; justify-content: flex-end; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--line)"><button style="height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 4px">Cancel</button><button style="height: 34px; padding: 0 16px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Run</button></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

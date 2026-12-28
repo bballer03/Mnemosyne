@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OQL</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<nav aria-label="Results" style="display: flex; align-items: stretch; height: 34px; background: var(--pan); border-bottom: 1px solid var(--line)">
+<a href="Overview.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Overview</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Histogram</a>
+<a href="Dominators.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Dominator tree</a>
+<a href="OQL.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); background: var(--bg); box-shadow: inset 0 2px 0 var(--acc); font-weight: 500">OQL</a>
+<button aria-label="New query tab" style="width: 38px; color: var(--mut); font-size: 17px">+</button>
+</nav>
+<div style="flex: 1; display: flex; min-height: 0">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; flex-wrap: wrap; gap: 18px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line)"><button style="height: 28px; padding: 0 14px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Run</button><span class="m" style="color: var(--mut)">Ctrl Enter</span><button style="margin-left: auto; color: var(--mut)">History</button><button style="color: var(--mut)">Examples</button><button style="color: var(--mut)">Save query</button></div>
+<div class="m" style="position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); padding: 12px 0 44px; font-size: 14px; line-height: 24px"><div aria-hidden="true" style="text-align: right; padding-right: 14px; color: var(--dim)">1<br>2<br>3</div><div><span style="color: var(--acc)">SELECT</span> o.id, o.items.size, o.<span style="border-bottom: 2px solid var(--bad)">createdOn</span><br><span style="color: var(--acc)">FROM</span> com.acme.orders.Order o<br><span style="color: var(--acc)">WHERE</span> o.items.size &gt; 20</div><div style="position: absolute; left: 330px; top: 38px; width: 330px; background: var(--up); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 10px 28px rgba(0,0,0,.35)"><div style="display: flex; justify-content: space-between; padding: 2px 12px; background: var(--sel)"><span>createdAt</span><span style="color: var(--mut)">LocalDateTime</span></div><div style="display: flex; justify-content: space-between; padding: 2px 12px"><span>customer</span><span style="color: var(--mut)">CustomerSnapshot</span></div><div style="display: flex; justify-content: space-between; padding: 2px 12px"><span>cancelledAt</span><span style="color: var(--mut)">LocalDateTime</span></div></div></div>
+<div role="alert" style="padding: 8px 14px; border-top: 1px solid var(--line); color: var(--bad)">Line 1: Order has no field “createdOn”. Did you mean <button style="text-decoration: underline; color: var(--bad)">createdAt</button>?</div>
+<div style="border-top: 1px solid var(--line)"></div><div style="display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 12px"><h2 style="margin: 0; font-size: 13px; font-weight: 600">Results of the last good run</h2><span style="color: var(--mut)">11 objects in 0.8 s, each row can be right-clicked like any other</span></div>
+<table class="t m" style="">
+<thead><tr><th scope="col" style="width: 34%; text-align: left">o.id</th><th scope="col" style="width: 18%; text-align: right">o.items.size</th><th scope="col" style="width: 28%; text-align: left">o.createdAt</th><th scope="col" style="width: 20%; text-align: right">Retained ↓</th></tr></thead>
+<tbody>
+<tr><th scope="row">ord_19ac02</th><td style="text-align: right">64</td><td style="text-align: left">2026-11-28T10:12:45</td><td style="text-align: right">18.4 KB</td></tr>
+<tr><th scope="row">ord_c4471b</th><td style="text-align: right">58</td><td style="text-align: left">2026-11-12T08:55:02</td><td style="text-align: right">16.9 KB</td></tr>
+<tr class="s"><th scope="row">ord_0be912</th><td style="text-align: right">51</td><td style="text-align: left">2026-11-30T20:41:19</td><td style="text-align: right">15.0 KB</td></tr>
+<tr><th scope="row">ord_77d0ea</th><td style="text-align: right">47</td><td style="text-align: left">2026-11-21T14:03:30</td><td style="text-align: right">13.8 KB</td></tr>
+<tr><th scope="row">ord_a03f5c</th><td style="text-align: right">44</td><td style="text-align: left">2026-11-09T19:27:11</td><td style="text-align: right">13.1 KB</td></tr>
+<tr><th scope="row">ord_5e81d6</th><td style="text-align: right">39</td><td style="text-align: left">2026-11-17T06:48:59</td><td style="text-align: right">11.7 KB</td></tr>
+<tr><th scope="row">ord_f2009a</th><td style="text-align: right">36</td><td style="text-align: left">2026-11-25T12:30:08</td><td style="text-align: right">10.9 KB</td></tr>
+<tr><th scope="row">ord_8bb743</th><td style="text-align: right">33</td><td style="text-align: left">2026-11-04T22:16:37</td><td style="text-align: right">10.1 KB</td></tr>
+<tr><th scope="row">ord_3d6e10</th><td style="text-align: right">29</td><td style="text-align: left">2026-11-30T09:09:54</td><td style="text-align: right">8.9 KB</td></tr>
+<tr><th scope="row">ord_e95c28</th><td style="text-align: right">24</td><td style="text-align: left">2026-11-15T17:52:26</td><td style="text-align: right">7.6 KB</td></tr>
+<tr><th scope="row">ord_60f1b7</th><td style="text-align: right">22</td><td style="text-align: left">2026-11-02T11:38:03</td><td style="text-align: right">7.0 KB</td></tr>
+</tbody>
+</table>
+</main>
+<aside aria-label="Inspector" style="width: 340px; border-left: 1px solid var(--line); background: var(--pan); display: flex; flex-direction: column">
+<div style="padding: 12px 14px; border-bottom: 1px solid var(--line)">
+<div style="color: var(--mut); font-size: 12px">Inspector</div>
+<div class="m" style="margin-top: 4px; font-weight: 600; font-size: 14px; overflow-wrap: anywhere">com.acme.orders.Order</div>
+<div class="m" style="margin-top: 2px; color: var(--mut)">@ 0x6e40b7c18</div>
+</div>
+<table class="t m" style="width: 100%">
+<thead><tr><th scope="col" style="width: 40%">Fields</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">items</th><td style="text-align: left"><button style="color: var(--acc)">ArrayList, 51</button></td></tr>
+<tr><th scope="row">version</th><td style="text-align: left">7</td></tr>
+<tr><th scope="row">cancelledAt</th><td style="text-align: left; color: var(--dim)">null</td></tr>
+<tr><th scope="row">id</th><td style="text-align: left">"ord_0be912"</td></tr>
+</tbody>
+</table>
+<table class="t m" style="width: 100%; margin-top: 14px">
+<thead><tr><th scope="col" style="width: 40%">Statics</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">VERSION</th><td style="text-align: left">1</td></tr>
+<tr><th scope="row">log</th><td style="text-align: left"><button style="color: var(--acc)">ch.qos.logback…Logger</button></td></tr>
+</tbody>
+</table>
+<div style="padding: 14px; display: flex; flex-direction: column; gap: 6px">
+<div style="color: var(--mut); font-size: 12px">Class</div>
+<div class="m">Object › BaseEntity › <span style="font-weight: 600">Order</span></div>
+<div class="m" style="color: var(--mut)">Loaded by LaunchedClassLoader @ 0x6c0012a40</div>
+</div>
+<div style="margin-top: auto; padding: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px">
+<div>Kept alive by one GC root.</div>
+<a href="Paths.dc.html" style="display: flex; align-items: center; justify-content: center; height: 32px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Show path to GC root</a>
+</div>
+</aside></div>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>11 rows · 1 selected · 15.0 KB retained</span><span style="margin-left: auto"></span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>
