@@ -57,6 +57,13 @@ class ParityDiffTest(unittest.TestCase):
         ])
         self.assertEqual(diff.diff_dominators(mat, report), [(0x20, 300, None)])
 
+    def test_report_without_object_graph_has_no_dominators(self):
+        report = {"summary": {"total_objects": 3}, "graph": {"dominators": [{"object_id": ""}]}}
+        fixed, missing = diff.without_graph(report)
+        self.assertTrue(missing)
+        self.assertEqual(diff.diff_dominators([(1, 2)], fixed), [(1, 2, None)])
+        self.assertEqual(len(diff.diff_histogram(self.mat, fixed)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

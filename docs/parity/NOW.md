@@ -4,11 +4,11 @@ NEXT: BUILD phase=0
 # Now
 
 **Phase:** 0 Truth
-**Current row:** P0-04 (reference dump set)
-**Next three rows:** P0-01, P0-02, P0-05
+**Current row:** P0-01 (decode instance fields in HPROF order)
+**Next three rows:** P0-02, P0-05, P0-06
 **Blocked:** none
 
 ## Last session
-- P0-03 verified: `scripts/parity/diff.py DUMP...` (needs `cargo build --release -p mnemosyne-cli`; exit 1 means differences).
-- It reports many differences today; those are the P0 rows. P0-04 should give it a generated dump set (inheritance, statics, weak refs).
-- MAT reuses its indexes, so extra queries on a parsed dump take seconds; `show_retained_set <class>` gives a class's retained size.
+- P0-04 verified: `scripts/parity/diff.py $(scripts/parity/dumps.py)` compares 18 dumps in about 9 minutes; run it in the background, output to a file under target/.
+- All 18 differ. `generated-*` dumps (DumpSet.java) hold inheritance, statics, references, two class loaders and a parked thread.
+- New row P0-14: no object graph for the three hprofagent dumps.

@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q7 (2026-12-29) Dumps that hold two heap snapshots
+MAT refuses three of its test dumps unless told which heap snapshot to read.
+**Choice:** the harness compares against the first (`#1`). **Reason:** it is
+the plain default and one constant in `scripts/parity/diff.py` changes it. What
+Mnemosyne itself should do with such files is decided in P0-14.
+Answer:
+
 ## Q6 (2026-12-29) What proves the harness row (P0-03)
 The harness cannot show "equal" until the P0 fixes land. **Choice:** marked it
 verified on a real run, with MAT's numbers cross-checked against

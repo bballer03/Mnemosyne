@@ -3,6 +3,8 @@
 
 Usage: scripts/parity/diff.py DUMP.hprof [DUMP.hprof ...]
 
+scripts/parity/dumps.py builds the reference dump set.
+
 Each dump is copied to a temporary directory first, because both tools write
 files beside the dump. MAT is taken from $MAT_HOME (default ../mat-app) and
 Mnemosyne from $MNEMOSYNE_BIN (default target/release/mnemosyne-cli).
@@ -27,6 +29,8 @@ BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"
 
 # MAT cuts query output at a UI preference unless told otherwise.
 NO_LIMIT = 100_000_000
+# A file can hold several heap dumps and MAT reads one. We compare with its first.
+FIRST_SNAPSHOT = "#1"
 TOP = 10  # classes and dominator tree entries whose retained size is checked
 SHOWN = 15  # differences printed per section
 
@@ -81,6 +85,14 @@ def our_histogram(report):
     return table
 
 
+def without_graph(report):
+    """(report, missing): without a histogram Mnemosyne built no object graph,
+    and what it lists as dominators are file records, not objects."""
+    if "histogram" in report:
+        return report, False
+    return {**report, "histogram": {"entries": []}, "graph": {"dominators": []}}, True
+
+
 def non_java_names(report):
     return sum(e["key"] != java_name(e["key"]) for e in report["histogram"]["entries"])
 
@@ -123,19 +135,25 @@ def run(command, log):
         raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
 
 
-def mat_query(dump, command, limit=NO_LIMIT):
+def mat_query(dump, command, limit=NO_LIMIT, snapshot=None):
     """Run one MAT query and return its CSV. Later calls reuse MAT's indexes."""
     work = dump.parent
-    shutil.rmtree(work / f"{dump.stem}_Query", ignore_errors=True)
+    for old in work.glob("*_Query"):
+        shutil.rmtree(old)
     run(
         [str(MAT), str(dump), "-data", str(work / "workspace"), f"-command={command}",
-         "-format=csv", "-unzip", f"-limit={limit}", "org.eclipse.mat.api:query"],
+         "-format=csv", "-unzip", f"-limit={limit}",
+         *([f"-snapshot_identifier={snapshot}"] if snapshot else []),
+         "org.eclipse.mat.api:query"],
         work / "mat.log",
     )
-    found = list((work / f"{dump.stem}_Query").rglob("*.csv"))
-    if len(found) != 1:
-        raise ToolError(f"MAT gave no table for {command!r}:\n{(work / 'mat.log').read_text()[-2000:]}")
-    return found[0].read_text()
+    found = list(work.glob("*_Query/**/*.csv"))
+    if len(found) == 1:
+        return found[0].read_text()
+    log = (work / "mat.log").read_text()
+    if snapshot is None and "Multiple heap dump snapshots" in log:
+        return mat_query(dump, command, limit, FIRST_SNAPSHOT)
+    raise ToolError(f"MAT gave no table for {command!r}:\n{log[-2000:]}")
 
 
 def compare(source, work):
@@ -145,7 +163,7 @@ def compare(source, work):
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh",
          "--output-file", str(out)], work / "mnemosyne.log")
-    report = json.loads(out.read_text())
+    report, no_graph = without_graph(json.loads(out.read_text()))
 
     mat = parse_histogram(mat_query(dump, "histogram"))
     ours = our_histogram(report)
@@ -170,7 +188,9 @@ def compare(source, work):
         ("class retained size", retained),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
     ]
-    different = 0
+    if no_graph:
+        print("  Mnemosyne built no object graph for this dump")
+    different = int(no_graph)
     for title, rows in sections:
         print(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
         for name, expected, actual in rows[:SHOWN]:
@@ -186,13 +206,18 @@ def main(dumps):
         print(__doc__, file=sys.stderr)
         return 2
     different = 0
+    failed = []
     for source in map(Path, dumps):
         with tempfile.TemporaryDirectory(prefix="parity-") as work:
             try:
                 different += compare(source, Path(work))
             except (ToolError, OSError) as error:
                 print(f"== {source}: {error}", file=sys.stderr)
-                return 2
+                failed.append(source)
+        sys.stdout.flush()
+    if failed:
+        print(f"a tool failed on: {', '.join(map(str, failed))}", file=sys.stderr)
+        return 2
     return 1 if different else 0
 
 

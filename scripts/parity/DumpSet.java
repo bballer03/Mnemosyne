@@ -1,0 +1,178 @@
+import com.sun.management.HotSpotDiagnosticMXBean;
+import java.io.InputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.ref.PhantomReference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * Builds a small heap with the shapes the parity harness must get right, then
+ * dumps it. Usage: java DumpSet OUT.hprof live|all
+ */
+public final class DumpSet {
+    /** Inheritance: mixed field sizes at every level, and a shadowed name. */
+    static class Base {
+        long baseLong = 1;
+        Object baseRef = new byte[1000];
+        byte baseByte = 2;
+        String name = "base";
+    }
+
+    static class Middle extends Base {
+        short middleShort = 3;
+        Object middleRef = new int[500];
+    }
+
+    static final class Leaf extends Middle {
+        boolean flag = true;
+        String name = "leaf";
+        Object leafRef = new char[250];
+        double value = 4;
+        char letter = 'x';
+    }
+
+    /** No fields of its own: only inherited ones. */
+    static final class Empty extends Base {
+    }
+
+    static final class Node {
+        Node next;
+        final int id;
+
+        Node(Node next, int id) {
+            this.next = next;
+            this.id = id;
+        }
+    }
+
+    static final class Value {
+        final byte[] bytes = new byte[64];
+    }
+
+    static class StaticParent {
+        static final List<Value> INHERITED = values(200);
+    }
+
+    static final class StaticHolder extends StaticParent {
+        static Node list;
+        static final ArrayList<Value> ARRAY_LIST = values(1000);
+        static final Map<Integer, Value> HASH_MAP = new HashMap<>();
+        static final LinkedList<Value> LINKED = new LinkedList<>(values(100));
+        static final Object SHARED = new long[4096];
+        static final Object[] SHARERS = {new Sharer(), new Sharer()};
+    }
+
+    /** Two owners of one object: neither retains it. */
+    static final class Sharer {
+        final Object shared = StaticHolder.SHARED;
+    }
+
+    /** Loaded a second time by another class loader. */
+    public static final class Plugin {
+        static final byte[] CACHE = new byte[20_000];
+    }
+
+    static final class OwnLoader extends ClassLoader {
+        Class<?> define() throws Exception {
+            String name = Plugin.class.getName();
+            try (InputStream in = DumpSet.class.getResourceAsStream("DumpSet$Plugin.class")) {
+                byte[] code = in.readAllBytes();
+                return defineClass(name, code, 0, code.length);
+            }
+        }
+    }
+
+    /** Everything that is only reachable through this class's statics. */
+    static final List<Object> ROOTS = new ArrayList<>();
+
+    private static ArrayList<Value> values(int count) {
+        ArrayList<Value> list = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            list.add(new Value());
+        }
+        return list;
+    }
+
+    private static void shapes() throws Exception {
+        for (int i = 0; i < 100; i++) {
+            ROOTS.add(new Leaf());
+            ROOTS.add(new Empty());
+        }
+        for (int i = 0; i < 20_000; i++) {
+            StaticHolder.list = new Node(StaticHolder.list, i);
+        }
+        for (int i = 0; i < 500; i++) {
+            StaticHolder.HASH_MAP.put(i, new Value());
+        }
+
+        ROOTS.add(new boolean[101]);
+        ROOTS.add(new byte[102]);
+        ROOTS.add(new char[103]);
+        ROOTS.add(new short[104]);
+        ROOTS.add(new int[105]);
+        ROOTS.add(new long[106]);
+        ROOTS.add(new float[107]);
+        ROOTS.add(new double[108]);
+        ROOTS.add(new Object[0]);
+        ROOTS.add(new int[10][20]);
+        ROOTS.add(new String[][] {{"a", "b"}, {null}});
+        ROOTS.add("latin-1 text ".repeat(100));
+        ROOTS.add("\u03bb utf-16 text ".repeat(100));
+
+        ReferenceQueue<Object> queue = new ReferenceQueue<>();
+        Value strong = new Value();
+        ROOTS.add(strong);
+        ROOTS.add(new WeakReference<>(strong));
+        ROOTS.add(new WeakReference<>(new Value()));
+        ROOTS.add(new SoftReference<>(new int[30_000]));
+        ROOTS.add(new PhantomReference<>(new Value(), queue));
+        ROOTS.add(queue);
+        WeakHashMap<Object, Value> weakMap = new WeakHashMap<>();
+        weakMap.put(strong, new Value());
+        ROOTS.add(weakMap);
+
+        Class<?> other = new OwnLoader().define();
+        var constructor = other.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        ROOTS.add(constructor.newInstance());
+        ROOTS.add(new Plugin());
+
+        Runnable lambda = () -> strong.bytes.clone();
+        ROOTS.add(lambda);
+    }
+
+    /** A thread parked with objects that only its stack holds. */
+    private static void worker(CountDownLatch ready) {
+        byte[] onStack = new byte[50_000];
+        Object lock = new Object();
+        synchronized (lock) {
+            ready.countDown();
+            try {
+                Thread.sleep(600_000);
+            } catch (InterruptedException e) {
+                System.out.println(onStack.length);
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        shapes();
+        CountDownLatch ready = new CountDownLatch(1);
+        Thread thread = new Thread(() -> worker(ready), "parity-worker");
+        thread.setDaemon(true);
+        thread.start();
+        ready.await();
+        // Garbage, kept in dumps made with "all".
+        values(300);
+        ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
+                .dumpHeap(args[0], args[1].equals("live"));
+    }
+}
