@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q10 (2026-12-29) Snapshots from another build (P0-11)
+**Choice:** a cached snapshot written by different parser or graph code is
+ignored by auto-discovery and refused by `--snapshot`, `snapshot load` and the
+MCP equivalents with the existing `snapshot_schema_mismatch` (exit 11).
+`snapshot list` still shows it, so it can be removed. So every upgrade drops
+saved snapshots. **Reason:** the alternative is reporting old wrong numbers.
+Answer:
+
 ## Q9 (2026-12-29) What "objects" means, and what `parse` shows (P0-09)
 **Choice:** the object count is the reachable objects, class objects included
 (MAT's number). `parse` and `parse_heap` build no graph, so `total_objects` is

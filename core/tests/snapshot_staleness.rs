@@ -276,3 +276,50 @@ fn find_fresh_for_heap_returns_none_when_heap_bytes_changed_since_save() {
 
     assert!(result.is_none());
 }
+
+#[test]
+fn a_snapshot_written_by_other_engine_code_is_not_reused() {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = SnapshotStore::new(store_dir.path().to_path_buf());
+    let graph = build_fixture_graph();
+    let dominator = build_dominator_tree(&graph);
+    let heap = write_temp_heap(b"heap bytes parsed by an earlier build");
+    let heap_path = heap.path().to_str().unwrap();
+
+    let manifest = store.save(heap_path, &graph, &dominator).unwrap();
+    let path = store_dir
+        .path()
+        .join(format!("{}.json", manifest.heap_sha256));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let mut other: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    other["manifest"]["engine_fingerprint"] = serde_json::json!("0000000000000000");
+
+    // A build with different engine code, and one too old to record any.
+    let mut unrecorded = other.clone();
+    unrecorded["manifest"]
+        .as_object_mut()
+        .unwrap()
+        .remove("engine_fingerprint");
+
+    for value in [other, unrecorded] {
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+        assert!(store.find_fresh_for_heap(heap_path).unwrap().is_none());
+        for err in [
+            store.load(&manifest.heap_sha256).unwrap_err(),
+            store
+                .load_checked(&manifest.heap_sha256, heap_path)
+                .unwrap_err(),
+        ] {
+            assert!(
+                err.to_string().contains("snapshot_schema_mismatch"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            store.list().unwrap().len(),
+            1,
+            "still listed, so it can be removed"
+        );
+    }
+}

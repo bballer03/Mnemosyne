@@ -88,6 +88,11 @@ use crate::{
 /// `schema_version` is the enforced compatibility contract.
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
+/// Hash of the parser, graph and snapshot source this binary was built from
+/// (see `build.rs`). A snapshot written by other code may hold wrong numbers,
+/// so it counts as a schema mismatch.
+const ENGINE_FINGERPRINT: &str = env!("ENGINE_FINGERPRINT");
+
 /// Small header describing a saved snapshot. Serialized alongside the full
 /// payload today (Slice 9.A); a future slice may also persist it standalone
 /// for cheap `snapshot list` reads without deserializing the full graph.
@@ -110,6 +115,31 @@ pub struct SnapshotManifest {
     /// True when any object in the graph carries non-empty `field_data`,
     /// i.e. the graph was parsed with `ParseOptions { retain_field_data: true }`.
     pub has_field_data: bool,
+    /// Which parser and graph code wrote this snapshot. Empty in snapshots
+    /// written before it was recorded.
+    #[serde(default)]
+    pub engine_fingerprint: String,
+}
+
+impl SnapshotManifest {
+    fn check_compatible(&self) -> CoreResult<()> {
+        if self.schema_version != SNAPSHOT_SCHEMA_VERSION {
+            return Err(snapshot_error(
+                "snapshot_schema_mismatch",
+                format!(
+                    "cached snapshot schema_version={}, running binary expects schema_version={SNAPSHOT_SCHEMA_VERSION}",
+                    self.schema_version
+                ),
+            ));
+        }
+        if self.engine_fingerprint != ENGINE_FINGERPRINT {
+            return Err(snapshot_error(
+                "snapshot_schema_mismatch",
+                "cached snapshot was written by a build with different parser or graph code",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The full on-disk snapshot contents: the manifest header plus the
@@ -160,6 +190,7 @@ impl SnapshotStore {
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
             object_count: dominator.node_count(),
             has_field_data: graph.objects.values().any(|obj| !obj.field_data.is_empty()),
+            engine_fingerprint: ENGINE_FINGERPRINT.to_string(),
         };
 
         let payload = SnapshotPayload {
@@ -179,16 +210,27 @@ impl SnapshotStore {
 
     /// Load a previously saved snapshot by its SHA-256 key.
     ///
-    /// Returns a structured `snapshot_not_found`/`snapshot_corrupt` error
-    /// (never a panic) when the key doesn't exist or the file can't be
-    /// deserialized -- e.g. truncated by a crash mid-write, or edited by
-    /// hand into invalid JSON.
+    /// Returns a structured `snapshot_not_found`/`snapshot_schema_mismatch`/
+    /// `snapshot_corrupt` error (never a panic) when the key doesn't exist,
+    /// another build wrote it, or the file can't be deserialized -- e.g.
+    /// truncated by a crash mid-write, or edited by hand into invalid JSON.
     pub fn load(&self, key: &str) -> CoreResult<SnapshotPayload> {
         let path = self.path_for(key);
         let bytes = fs::read(&path).map_err(|err| map_load_error(key, err))?;
-        let payload: SnapshotPayload =
-            serde_json::from_slice(&bytes).map_err(|err| snapshot_corrupt(key, err))?;
-        Ok(payload)
+        match serde_json::from_slice::<SnapshotPayload>(&bytes) {
+            Ok(payload) => {
+                payload.manifest.check_compatible()?;
+                Ok(payload)
+            }
+            Err(err) => {
+                // Another build's payload may not deserialize at all: say so
+                // rather than call it corrupt.
+                if let Ok(manifest) = read_manifest_only(&path) {
+                    manifest.check_compatible()?;
+                }
+                Err(snapshot_corrupt(key, err))
+            }
+        }
     }
 
     /// Load a previously saved snapshot by `key`, then loudly validate it
@@ -206,10 +248,8 @@ impl SnapshotStore {
     /// `query`) plus `snapshot load`.
     ///
     /// Checks, in order:
-    /// 1. `manifest.schema_version` against [`SNAPSHOT_SCHEMA_VERSION`] --
-    ///    mismatch surfaces `snapshot_schema_mismatch` (never silently
-    ///    proceeds with a payload shape the running binary may not
-    ///    understand).
+    /// 1. [`SnapshotStore::load`]'s schema and engine-code check --
+    ///    mismatch surfaces `snapshot_schema_mismatch`.
     /// 2. `heap_path`'s *current* on-disk SHA-256 against
     ///    `manifest.heap_sha256` -- mismatch surfaces `snapshot_stale_source`
     ///    (the heap file changed since the snapshot was taken).
@@ -220,16 +260,6 @@ impl SnapshotStore {
     /// 11/12) requires for explicit `--snapshot` usage.
     pub fn load_checked(&self, key: &str, heap_path: &str) -> CoreResult<SnapshotPayload> {
         let payload = self.load(key)?;
-
-        if payload.manifest.schema_version != SNAPSHOT_SCHEMA_VERSION {
-            return Err(snapshot_error(
-                "snapshot_schema_mismatch",
-                format!(
-                    "cached snapshot schema_version={}, running binary expects schema_version={SNAPSHOT_SCHEMA_VERSION}",
-                    payload.manifest.schema_version
-                ),
-            ));
-        }
 
         let heap_bytes = fs::read(heap_path)?;
         let current_sha256 = sha256_hex(&heap_bytes);
@@ -299,7 +329,7 @@ impl SnapshotStore {
     ///
     /// Returns `Ok(None)` -- never an error -- for every flavor of "no usable
     /// cache entry": nothing has ever been saved for this heap, the cached
-    /// entry's `schema_version` no longer matches [`SNAPSHOT_SCHEMA_VERSION`],
+    /// entry's `schema_version` or engine code does not match this build,
     /// its recorded `heap_sha256` doesn't match the hash we just computed
     /// (re-derived explicitly here rather than assumed, guarding against a
     /// hand-edited manifest whose `heap_sha256` field was changed without
@@ -327,7 +357,7 @@ impl SnapshotStore {
             Err(_) => return Ok(None), // corrupt cache entry: treat as a miss, not an error
         };
 
-        if payload.manifest.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        if payload.manifest.check_compatible().is_err() {
             return Ok(None);
         }
         if payload.manifest.heap_sha256 != current_sha256 {
