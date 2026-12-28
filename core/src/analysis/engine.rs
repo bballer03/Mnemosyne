@@ -400,7 +400,7 @@ async fn analyze_heap_internal(
         include_strings: false,
         max_objects: request.config.parser.max_objects,
     };
-    let summary = parse_heap(&parse_job)?;
+    let mut summary = parse_heap(&parse_job)?;
     ensure_not_cancelled(observer)?;
     let retain_field_data = request.enable_strings
         || request.enable_collections
@@ -412,6 +412,9 @@ async fn analyze_heap_internal(
         try_build_dominator_controlled(&request.heap_path, retain_field_data, observer, start)?;
     report_indeterminate_phase(observer, OperationPhase::Analyzing, start);
     ensure_not_cancelled(observer)?;
+    summary.total_objects = dominator_result
+        .as_ref()
+        .map(|(_, dom)| dom.node_count() as u64);
 
     let (
         graph,
@@ -633,7 +636,8 @@ pub async fn analyze_heap_from_graph(
         include_strings: false,
         max_objects: request.config.parser.max_objects,
     };
-    let summary = parse_heap(&parse_job)?;
+    let mut summary = parse_heap(&parse_job)?;
+    summary.total_objects = Some(dom.node_count() as u64);
 
     let (
         graph,
@@ -732,7 +736,7 @@ fn derive_snapshot_summary(heap_path: &str, graph: &ObjectGraph) -> HeapSummary 
 
     HeapSummary {
         heap_path: display_name,
-        total_objects: graph.object_count() as u64,
+        total_objects: None,
         total_size_bytes,
         classes,
         generated_at: std::time::SystemTime::now(),
@@ -760,7 +764,8 @@ pub async fn analyze_snapshot_from_graph_controlled(
     let start = Instant::now();
     ensure_not_cancelled(observer)?;
     report_indeterminate_phase(observer, OperationPhase::Analyzing, start);
-    let summary = derive_snapshot_summary(&request.heap_path, obj_graph);
+    let mut summary = derive_snapshot_summary(&request.heap_path, obj_graph);
+    summary.total_objects = Some(dom.node_count() as u64);
 
     let (
         graph,
@@ -850,7 +855,13 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
 
     let before_graph = try_build_dominator(before_path, false);
     let after_graph = try_build_dominator(after_path, false);
-    if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
+    if let (Some((before_graph, before_dom)), Some((after_graph, after_dom))) =
+        (before_graph, after_graph)
+    {
+        diff.delta_objects = object_delta(
+            Some(before_dom.node_count() as u64),
+            Some(after_dom.node_count() as u64),
+        );
         diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
             &before_graph,
             &after_graph,
@@ -1238,11 +1249,15 @@ fn build_heap_diff(before: HeapSummary, after: HeapSummary) -> HeapDiff {
         before: before.heap_path,
         after: after.heap_path,
         delta_bytes: after.total_size_bytes as i64 - before.total_size_bytes as i64,
-        delta_objects: after.total_objects as i64 - before.total_objects as i64,
+        delta_objects: object_delta(before.total_objects, after.total_objects),
         changed_classes,
         class_diff: None,
         object_diff: None,
     }
+}
+
+pub(crate) fn object_delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
+    Some(after? as i64 - before? as i64)
 }
 
 fn collect_changed_classes(before: &HeapSummary, after: &HeapSummary) -> Vec<ClassDelta> {
@@ -1364,7 +1379,7 @@ mod tests {
     fn summary_with_size(bytes: u64) -> HeapSummary {
         HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: bytes,
             classes: Vec::new(),
             generated_at: SystemTime::UNIX_EPOCH,
@@ -1388,7 +1403,7 @@ mod tests {
     ) -> HeapSummary {
         HeapSummary {
             heap_path: path.into(),
-            total_objects,
+            total_objects: Some(total_objects),
             total_size_bytes,
             classes,
             generated_at: SystemTime::UNIX_EPOCH,
@@ -1489,7 +1504,11 @@ mod tests {
 
         assert_eq!(response.mode, AnalysisMode::Deep);
         assert_eq!(response.summary.heap_path, "fixture.hprof");
-        assert_eq!(response.summary.total_objects, graph.object_count() as u64);
+        // One count: what the overview says is what the dominator tree holds.
+        assert_eq!(
+            response.summary.total_objects,
+            Some(response.graph.node_count as u64)
+        );
         assert!(response.histogram.is_some());
         assert!(response.classloader_report.is_some());
         assert!(response.top_instances.is_some());
@@ -1619,7 +1638,7 @@ mod tests {
 
     #[tokio::test]
     async fn analyze_heap_back_compat_byte_identical() {
-        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
+        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":2,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
 
         let fixture = write_graph_fixture_file();
         let request = request_for_fixture(fixture.path().to_str().unwrap());
@@ -1720,7 +1739,7 @@ mod tests {
 
         let diff = build_heap_diff(before, after);
         assert_eq!(600, diff.delta_bytes);
-        assert_eq!(20, diff.delta_objects);
+        assert_eq!(Some(20), diff.delta_objects);
         assert_eq!(2, diff.changed_classes.len());
         assert_eq!("com.example.Cache", diff.changed_classes[0].name);
         assert_eq!(800, diff.changed_classes[0].after_bytes);
@@ -1756,7 +1775,7 @@ mod tests {
 
         let diff = build_heap_diff(before, after);
         assert_eq!(-250, diff.delta_bytes);
-        assert_eq!(10, diff.delta_objects);
+        assert_eq!(Some(10), diff.delta_objects);
         assert_eq!(1, diff.changed_classes.len());
         assert_eq!(50, diff.changed_classes[0].after_bytes);
     }

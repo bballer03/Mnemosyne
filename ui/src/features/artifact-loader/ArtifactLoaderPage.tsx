@@ -19,6 +19,7 @@ import { ArtifactDropzone } from "./ArtifactDropzone";
 import { getDesktopLogPath, takeStartupHeapFile } from "./desktop-heap-client";
 import { loadAnalysisArtifactFromText } from "./load-analysis-artifact";
 import { useArtifactStore } from "./use-artifact-store";
+import { describeObjectCount } from "../../lib/analysis-types";
 
 function formatBytes(bytes: number) {
   if (bytes >= 1024 * 1024) {
@@ -173,7 +174,7 @@ export function ArtifactLoaderPage() {
         applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
         setShouldNavigateToDashboard(true);
         setDesktopHeapMessage(
-          `Analyzed ${result.displayName}: ${result.artifact.summary.totalObjects.toLocaleString()} objects in artifact view.`,
+          `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
         );
         setStatusLines((current) => [
           `[${formatTimestamp(loadedAt)}] command-line analysis ready: ${result.displayName}`,
@@ -270,7 +271,7 @@ export function ArtifactLoaderPage() {
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
     setShouldNavigateToDashboard(true);
     setDesktopHeapMessage(
-      `Analyzed ${result.displayName}: ${result.artifact.summary.totalObjects.toLocaleString()} objects in artifact view.`,
+      `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
     );
     setStatusLines((current) => [
       `[${formatTimestamp(loadedAt)}] desktop analysis ready: ${result.displayName}`,
@@ -311,7 +312,7 @@ export function ArtifactLoaderPage() {
     {
       title: "Summary",
       description: artifact
-        ? `${artifact.summary.totalObjects.toLocaleString()} objects across ${artifact.summary.totalRecords.toLocaleString()} records.`
+        ? `${describeObjectCount(artifact.summary.totalObjects)} across ${artifact.summary.totalRecords.toLocaleString()} records.`
         : "High-level heap health metrics and snapshot summary.",
     },
     {

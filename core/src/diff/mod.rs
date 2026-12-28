@@ -87,6 +87,10 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
     let (after_graph, after_dom) =
         load_object_diff_graph(&request.after_path, request.retain_field_data)?;
 
+    diff.delta_objects = crate::analysis::engine::object_delta(
+        Some(before_dom.node_count() as u64),
+        Some(after_dom.node_count() as u64),
+    );
     diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
         &before_graph,
         &after_graph,
@@ -142,7 +146,7 @@ fn build_heap_diff_summary(before_path: &str, after_path: &str) -> CoreResult<He
         before: before_summary.heap_path.clone(),
         after: after_summary.heap_path.clone(),
         delta_bytes: after_summary.total_size_bytes as i64 - before_summary.total_size_bytes as i64,
-        delta_objects: after_summary.total_objects as i64 - before_summary.total_objects as i64,
+        delta_objects: None,
         changed_classes: collect_changed_classes(&before_summary, &after_summary),
         class_diff: None,
         object_diff: None,

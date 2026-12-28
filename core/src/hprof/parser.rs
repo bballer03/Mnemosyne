@@ -10,7 +10,9 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeapSummary {
     pub heap_path: String,
-    pub total_objects: u64,
+    /// Reachable objects, classes included. `None` until an object graph has
+    /// been built: the record scan alone cannot count them.
+    pub total_objects: Option<u64>,
     pub total_size_bytes: u64,
     pub classes: Vec<ClassStat>,
     pub generated_at: SystemTime,
@@ -32,7 +34,8 @@ pub struct HeapDiff {
     pub before: String,
     pub after: String,
     pub delta_bytes: i64,
-    pub delta_objects: i64,
+    /// `None` unless both dumps gave an object graph.
+    pub delta_objects: Option<i64>,
     pub changed_classes: Vec<ClassDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_diff: Option<Vec<ClassLevelDelta>>,
@@ -80,22 +83,25 @@ pub struct RecordStat {
     pub bytes: u64,
 }
 
+impl HeapSummary {
+    /// The object count as text for reports.
+    pub fn object_count_label(&self) -> String {
+        self.total_objects
+            .map_or_else(|| "not available".into(), |n| n.to_string())
+    }
+}
+
 pub fn parse_heap(job: &HeapParseJob) -> CoreResult<HeapSummary> {
     let metadata = std::fs::metadata(&job.path)?;
     let file = File::open(&job.path)?;
     let mut reader = BufReader::new(file);
     let header = parse_hprof_header(&mut reader)?;
-    let (total_records, record_stats, object_guess) = scan_hprof_records(&mut reader)?;
-    let estimated_objects = if object_guess == 0 {
-        total_records
-    } else {
-        object_guess
-    };
+    let (total_records, record_stats) = scan_hprof_records(&mut reader)?;
     let classes = summarize_class_stats(&record_stats, metadata.len());
 
     Ok(HeapSummary {
         heap_path: job.path.clone(),
-        total_objects: estimated_objects,
+        total_objects: None,
         total_size_bytes: metadata.len(),
         classes,
         generated_at: SystemTime::now(),
@@ -141,7 +147,7 @@ pub(super) fn parse_hprof_header<R: Read>(reader: &mut R) -> CoreResult<HprofHea
     })
 }
 
-fn scan_hprof_records<R: Read>(reader: &mut R) -> CoreResult<(u64, Vec<RecordStat>, u64)> {
+fn scan_hprof_records<R: Read>(reader: &mut R) -> CoreResult<(u64, Vec<RecordStat>)> {
     use std::io::ErrorKind;
 
     let mut total_records = 0u64;
@@ -173,13 +179,7 @@ fn scan_hprof_records<R: Read>(reader: &mut R) -> CoreResult<(u64, Vec<RecordSta
     let mut record_stats: Vec<RecordStat> = stats.into_values().collect();
     record_stats.sort_by_key(|b| std::cmp::Reverse(b.bytes));
 
-    let object_guess = record_stats
-        .iter()
-        .filter(|stat| matches!(stat.tag, 0x21..=0x23))
-        .map(|stat| stat.count)
-        .sum();
-
-    Ok((total_records, record_stats, object_guess))
+    Ok((total_records, record_stats))
 }
 
 pub(super) fn skip_bytes<R: Read>(reader: &mut R, len: u64) -> CoreResult<()> {
@@ -232,7 +232,7 @@ impl HeapSummary {
     pub fn placeholder(path: &str) -> Self {
         Self {
             heap_path: path.into(),
-            total_objects: 1_234_567,
+            total_objects: Some(1_234_567),
             total_size_bytes: 2_453_291_008,
             classes: vec![ClassStat {
                 name: "java.lang.String".into(),
@@ -254,7 +254,7 @@ impl HeapDiff {
             before: before.into(),
             after: after.into(),
             delta_bytes: -347_000_000,
-            delta_objects: -250_000,
+            delta_objects: Some(-250_000),
             changed_classes: vec![ClassDelta {
                 name: "com.example.UserSession".into(),
                 before_bytes: 385_000_000,

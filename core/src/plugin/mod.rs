@@ -356,7 +356,7 @@ pub(crate) mod test_support {
         fn render(&self, response: &AnalyzeResponse) -> CoreResult<String> {
             Ok(format!(
                 "objects={}|leaks={}",
-                response.summary.total_objects,
+                response.summary.object_count_label(),
                 response.leaks.len()
             ))
         }
@@ -411,7 +411,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 10,
+                total_objects: Some(10),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,

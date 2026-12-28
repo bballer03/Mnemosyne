@@ -63,7 +63,8 @@ export type ThreadReport = {
 export type AnalysisArtifact = {
   summary: {
     heapPath: string;
-    totalObjects: number;
+    /** null when the dump gave no object graph to count. */
+    totalObjects: number | null;
     totalSizeBytes: number;
     generatedAt?: string;
     totalRecords: number;
@@ -226,6 +227,14 @@ function readString(value: unknown, field: string): string {
   }
 
   return value;
+}
+
+export function formatObjectCount(count: number | null): string {
+  return count === null ? "not available" : count.toLocaleString();
+}
+
+export function describeObjectCount(count: number | null): string {
+  return count === null ? "object count not available" : `${count.toLocaleString()} objects`;
 }
 
 function readNumber(value: unknown, field: string): number {
@@ -1064,7 +1073,10 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
   return {
     summary: {
       heapPath: readString(input.summary.heap_path, "summary.heap_path"),
-      totalObjects: readNumber(input.summary.total_objects, "summary.total_objects"),
+      totalObjects:
+        input.summary.total_objects === null
+          ? null
+          : readNumber(input.summary.total_objects, "summary.total_objects"),
       totalSizeBytes: readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
       generatedAt: readOptionalGeneratedAt(input.summary.generated_at, "summary.generated_at"),
       totalRecords: readNumber(input.summary.total_records, "summary.total_records"),

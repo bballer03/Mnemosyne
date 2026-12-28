@@ -20,7 +20,7 @@ def ours(histogram, total=3, dominators=()):
                 for k, n, s, r in histogram
             ]
         },
-        "graph": {"dominators": list(dominators)},
+        "graph": {"node_count": total, "dominators": list(dominators)},
     }
 
 
@@ -39,7 +39,7 @@ class ParityDiffTest(unittest.TestCase):
             [row[0] for row in diff.diff_histogram(self.mat, report)],
             ["java.lang.String", "byte[]", "<unknown>"],
         )
-        self.assertEqual(len(diff.diff_totals(self.mat, report)), 2)
+        self.assertEqual(len(diff.diff_totals(self.mat, report)), 3)
 
     def test_unreachable_objects_are_not_counted_as_reachable(self):
         report = ours([("[B", 3, 72, 0), ("java/lang/String", 1, 24, 0)])

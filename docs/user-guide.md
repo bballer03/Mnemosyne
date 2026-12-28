@@ -145,7 +145,7 @@ Expected output pattern:
 Heap path: heap.hprof
 File size: 2.40 GB
 Format: JAVA PROFILE 1.0.2 | Identifier bytes: 8 | Timestamp(ms): 1709836800000
-Estimated objects: 1234567
+Objects: not available
 Total HPROF records: 5678901
 Top heap record categories by aggregate bytes:
   #  Record Category        Bytes      Share  Entries

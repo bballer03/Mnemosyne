@@ -102,7 +102,7 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
             leak_types: vec![LeakKind::Cache],
             summary: HeapSummary {
                 heap_path: "seeded-session.hprof".into(),
-                total_objects: 7,
+                total_objects: Some(7),
                 total_size_bytes: 4096,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,
@@ -299,7 +299,7 @@ fn test_parse_prints_summary() {
 
     cmd.args(["parse", fixture_path.as_str()]);
     cmd.assert().success().stdout(
-        predicate::str::contains("Estimated objects:")
+        predicate::str::contains("Objects: not available")
             .and(predicate::str::contains("File size:"))
             .and(predicate::str::contains("Total HPROF records:")),
     );
@@ -2512,7 +2512,7 @@ fn test_parse_real_heap_dump() {
     assert!(output.status.success());
     let stdout = normalized_stdout(&output.stdout);
     assert!(stdout.contains("HEAP_DUMP_SEGMENT"));
-    assert!(stdout.contains("Estimated objects:"));
+    assert!(stdout.contains("Objects: not available"));
     assert!(stdout.contains("File size:"));
 }
 
@@ -2668,7 +2668,7 @@ fn test_diff_same_file() {
     cmd.assert().success().stdout(
         predicate::str::contains("Heap diff:")
             .and(predicate::str::contains("Delta size: +0.00 MB"))
-            .and(predicate::str::contains("Delta objects: +0")),
+            .and(predicate::str::contains("Delta objects: not available")),
     );
 }
 

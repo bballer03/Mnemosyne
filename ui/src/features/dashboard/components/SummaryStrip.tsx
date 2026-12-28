@@ -1,3 +1,4 @@
+import { formatObjectCount } from "../../../lib/analysis-types";
 import type { AnalysisArtifact } from "../../../lib/analysis-types";
 
 function formatMetricNumber(value: number) {
@@ -29,7 +30,7 @@ const cardStyle = {
 
 export function SummaryStrip({ artifact }: { artifact: AnalysisArtifact }) {
   const items = [
-    ["Total Objects", formatMetricNumber(artifact.summary.totalObjects)],
+    ["Total Objects", formatObjectCount(artifact.summary.totalObjects)],
     ["Heap Size", formatBytes(artifact.summary.totalSizeBytes)],
     ["Leak Count", formatMetricNumber(artifact.leaks.length)],
     ["Graph Nodes", formatMetricNumber(artifact.graph.nodeCount)],

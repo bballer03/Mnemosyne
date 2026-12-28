@@ -111,7 +111,14 @@ fn evaluate_rule(
         Predicate::TotalInstances => {
             let actual = match input {
                 PolicyInput::Deep(response) => response.summary.total_objects,
-                PolicyInput::Overview(summary) => summary.total_instances,
+                PolicyInput::Overview(summary) => Some(summary.total_instances),
+            };
+            let Some(actual) = actual else {
+                return Some(invalid_rule_outcome(
+                    Value::Null,
+                    json!(rule.threshold),
+                    "total instances is not available: no object graph could be built".into(),
+                ));
             };
             Some(evaluate_numeric(rule, actual))
         }
@@ -929,7 +936,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "heap.hprof".into(),
-                total_objects,
+                total_objects: Some(total_objects),
                 total_size_bytes,
                 classes,
                 generated_at: SystemTime::UNIX_EPOCH,

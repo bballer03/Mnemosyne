@@ -214,12 +214,14 @@ Parse an HPROF file and return a lightweight heap summary.
 
 ### Result Shape
 
+`total_objects` is always `null` here: objects are counted on the object graph, which `parse_heap` does not build. Use `analyze_heap` for the count.
+
 When mode resolves to `deep` (or `auto` on a small dump), `result` is a serialized `HeapSummary` and omits a `mode` field for backward compatibility:
 
 ```json
 {
   "heap_path": "heap.hprof",
-  "total_objects": 1234567,
+  "total_objects": null,
   "total_size_bytes": 2576980377,
   "classes": [
     {

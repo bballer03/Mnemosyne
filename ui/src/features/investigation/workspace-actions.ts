@@ -1,4 +1,4 @@
-import { parseAnalysisArtifact, type AnalysisArtifact } from "../../lib/analysis-types";
+import { parseAnalysisArtifact, type AnalysisArtifact, describeObjectCount } from "../../lib/analysis-types";
 import { formatHostError } from "../../host/format-host-error";
 import {
   pickHeapFile,
@@ -152,7 +152,7 @@ export function applyOpenedHeap(displayName: string, artifact: AnalysisArtifact,
   useDashboardStore.getState().reset();
   useArtifactStore.getState().addRecentLoad({
     fileName: displayName,
-    sizeLabel: `${artifact.summary.totalObjects.toLocaleString()} objects`,
+    sizeLabel: `${describeObjectCount(artifact.summary.totalObjects)}`,
     loadedAtLabel: recentTimestamp(),
     heapPath: displayNameForPath(artifact.summary.heapPath),
     sourceId,
@@ -165,7 +165,7 @@ export function applySnapshotWorkspaceHydrate(hydrate: SnapshotWorkspaceHydrate)
   const nextRevision = useInvestigationStore.getState().revision + 1;
   const recentLoad = {
     fileName: snapshot.displayName,
-    sizeLabel: `${analysis.summary.totalObjects.toLocaleString()} objects`,
+    sizeLabel: `${describeObjectCount(analysis.summary.totalObjects)}`,
     loadedAtLabel: recentTimestamp(),
     heapPath: snapshot.displayName,
     sourceId: snapshot.sourceId,

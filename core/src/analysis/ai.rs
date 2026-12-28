@@ -611,7 +611,7 @@ fn build_provider_toon_prompt(
             provider: &config.provider.to_string(),
             heap_path: &summary.heap_path,
             total_bytes: summary.total_size_bytes,
-            total_objects: summary.total_objects,
+            total_objects: summary.object_count_label(),
             leak_sampled: leaks.len(),
         },
     )?;
@@ -646,7 +646,7 @@ fn build_provider_chat_toon_prompt(
             provider: &config.provider.to_string(),
             heap_path: &summary.heap_path,
             total_bytes: summary.total_size_bytes,
-            total_objects: summary.total_objects,
+            total_objects: summary.object_count_label(),
             leak_sampled: leak_context.len(),
         },
     )?;
@@ -668,7 +668,7 @@ fn build_request_section(
     push_kv(&mut body, 2, "intent", intent);
     push_kv(&mut body, 2, "heap_path", &summary.heap_path);
     push_kv(&mut body, 2, "total_bytes", summary.total_size_bytes);
-    push_kv(&mut body, 2, "total_objects", summary.total_objects);
+    push_kv(&mut body, 2, "total_objects", summary.object_count_label());
     push_kv(&mut body, 2, "leak_sampled", leaks.len());
 
     body.push_str("section leaks\n");
@@ -860,7 +860,7 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
     push_kv(&mut body, 2, "intent", "explain_leak");
     push_kv(&mut body, 2, "heap_path", &summary.heap_path);
     push_kv(&mut body, 2, "total_bytes", summary.total_size_bytes);
-    push_kv(&mut body, 2, "total_objects", summary.total_objects);
+    push_kv(&mut body, 2, "total_objects", summary.object_count_label());
     push_kv(&mut body, 2, "leak_sampled", leaks.len());
 
     body.push_str("section leaks\n");
@@ -996,7 +996,7 @@ mod tests {
     fn sample_chat_summary() -> HeapSummary {
         HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 128,
+            total_objects: Some(128),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::UNIX_EPOCH,
@@ -1025,7 +1025,7 @@ mod tests {
     fn generates_summary_with_leak() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
@@ -1070,7 +1070,7 @@ mod tests {
     fn generates_summary_with_configured_tasks() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
@@ -1117,7 +1117,7 @@ mod tests {
     fn disabled_top_leak_task_changes_summary() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
@@ -1326,7 +1326,7 @@ mod tests {
 
         let summary = HeapSummary {
             heap_path: "C:/captures/customer-42/heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
@@ -1373,7 +1373,7 @@ mod tests {
     fn provider_mode_truncates_leak_context_when_max_tokens_is_small() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
+            total_objects: Some(10),
             total_size_bytes: 512 * 1024 * 1024,
             classes: Vec::new(),
             generated_at: SystemTime::now(),

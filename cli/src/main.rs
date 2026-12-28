@@ -2632,8 +2632,8 @@ fn print_summary(summary: &HeapSummary) {
     }
     println!(
         "{} {}",
-        bold_label("Estimated objects:"),
-        summary.total_objects
+        bold_label("Objects:"),
+        summary.object_count_label()
     );
     println!(
         "{} {}",

@@ -307,7 +307,7 @@ mod tests {
                 leak_types: vec![LeakKind::Cache],
                 summary: HeapSummary {
                     heap_path: "heap.hprof".into(),
-                    total_objects: 0,
+                    total_objects: None,
                     total_size_bytes: 0,
                     classes: Vec::new(),
                     generated_at: SystemTime::UNIX_EPOCH,

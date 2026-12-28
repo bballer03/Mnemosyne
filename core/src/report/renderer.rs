@@ -585,7 +585,12 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
 
     doc.push_str("section summary\n");
     push_kv(&mut doc, 2, "heap", &analysis.summary.heap_path);
-    push_kv(&mut doc, 2, "objects", analysis.summary.total_objects);
+    push_kv(
+        &mut doc,
+        2,
+        "objects",
+        analysis.summary.object_count_label(),
+    );
     push_kv(&mut doc, 2, "bytes", analysis.summary.total_size_bytes);
     push_kv(
         &mut doc,
@@ -805,7 +810,7 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
     let mut body = format!(
         "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nTotal Size: {:.2} GB\nDetected Leaks: {}\nGraph Nodes: {}\n",
         analysis.summary.heap_path,
-        analysis.summary.total_objects,
+        analysis.summary.object_count_label(),
         analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         analysis
             .require_leak_suspects()
@@ -957,7 +962,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     doc.push_str(&format!("- **Heap:** {}\n", analysis.summary.heap_path));
     doc.push_str(&format!(
         "- **Total Objects:** {}\n",
-        analysis.summary.total_objects
+        analysis.summary.object_count_label()
     ));
     doc.push_str(&format!(
         "- **Total Size:** {:.2} GB\n",
@@ -1342,7 +1347,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             {provenance_block}
 </section>"#,
         heap = escape_html(&analysis.summary.heap_path),
-        objects = analysis.summary.total_objects,
+        objects = analysis.summary.object_count_label(),
         size = analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         leaks = analysis.leaks.len(),
         nodes = analysis.graph.node_count,
@@ -1372,7 +1377,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
+                total_objects: Some(100),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
@@ -1446,7 +1451,7 @@ mod tests {
         let analysis = sample_classloader_response();
         let expected = format!(
             "objects={}|leaks={}",
-            analysis.summary.total_objects,
+            analysis.summary.object_count_label(),
             analysis.leaks.len()
         );
         let request = ReportRequest {
@@ -1535,7 +1540,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
+                total_objects: Some(100),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
@@ -1605,7 +1610,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
+                total_objects: Some(100),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
@@ -1677,7 +1682,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
+                total_objects: Some(100),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
@@ -1771,7 +1776,7 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
+                total_objects: Some(100),
                 total_size_bytes: 1024,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),

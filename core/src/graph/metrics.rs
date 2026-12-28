@@ -639,7 +639,7 @@ mod tests {
     fn summarize_graph_sets_zero_retained_size() {
         let summary = HeapSummary {
             heap_path: "test.hprof".into(),
-            total_objects: 1,
+            total_objects: Some(1),
             total_size_bytes: 100,
             classes: vec![ClassStat {
                 name: "com.example.Foo".into(),

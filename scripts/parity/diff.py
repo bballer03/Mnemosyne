@@ -284,6 +284,7 @@ def diff_totals(mat, report):
     ours = our_reachable(report)
     pairs = [
         ("objects", sum(n for n, _ in mat.values()), report["summary"]["total_objects"]),
+        ("graph nodes", sum(n for n, _ in mat.values()), report["graph"].get("node_count")),
         ("shallow bytes", sum(s for _, s in mat.values()), sum(v[1] for v in ours.values())),
     ]
     return [p for p in pairs if p[1] != p[2]]

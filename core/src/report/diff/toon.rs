@@ -14,7 +14,13 @@ pub fn render_toon(diff: &HeapDiff) -> String {
     push_kv(&mut doc, 2, "before", &diff.before);
     push_kv(&mut doc, 2, "after", &diff.after);
     push_kv(&mut doc, 2, "delta_bytes", diff.delta_bytes);
-    push_kv(&mut doc, 2, "delta_objects", diff.delta_objects);
+    push_kv(
+        &mut doc,
+        2,
+        "delta_objects",
+        diff.delta_objects
+            .map_or_else(|| "not available".into(), |n| n.to_string()),
+    );
     push_kv(
         &mut doc,
         2,

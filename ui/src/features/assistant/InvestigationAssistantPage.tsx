@@ -124,7 +124,7 @@ export function InvestigationAssistantPage() {
         originPane,
       },
       measuredFindings,
-      totalObjects: artifact?.summary.totalObjects,
+      totalObjects: artifact?.summary.totalObjects ?? undefined,
     };
   }
 

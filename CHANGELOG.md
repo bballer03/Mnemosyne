@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- One object count everywhere: the reachable objects of the object graph, as
+  Eclipse MAT counts them. `parse` no longer reports the number of HPROF records
+  as the object count; `total_objects` and `delta_objects` are `null` ("not
+  available") when no graph was built.
+
 ## [0.6.1] - 2026-09-18
 
 ### Added

@@ -158,7 +158,7 @@ impl SnapshotStore {
             heap_path: heap_path.to_string(),
             created_at: timestamp_now(),
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
-            object_count: graph.objects.len(),
+            object_count: dominator.node_count(),
             has_field_data: graph.objects.values().any(|obj| !obj.field_data.is_empty()),
         };
 

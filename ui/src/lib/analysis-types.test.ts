@@ -823,3 +823,12 @@ describe("parseAnalysisArtifact", () => {
     expect(parsed.pluginResults).toBeUndefined();
   });
 });
+
+it("keeps an unknown object count unknown", () => {
+  const input = buildArtifactWithOptionalAnalyzers();
+  const artifact = parseAnalysisArtifact({
+    ...input,
+    summary: { ...input.summary, total_objects: null },
+  });
+  expect(artifact.summary.totalObjects).toBeNull();
+});

@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q9 (2026-12-29) What "objects" means, and what `parse` shows (P0-09)
+**Choice:** the object count is the reachable objects, class objects included
+(MAT's number). `parse` and `parse_heap` build no graph, so `total_objects` is
+now `null` ("not available") there, and `delta_objects` is `null` when a dump
+gives no graph. A policy rule on total instances fails in that case instead of
+passing unchecked. **Reason:** the old number was the count of HPROF records.
+This changes CLI and MCP output.
+Answer:
+
 ## Q8 (2026-12-29) What a dump with no object graph returns (P0-08)
 `leaks`, `explain`, `chat`, `fix`, `detect_leaks` and `create_ai_session` used to
 answer with leaks guessed from record statistics. **Choice:** they now fail with

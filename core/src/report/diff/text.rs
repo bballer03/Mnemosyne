@@ -22,7 +22,8 @@ pub fn render_text(diff: &HeapDiff) -> String {
     let _ = writeln!(
         out,
         "  Delta objects: {}",
-        format_signed_count(diff.delta_objects)
+        diff.delta_objects
+            .map_or_else(|| "not available".into(), format_signed_count)
     );
 
     if diff.changed_classes.is_empty() {
