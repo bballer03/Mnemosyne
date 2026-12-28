@@ -319,7 +319,6 @@ type GraphBackedAssembly = (
 fn assemble_graph_backed_analysis(
     obj_graph: &ObjectGraph,
     dom: &DominatorTree,
-    summary: &HeapSummary,
     request: &AnalyzeRequest,
     observer: &dyn OperationObserver,
 ) -> CoreResult<GraphBackedAssembly> {
@@ -365,39 +364,20 @@ fn assemble_graph_backed_analysis(
         .enable_by_referrer
         .then(|| analyze_by_referrer(obj_graph, Some(dom), request.top_n));
     ensure_not_cancelled(observer)?;
-    // If graph-backed produced no leaks (e.g. all filtered), fall back
-    if graph_leaks.is_empty() {
-        let fallback_leaks = synthesize_leaks(summary, &request.leak_options);
-        Ok((
-            graph_metrics,
-            fallback_leaks,
-            histogram,
-            unreachable,
-            thread_report,
-            classloader_report,
-            collection_report,
-            string_report,
-            array_report,
-            top_instances,
-            referrer_report,
-            fallback_provenance(),
-        ))
-    } else {
-        Ok((
-            graph_metrics,
-            graph_leaks,
-            histogram,
-            unreachable,
-            thread_report,
-            classloader_report,
-            collection_report,
-            string_report,
-            array_report,
-            top_instances,
-            referrer_report,
-            Vec::new(),
-        ))
-    }
+    Ok((
+        graph_metrics,
+        graph_leaks,
+        histogram,
+        unreachable,
+        thread_report,
+        classloader_report,
+        collection_report,
+        string_report,
+        array_report,
+        top_instances,
+        referrer_report,
+        Vec::new(),
+    ))
 }
 
 /// Core analysis pipeline. `registry` is `None` for every pre-M15.F caller
@@ -447,15 +427,14 @@ async fn analyze_heap_internal(
         referrer_report,
         provenance,
     ) = if let Some((ref obj_graph, ref dom)) = dominator_result {
-        assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, observer)?
+        assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?
     } else {
         ensure_not_cancelled(observer)?;
         let graph = summarize_graph(&summary);
         ensure_not_cancelled(observer)?;
-        let leaks = synthesize_leaks(&summary, &request.leak_options);
         (
             graph,
-            leaks,
+            Vec::new(),
             None,
             None,
             None,
@@ -465,7 +444,7 @@ async fn analyze_heap_internal(
             None,
             None,
             None,
-            heuristic_provenance(),
+            no_graph_provenance(),
         )
     };
 
@@ -669,7 +648,7 @@ pub async fn analyze_heap_from_graph(
         top_instances,
         referrer_report,
         provenance,
-    ) = assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, &NoopOperationObserver)?;
+    ) = assemble_graph_backed_analysis(obj_graph, dom, &request, &NoopOperationObserver)?;
 
     let ai = if request.enable_ai || request.config.ai.enabled {
         info!(model = %request.config.ai.model, "generating synthetic AI insights (from cached graph)");
@@ -796,7 +775,7 @@ pub async fn analyze_snapshot_from_graph_controlled(
         top_instances,
         referrer_report,
         mut provenance,
-    ) = assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, observer)?;
+    ) = assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?;
 
     ensure_not_cancelled(observer)?;
     let ai = if request.enable_ai || request.config.ai.enabled {
@@ -881,104 +860,44 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
     Ok(diff)
 }
 
-/// Kick off leak detection without the rest of the analysis pipeline.
-///
-/// Attempts graph-backed analysis via HPROF object graph + dominator tree first,
-/// falling back to heuristic leak detection when HPROF parsing fails.
+/// Kick off leak detection without the rest of the analysis pipeline. A dump
+/// with no object graph is an error: an empty list would read as "no leaks".
 pub async fn detect_leaks(
     heap_path: &str,
     options: LeakDetectionOptions,
 ) -> CoreResult<Vec<LeakInsight>> {
-    info!(%heap_path, ?options, "detecting leaks");
-
-    // Try graph-backed path first
-    if let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) {
-        info!(%heap_path, "graph-backed leak detection succeeded");
-        let graph_leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        if !graph_leaks.is_empty() {
-            return Ok(graph_leaks);
-        }
-        // Graph produced no leaks (e.g. filters eliminated everything) — fall through to heuristic
-        info!(%heap_path, "graph-backed path returned no leaks after filtering; falling back to heuristic");
-    } else {
-        info!(%heap_path, "graph-backed path unavailable; using heuristic leak detection");
-    }
-
-    // Heuristic fallback
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
-    };
-    let summary = parse_heap(&parse_job)?;
-    Ok(synthesize_leaks(&summary, &options))
+    Ok(detect_leaks_with_graph(heap_path, options).await?.0)
 }
 
-/// Graph-backed leak detection from an already-loaded `(ObjectGraph,
-/// DominatorTree)` pair (M9 Slice 9.C), mirroring [`detect_leaks`]'s
-/// graph-backed-then-heuristic-fallback shape without repeating the
-/// (now-skipped) [`try_build_dominator`] parse.
+/// Leak detection on an already loaded graph (snapshot cache).
 pub fn detect_leaks_from_graph(
-    heap_path: &str,
     obj_graph: &ObjectGraph,
     dom: &DominatorTree,
     options: &LeakDetectionOptions,
-) -> CoreResult<Vec<LeakInsight>> {
-    info!(%heap_path, ?options, "detecting leaks from cached snapshot graph");
-
-    let graph_leaks = graph_backed_leaks(dom, obj_graph, options);
-    if !graph_leaks.is_empty() {
-        return Ok(graph_leaks);
-    }
-
-    info!(%heap_path, "graph-backed path (from cached snapshot) returned no leaks after filtering; falling back to heuristic");
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
-    };
-    let summary = parse_heap(&parse_job)?;
-    Ok(synthesize_leaks(&summary, options))
+) -> Vec<LeakInsight> {
+    graph_backed_leaks(dom, obj_graph, options)
 }
 
-/// Like [`detect_leaks`], but also returns the `(ObjectGraph,
-/// DominatorTree)` pair when graph-backed detection succeeded, so callers
-/// (the CLI's write-through snapshot cache, M9 Slice 9.C) can populate a
-/// snapshot cache entry from the same parse pass instead of re-parsing.
-/// `None` in the second element means detection fell back to the
-/// heuristic (summary-only) path -- nothing to cache. The returned leak
-/// list is byte-identical to what [`detect_leaks`] would return for the
-/// same inputs.
+/// Like [`detect_leaks`], but also returns the graph so the CLI can cache it.
 pub async fn detect_leaks_with_graph(
     heap_path: &str,
     options: LeakDetectionOptions,
-) -> CoreResult<(Vec<LeakInsight>, Option<(ObjectGraph, DominatorTree)>)> {
-    info!(%heap_path, ?options, "detecting leaks (graph-capturing)");
+) -> CoreResult<(Vec<LeakInsight>, (ObjectGraph, DominatorTree))> {
+    info!(%heap_path, ?options, "detecting leaks");
 
-    if let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) {
-        info!(%heap_path, "graph-backed leak detection succeeded");
-        let graph_leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        if !graph_leaks.is_empty() {
-            return Ok((graph_leaks, Some((obj_graph, dom))));
-        }
-        info!(%heap_path, "graph-backed path returned no leaks after filtering; falling back to heuristic");
-        let parse_job = HeapParseJob {
+    let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) else {
+        // A missing or unreadable file says so itself.
+        parse_heap(&HeapParseJob {
             path: heap_path.into(),
             include_strings: false,
             max_objects: None,
-        };
-        let summary = parse_heap(&parse_job)?;
-        return Ok((synthesize_leaks(&summary, &options), Some((obj_graph, dom))));
-    }
-
-    info!(%heap_path, "graph-backed path unavailable; using heuristic leak detection");
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
+        })?;
+        return Err(CoreError::Unsupported(format!(
+            "leak suspects are not available: no object graph could be built for '{heap_path}'"
+        )));
     };
-    let summary = parse_heap(&parse_job)?;
-    Ok((synthesize_leaks(&summary, &options), None))
+    let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
+    Ok((leaks, (obj_graph, dom)))
 }
 
 impl From<&AnalysisConfig> for LeakDetectionOptions {
@@ -992,6 +911,17 @@ impl From<&AnalysisConfig> for LeakDetectionOptions {
 }
 
 impl AnalyzeResponse {
+    /// An error when the dump gave no object graph: without one an empty
+    /// `leaks` list means "unknown", not "none".
+    pub fn require_leak_suspects(&self) -> CoreResult<()> {
+        if self.histogram.is_some() {
+            return Ok(());
+        }
+        Err(CoreError::Unsupported(
+            "leak suspects are not available: no object graph could be built for this dump".into(),
+        ))
+    }
+
     pub fn is_successful(&self) -> bool {
         !self.leaks.is_empty()
     }
@@ -1409,11 +1339,11 @@ fn build_class_leak(
     }
 }
 
-/// Provenance for the analysis response when analysis is entirely heuristic.
-fn heuristic_provenance() -> Vec<ProvenanceMarker> {
+/// Provenance for the analysis response of a dump with no object graph.
+fn no_graph_provenance() -> Vec<ProvenanceMarker> {
     vec![ProvenanceMarker::new(
         ProvenanceKind::Partial,
-        "Graph metrics are summary-level preview data; full dominator-based heap analysis is not yet implemented.",
+        "No object graph could be built for this dump: leak suspects are not available, and graph metrics are record statistics.",
     )]
 }
 
@@ -1962,7 +1892,7 @@ mod tests {
 
     #[tokio::test]
     async fn analyze_heap_back_compat_byte_identical() {
-        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]},"provenance":[{"kind":"FALLBACK","detail":"Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection."}]}"#;
+        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
 
         let fixture = write_graph_fixture_file();
         let request = request_for_fixture(fixture.path().to_str().unwrap());
@@ -2114,15 +2044,15 @@ mod tests {
     }
 
     #[test]
-    fn heuristic_provenance_is_partial_preview() {
-        let markers = heuristic_provenance();
+    fn no_graph_provenance_is_partial() {
+        let markers = no_graph_provenance();
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].kind, ProvenanceKind::Partial);
         assert!(markers[0]
             .detail
             .as_deref()
             .unwrap_or_default()
-            .contains("preview"));
+            .contains("not available"));
     }
 
     #[test]
@@ -2436,10 +2366,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn detect_leaks_falls_back_to_heuristic() {
+    async fn detect_leaks_without_a_graph_is_an_error() {
         use std::io::Write;
 
-        // Write invalid HPROF data — graph path will fail, heuristic should kick in
+        // No heap dump records, so there is no object graph
         let mut file = tempfile::NamedTempFile::new().unwrap();
         // Valid HPROF header but no heap dump records
         file.write_all(b"JAVA PROFILE 1.0.2\0").unwrap();
@@ -2455,8 +2385,8 @@ mod tests {
         };
 
         let result = detect_leaks(file.path().to_str().unwrap(), options).await;
-        // Should succeed via heuristic path (may produce empty results for tiny files)
-        assert!(result.is_ok(), "heuristic fallback should not error");
+        let message = result.expect_err("no graph means no answer").to_string();
+        assert!(message.contains("not available"), "{message}");
     }
 
     #[test]

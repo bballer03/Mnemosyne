@@ -40,10 +40,11 @@ pub use fix::{
     propose_fix, propose_fix_with_config, FixRequest, FixResponse, FixStyle, FixSuggestion,
 };
 pub use graph::{
-    build_dominator_tree, build_histogram, enumerate_gc_paths, find_all_gc_paths, find_gc_path,
-    find_unreachable_objects, resolve_live_instances_by_class, AllPathsRequest, DominatorNode,
-    DominatorTree, GcPathNode, GcPathRequest, GcPathResult, GraphMetrics, HistogramEntry,
-    HistogramGroupBy, HistogramResult, UnreachableClassEntry, UnreachableSet, VIRTUAL_ROOT_ID,
+    build_dominator_tree, build_histogram, depth_limit, enumerate_gc_paths, find_all_gc_paths,
+    find_gc_path, find_unreachable_objects, resolve_live_instances_by_class, AllPathsRequest,
+    DominatorNode, DominatorTree, GcPathNode, GcPathRequest, GcPathResult, GraphMetrics,
+    HistogramEntry, HistogramGroupBy, HistogramResult, UnreachableClassEntry, UnreachableSet,
+    VIRTUAL_ROOT_ID,
 };
 pub use hprof::{
     parse_heap, parse_hprof, parse_hprof_file, parse_hprof_file_controlled,

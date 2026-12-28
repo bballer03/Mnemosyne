@@ -93,6 +93,7 @@ pub async fn propose_fix_with_config(
         ..AnalyzeRequest::default()
     })
     .await?;
+    analysis.require_leak_suspects()?;
 
     propose_fix_for_leaks_with_config(&analysis.leaks, &request, &config).await
 }
@@ -497,7 +498,7 @@ mod tests {
     async fn propose_fix_runs_analysis() {
         // Write a tiny fake heap file so analyze_heap has something to parse.
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
         let path = file.path().to_string_lossy().into_owned();
 
         let response = propose_fix_with_config(
@@ -532,7 +533,7 @@ mod tests {
     #[tokio::test]
     async fn propose_fix_uses_passed_app_config_for_ai_mode() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
         let path = file.path().to_string_lossy().into_owned();
 
         let mut config = AppConfig::default();
@@ -566,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn propose_fix_does_not_attempt_provider_when_ai_is_disabled() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
         let path = file.path().to_string_lossy().into_owned();
 
         let mut config = AppConfig::default();
@@ -730,7 +731,7 @@ mod tests {
     #[tokio::test]
     async fn propose_fix_keeps_public_single_argument_entrypoint() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
 
         let response = propose_fix(FixRequest {
             heap_path: file.path().to_string_lossy().into_owned(),
@@ -782,7 +783,7 @@ mod tests {
         });
 
         let mut heap = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut heap);
+        write_leak_hprof(&mut heap);
 
         let project = tempfile::tempdir().unwrap();
         let source_dir = project
@@ -836,7 +837,7 @@ mod tests {
     #[tokio::test]
     async fn propose_fix_falls_back_to_template_when_provider_fix_is_unavailable() {
         let mut heap = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut heap);
+        write_leak_hprof(&mut heap);
 
         let mut config = AppConfig::default();
         config.ai.enabled = true;
@@ -866,11 +867,11 @@ mod tests {
             .any(|m| m.kind == ProvenanceKind::Placeholder));
     }
 
-    fn write_minimal_hprof(file: &mut tempfile::NamedTempFile) {
+    /// A dump with one leak suspect.
+    fn write_leak_hprof(file: &mut tempfile::NamedTempFile) {
         use std::io::Write;
-        file.write_all(b"JAVA PROFILE 1.0.2\0").unwrap();
-        file.write_all(&4u32.to_be_bytes()).unwrap();
-        file.write_all(&0u64.to_be_bytes()).unwrap();
+        let bytes = crate::hprof::test_fixtures::build_leak_fixture(&["com.example.CacheLeak"]);
+        file.write_all(&bytes).unwrap();
         file.flush().unwrap();
     }
 }

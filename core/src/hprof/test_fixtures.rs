@@ -321,6 +321,26 @@ pub fn build_simple_fixture() -> Vec<u8> {
     builder.build()
 }
 
+/// A dump with one rooted instance of each class, so each is a leak suspect.
+pub fn build_leak_fixture(class_names: &[&str]) -> Vec<u8> {
+    let mut builder = HprofBuilder::new(8);
+    builder.add_string(1, "java/lang/Object");
+    builder.add_load_class(1, 0x100, 0, 1);
+    let mut heap = HeapDumpBuilder::new(8);
+    heap.add_class_dump(0x100, 0, 0, &[]);
+    for (index, name) in class_names.iter().enumerate() {
+        let n = index as u64 + 2;
+        let (class_id, object_id) = (0x100 * n, 0x1000 * n);
+        builder.add_string(n, name);
+        builder.add_load_class(n as u32, class_id, 0, n);
+        heap.add_class_dump(class_id, 0x100, 0, &[])
+            .add_gc_root_java_frame(object_id, 1, 0)
+            .add_instance_dump(object_id, class_id, &[]);
+    }
+    builder.add_heap_dump(heap.build());
+    builder.build()
+}
+
 pub fn build_graph_fixture() -> Vec<u8> {
     // java/lang/Object sits 8 bytes off the others, so the parser reads the
     // usual 8-byte alignment from the addresses, as for a real dump.

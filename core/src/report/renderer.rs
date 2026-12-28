@@ -601,7 +601,11 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
 
     doc.push_str("section leaks\n");
     if analysis.leaks.is_empty() {
-        push_kv(&mut doc, 2, "status", "empty");
+        let status = match analysis.require_leak_suspects() {
+            Ok(()) => "empty",
+            Err(_) => "not_available",
+        };
+        push_kv(&mut doc, 2, "status", status);
     } else {
         for (idx, leak) in analysis.leaks.iter().enumerate() {
             let header = format!("  leak#{idx}");
@@ -803,7 +807,9 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
         analysis.summary.heap_path,
         analysis.summary.total_objects,
         analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-        analysis.leaks.len(),
+        analysis
+            .require_leak_suspects()
+            .map_or_else(|_| "not available".into(), |()| analysis.leaks.len().to_string()),
         analysis.graph.node_count
     );
 
@@ -964,7 +970,10 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     doc.push_str("## Detected Leaks\n\n");
     if analysis.leaks.is_empty() {
-        doc.push_str("_No leaks detected during this run._\n");
+        doc.push_str(match analysis.require_leak_suspects() {
+            Ok(()) => "_No leaks detected during this run._\n",
+            Err(_) => "_Leak suspects are not available for this dump._\n",
+        });
     } else {
         for leak in &analysis.leaks {
             doc.push_str(&format!(
@@ -1115,7 +1124,10 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 fn render_html(analysis: &AnalyzeResponse) -> String {
     let mut leak_list = String::new();
     if analysis.leaks.is_empty() {
-        leak_list.push_str("<p>No leaks detected.</p>");
+        leak_list.push_str(match analysis.require_leak_suspects() {
+            Ok(()) => "<p>No leaks detected.</p>",
+            Err(_) => "<p>Leak suspects are not available for this dump.</p>",
+        });
     } else {
         leak_list.push_str("<ul>");
         for leak in &analysis.leaks {

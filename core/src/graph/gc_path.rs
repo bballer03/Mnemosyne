@@ -2,7 +2,7 @@ use crate::{
     analysis::{ProvenanceKind, ProvenanceMarker},
     errors::{CoreError, CoreResult},
     hprof::{
-        parse_heap, parse_hprof_file_with_options, HeapParseJob, HeapSummary, ObjectGraph,
+        parse_hprof_file_with_options, read_all_fields, FieldValue, HeapSummary, ObjectGraph,
         ParseOptions, SUB_CLASS_DUMP as CLASS_DUMP_SUBTAG,
         SUB_HEAP_DUMP_INFO as ROOT_HEAP_DUMP_INFO, SUB_INSTANCE_DUMP as INSTANCE_DUMP_SUBTAG,
         SUB_OBJ_ARRAY_DUMP as OBJECT_ARRAY_DUMP_SUBTAG,
@@ -27,7 +27,6 @@ use std::{
     fs::File,
     io::{self, BufReader, Read},
 };
-use tracing::info;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GcPathRequest {
@@ -76,84 +75,33 @@ const DEFAULT_MAX_INSTANCES: usize = 32_768;
 const MAX_EDGE_FACTOR: usize = 12;
 const MAX_ROOTS: usize = 8_192;
 
-/// Find a GC path for the requested object.
-///
-/// 1. Attempts full ObjectGraph parse via `hprof_parser::parse_hprof_file` and BFS.
-/// 2. Falls back to budget-limited `GcGraph::build` parse.
-/// 3. Final fallback: synthetic path from summary data.
+/// Shortest chain of references from a GC root to an object. When the dump
+/// cannot answer, this is an error: no path is ever guessed.
 pub fn find_gc_path(request: &GcPathRequest) -> CoreResult<GcPathResult> {
-    let depth_limit = request.max_depth.unwrap_or(6).clamp(2, 32) as usize;
-    let target_id = parse_object_id(&request.object_id).unwrap_or(0);
-
-    // Primary path: full ObjectGraph via hprof_parser
-    if target_id != 0 {
-        match parse_hprof_file_with_options(&request.heap_path, ParseOptions::default()) {
-            Ok(graph) if !graph.objects.is_empty() => {
-                if let Some(result) = trace_on_object_graph(&graph, target_id, depth_limit) {
-                    info!(target = target_id, "resolved GC path via full ObjectGraph");
-                    return Ok(result);
-                }
-                info!(
-                    target = target_id,
-                    "target not reachable in full ObjectGraph; trying budget-limited path"
-                );
-            }
-            Ok(_) => {
-                info!("full ObjectGraph was empty; trying budget-limited path");
-            }
-            Err(e) => {
-                info!(error = %e, "full ObjectGraph parse failed; trying budget-limited path");
-            }
-        }
-    }
-
-    // Secondary path: budget-limited GcGraph
-    let parse_job = HeapParseJob {
-        path: request.heap_path.clone(),
-        include_strings: false,
-        max_objects: Some(32_768),
-    };
-    let summary = parse_heap(&parse_job)?;
-
-    if target_id != 0 {
-        if let Some(header) = &summary.header {
-            let graph = GcGraph::build(
-                &request.heap_path,
-                header.identifier_size as usize,
-                parse_job.max_objects,
-            );
-            if let Ok(graph) = graph {
-                if let Some(result) = graph.trace_path(target_id, depth_limit) {
-                    return Ok(result);
-                }
-            }
-        }
-    }
-
-    // Tertiary fallback: synthetic path
-    build_synthetic_path(request, &summary, depth_limit)
+    // Field data is what names the field behind each reference.
+    let graph = parse_hprof_file_with_options(
+        &request.heap_path,
+        ParseOptions {
+            retain_field_data: true,
+        },
+    )?;
+    find_gc_path_in_graph(
+        &graph,
+        &request.heap_path,
+        &request.object_id,
+        request.max_depth,
+    )
 }
 
-/// Graph-based single-object lookup (M9 Slice 9.D): traces `object_id` on an
-/// already-loaded `ObjectGraph` (e.g. a snapshot-cached graph) instead of
-/// parsing `heap_path` from disk. Thin public wrapper around the existing
-/// [`trace_on_object_graph`] BFS -- the same traversal [`find_gc_path`]'s
-/// primary (full-`ObjectGraph`) tier already uses -- so results are
-/// identical to a fresh `find_gc_path` call whenever that primary tier
-/// would have succeeded. Unlike [`find_gc_path`], there is no
-/// budget-limited/synthetic fallback here: a snapshot's `ObjectGraph` is
-/// already fully materialized, so those fallback tiers (which exist only to
-/// cope with a parse that is too expensive or fails outright) do not apply.
-///
-/// `heap_path` is used only to build a descriptive error message; it need
-/// not be the path the graph was originally parsed from.
+/// [`find_gc_path`] on an already loaded graph, such as a snapshot.
+/// `heap_path` only appears in error messages.
 pub fn find_gc_path_in_graph(
     graph: &ObjectGraph,
     heap_path: &str,
     object_id: &str,
     max_depth: Option<u32>,
 ) -> CoreResult<GcPathResult> {
-    let depth_limit = max_depth.unwrap_or(6).clamp(2, 32) as usize;
+    let depth_limit = depth_limit(max_depth);
     let target_id = parse_object_id(object_id).filter(|id| graph.objects.contains_key(id));
     let Some(target_id) = target_id else {
         return Err(CoreError::Unsupported(format!(
@@ -162,10 +110,36 @@ pub fn find_gc_path_in_graph(
     };
 
     trace_on_object_graph(graph, target_id, depth_limit).ok_or_else(|| {
+        let within = max_depth.map_or_else(String::new, |d| format!(" within {d} references"));
         CoreError::Unsupported(format!(
-            "gc_path_object_id_not_found: object id '{object_id}' was not found in heap dump '{heap_path}'"
+            "gc_path_object_id_not_found: object id '{object_id}' has no path to a GC root{within} in heap dump '{heap_path}'"
         ))
     })
+}
+
+/// No limit unless the caller asks for one: a cut search looks like "no path".
+pub fn depth_limit(max_depth: Option<u32>) -> usize {
+    max_depth.map_or(usize::MAX, |depth| depth as usize)
+}
+
+/// The name of the reference from `parent` to `child`, when the graph knows it.
+fn edge_label(graph: &ObjectGraph, parent: u64, child: u64) -> Option<String> {
+    let object = graph.objects.get(&parent)?;
+    if let Some(class) = graph.classes.get(&parent) {
+        // Names of static fields are not kept.
+        return if class.super_class_id == child {
+            Some("<super>".into())
+        } else if class.class_loader_id == child {
+            Some("<loader>".into())
+        } else {
+            None
+        };
+    }
+    let field = read_all_fields(object, &graph.classes, graph.identifier_size as u8)
+        .into_iter()
+        .find(|(_, value)| matches!(value, FieldValue::ObjectRef(Some(id)) if *id == child))
+        .map(|(name, _)| name);
+    field.or_else(|| (object.class_id == child).then(|| "<class>".into()))
 }
 
 /// BFS on the full ObjectGraph from GC roots to the target object.
@@ -175,12 +149,7 @@ fn trace_on_object_graph(
     max_depth: usize,
 ) -> Option<GcPathResult> {
     let id_size = graph.identifier_size as usize;
-    let root_ids: HashSet<u64> = graph
-        .gc_roots
-        .iter()
-        .map(|r| r.object_id)
-        .filter(|id| graph.objects.contains_key(id))
-        .collect();
+    let root_ids = graph.root_object_ids();
 
     if root_ids.is_empty() {
         return None;
@@ -215,8 +184,8 @@ fn trace_on_object_graph(
     // BFS from roots
     let mut queue: VecDeque<u64> = root_ids.iter().copied().collect();
     let mut visited: HashSet<u64> = root_ids.clone();
-    // child -> (parent, field_name)
-    let mut parents: HashMap<u64, (u64, Option<String>)> = HashMap::new();
+    // child -> parent
+    let mut parents: HashMap<u64, u64> = HashMap::new();
     let mut depths: HashMap<u64, usize> = HashMap::new();
     for &root in &root_ids {
         depths.insert(root, 0);
@@ -233,17 +202,9 @@ fn trace_on_object_graph(
             continue;
         }
         if let Some(obj) = graph.objects.get(&node) {
-            let field_names = get_field_names_for_class(graph, obj.class_id);
-            for (idx, &ref_id) in obj.references.iter().enumerate() {
-                if ref_id == 0 {
-                    continue;
-                }
-                if visited.insert(ref_id) {
-                    let field_name = field_names
-                        .as_ref()
-                        .and_then(|names| names.get(idx))
-                        .and_then(|n| n.clone());
-                    parents.insert(ref_id, (node, field_name));
+            for ref_id in graph.outgoing(obj) {
+                if graph.objects.contains_key(&ref_id) && visited.insert(ref_id) {
+                    parents.insert(ref_id, node);
                     depths.insert(ref_id, depth + 1);
                     queue.push_back(ref_id);
                 }
@@ -256,22 +217,18 @@ fn trace_on_object_graph(
     }
 
     // Reconstruct path from target back to root
-    let mut chain = Vec::new();
+    let mut chain = vec![target_id];
     let mut current = target_id;
-    chain.push((current, None::<String>));
-    while let Some((parent, field_name)) = parents.get(&current) {
-        if let Some((_, incoming_field)) = chain.last_mut() {
-            *incoming_field = field_name.clone();
-        }
-        chain.push((*parent, None));
-        current = *parent;
+    while let Some(&parent) = parents.get(&current) {
+        chain.push(parent);
+        current = parent;
     }
     chain.reverse();
 
     let nodes: Vec<GcPathNode> = chain
         .iter()
         .enumerate()
-        .map(|(idx, (obj_id, _))| {
+        .map(|(idx, obj_id)| {
             let is_root = idx == 0 && root_ids.contains(obj_id);
             let class_name = graph
                 .objects
@@ -279,15 +236,9 @@ fn trace_on_object_graph(
                 .and_then(|obj| graph.class_name(obj.class_id))
                 .map(prettify_class_name)
                 .unwrap_or_else(|| "<unknown>".into());
-            let field = if idx == 0 {
-                if is_root {
-                    Some("ROOT".into())
-                } else {
-                    None
-                }
-            } else {
-                // Get the field name from the parent edge leading to this node
-                chain[idx].1.clone()
+            let field = match idx.checked_sub(1) {
+                Some(before) => edge_label(graph, chain[before], *obj_id),
+                None => is_root.then(|| "ROOT".into()),
             };
             GcPathNode {
                 object_id: format_object_id(*obj_id, id_size),
@@ -306,18 +257,6 @@ fn trace_on_object_graph(
         all_paths: None,
         truncated: false,
     })
-}
-
-/// Get the field names for a class's instance fields.
-fn get_field_names_for_class(graph: &ObjectGraph, class_id: u64) -> Option<Vec<Option<String>>> {
-    let class_info = graph.classes.get(&class_id)?;
-    Some(
-        class_info
-            .instance_fields
-            .iter()
-            .map(|f| f.name.clone())
-            .collect(),
-    )
 }
 
 /// Request to enumerate GC root paths for either a specific object or every
@@ -349,15 +288,15 @@ const ALT_PARENT_CAP: usize = 8;
 /// though `max_paths` already bounds the *result* count.
 const MAX_BACKTRACK_WORK: usize = 50_000;
 
-/// A root→target chain of `(object_id, field_into_this_node)` pairs,
+/// A root→target chain of object ids,
 /// reconstructed by [`build_paths_from_parents`] before being rendered into
 /// [`GcPathNode`]s by [`chain_to_nodes`].
-type PathChain = Vec<(u64, Option<String>)>;
+type PathChain = Vec<u64>;
 
 /// Multi-parent BFS DAG built by [`enumerate_gc_paths`]: for each node, the
-/// incoming `(parent_id, field_name)` edges recorded during the forward
+/// incoming parents recorded during the forward
 /// pass (see [`ALT_PARENT_CAP`]).
-type ParentEdges = HashMap<u64, Vec<(u64, Option<String>)>>;
+type ParentEdges = HashMap<u64, Vec<u64>>;
 
 /// Find every GC root path (bounded by `request.max_paths`) for a specific
 /// object id, or for every live instance of a class (M8 Slice 8.A).
@@ -376,7 +315,12 @@ pub fn find_all_gc_paths(request: &AllPathsRequest) -> CoreResult<GcPathResult> 
     // this function's original fail-fast-before-I/O behavior exactly.
     validate_all_paths_request(request)?;
 
-    let graph = parse_hprof_file_with_options(&request.heap_path, ParseOptions::default())?;
+    let graph = parse_hprof_file_with_options(
+        &request.heap_path,
+        ParseOptions {
+            retain_field_data: true,
+        },
+    )?;
     find_all_gc_paths_in_graph(&graph, request)
 }
 
@@ -409,7 +353,7 @@ pub fn find_all_gc_paths_in_graph(
 ) -> CoreResult<GcPathResult> {
     validate_all_paths_request(request)?;
 
-    let depth_limit = request.max_depth.unwrap_or(6).clamp(2, 32) as usize;
+    let depth_limit = depth_limit(request.max_depth);
     let id_size = graph.identifier_size as usize;
 
     if let Some(object_id) = &request.object_id {
@@ -521,12 +465,7 @@ pub fn enumerate_gc_paths(
         return (Vec::new(), false);
     }
 
-    let root_ids: HashSet<u64> = graph
-        .gc_roots
-        .iter()
-        .map(|r| r.object_id)
-        .filter(|id| graph.objects.contains_key(id))
-        .collect();
+    let root_ids = graph.root_object_ids();
 
     if root_ids.is_empty() {
         return (Vec::new(), false);
@@ -564,23 +503,18 @@ pub fn enumerate_gc_paths(
         let Some(obj) = graph.objects.get(&node) else {
             continue;
         };
-        let field_names = get_field_names_for_class(graph, obj.class_id);
-        for (idx, &ref_id) in obj.references.iter().enumerate() {
-            if ref_id == 0 {
+        for ref_id in graph.outgoing(obj) {
+            if !graph.objects.contains_key(&ref_id) {
                 continue;
             }
-            let field_name = field_names
-                .as_ref()
-                .and_then(|names| names.get(idx))
-                .and_then(|n| n.clone());
             if visited.insert(ref_id) {
-                parents.entry(ref_id).or_default().push((node, field_name));
+                parents.entry(ref_id).or_default().push(node);
                 depths.insert(ref_id, depth + 1);
                 queue.push_back(ref_id);
             } else if depths.get(&ref_id) == Some(&(depth + 1)) {
                 let entry = parents.entry(ref_id).or_default();
-                if entry.len() < ALT_PARENT_CAP && !entry.iter().any(|(p, _)| *p == node) {
-                    entry.push((node, field_name));
+                if entry.len() < ALT_PARENT_CAP && !entry.contains(&node) {
+                    entry.push(node);
                 }
             }
         }
@@ -608,7 +542,7 @@ fn build_paths_from_parents(
     let mut results: Vec<PathChain> = Vec::new();
     let mut truncated = false;
     let mut work = 0usize;
-    let mut stack: Vec<(u64, PathChain)> = vec![(target_id, vec![(target_id, None)])];
+    let mut stack: Vec<(u64, PathChain)> = vec![(target_id, vec![target_id])];
 
     while let Some((current, chain)) = stack.pop() {
         if results.len() >= max_paths {
@@ -629,12 +563,9 @@ fn build_paths_from_parents(
         }
 
         if let Some(edges) = parents.get(&current) {
-            for (parent_id, field_name) in edges {
+            for parent_id in edges {
                 let mut new_chain = chain.clone();
-                if let Some(last) = new_chain.last_mut() {
-                    last.1 = field_name.clone();
-                }
-                new_chain.push((*parent_id, None));
+                new_chain.push(*parent_id);
                 stack.push((*parent_id, new_chain));
             }
         }
@@ -663,7 +594,7 @@ fn chain_to_nodes(
     chain
         .iter()
         .enumerate()
-        .map(|(idx, (obj_id, field))| {
+        .map(|(idx, obj_id)| {
             let is_root = idx == 0 && root_ids.contains(obj_id);
             let class_name = graph
                 .objects
@@ -671,19 +602,14 @@ fn chain_to_nodes(
                 .and_then(|obj| graph.class_name(obj.class_id))
                 .map(prettify_class_name)
                 .unwrap_or_else(|| "<unknown>".into());
-            let resolved_field = if idx == 0 {
-                if is_root {
-                    Some("ROOT".into())
-                } else {
-                    None
-                }
-            } else {
-                field.clone()
+            let field = match idx.checked_sub(1) {
+                Some(before) => edge_label(graph, chain[before], *obj_id),
+                None => is_root.then(|| "ROOT".into()),
             };
             GcPathNode {
                 object_id: format_object_id(*obj_id, id_size),
                 class_name,
-                field: resolved_field,
+                field,
                 is_root,
             }
         })
@@ -1420,45 +1346,18 @@ mod tests {
     const ID_SIZE: usize = 4;
 
     #[test]
-    fn builds_path_with_root() {
+    fn a_dump_without_the_object_gives_no_path() {
         let mut file = NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
-        let path = file.path().to_path_buf();
+        write_realistic_hprof(&mut file);
 
         let request = GcPathRequest {
-            heap_path: path.display().to_string(),
-            object_id: "0x7f8a9c123456".into(),
-            max_depth: Some(3),
+            heap_path: file.path().display().to_string(),
+            object_id: "0xDEADBEEF".into(),
+            max_depth: None,
         };
 
-        let result = find_gc_path(&request).unwrap();
-        assert_eq!(result.object_id, request.object_id);
-        assert_eq!(result.path_length, result.path.len());
-        assert!(!result.path.is_empty());
-        // Synthetic path: root is first, target is last.
-        let first = result.path.first().unwrap();
-        assert!(first.is_root, "first node must be a root");
-        assert!(first.class_name.contains("Thread"));
-        let last = result.path.last().unwrap();
-        assert_eq!(
-            last.object_id, request.object_id,
-            "last node must be the target"
-        );
-        // Synthetic path carries provenance.
-        assert!(
-            result
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Synthetic),
-            "synthetic path must carry Synthetic provenance"
-        );
-        assert!(
-            result
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Fallback),
-            "synthetic path must carry Fallback provenance"
-        );
+        let message = find_gc_path(&request).unwrap_err().to_string();
+        assert!(message.contains("gc_path_object_id_not_found"), "{message}");
     }
 
     #[test]

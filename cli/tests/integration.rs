@@ -7,7 +7,7 @@ use std::{
 
 use assert_cmd::Command;
 use mnemosyne_core::hprof::test_fixtures::{
-    build_graph_fixture, build_simple_fixture, build_thread_stack_fixture,
+    build_graph_fixture, build_leak_fixture, build_simple_fixture, build_thread_stack_fixture,
 };
 use mnemosyne_core::{
     analysis::{AiChatTurn, LeakInsight, LeakKind, LeakSeverity},
@@ -177,18 +177,6 @@ fn build_parse_table_fixture() -> Vec<u8> {
     bytes
 }
 
-fn build_fallback_leak_fixture() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"JAVA PROFILE 1.0.2\0");
-    bytes.extend_from_slice(&8u32.to_be_bytes());
-    bytes.extend_from_slice(&0u64.to_be_bytes());
-
-    write_record(&mut bytes, 0x01, b"synthetic-record");
-    write_record(&mut bytes, 0x0C, &[]);
-
-    bytes
-}
-
 fn strip_ansi(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -352,7 +340,7 @@ fn test_parse_nonexistent_file() {
 
 #[test]
 fn test_leaks_succeeds() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -362,7 +350,7 @@ fn test_leaks_succeeds() {
 
 #[test]
 fn test_leaks_with_package_filter() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -372,7 +360,7 @@ fn test_leaks_with_package_filter() {
 
 #[test]
 fn test_leaks_with_severity_filter() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -382,7 +370,7 @@ fn test_leaks_with_severity_filter() {
 
 #[test]
 fn test_leaks_prints_confirmation_when_no_suspects_match() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -400,7 +388,7 @@ fn test_leaks_prints_confirmation_when_no_suspects_match() {
 
 #[test]
 fn test_leaks_emits_table_and_readable_detail_blocks() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -419,14 +407,13 @@ fn test_leaks_emits_table_and_readable_detail_blocks() {
 
     assert!(stdout.contains("Leak:"));
     assert!(stdout.contains("Description:"));
-    assert!(stdout.contains("Provenance:"));
-    assert!(stdout.contains("SYNTHETIC"));
-    assert!(stdout.contains("FALLBACK"));
+    assert!(!stdout.contains("SYNTHETIC"));
+    assert!(!stdout.contains("FALLBACK"));
 }
 
 #[test]
 fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.really.long.package.name.with.deep.nesting.for.truncation.regression.CacheLeakCandidate"]));
     let fixture_path = path_arg(fixture.path());
     let long_package =
         "com.example.really.long.package.name.with.deep.nesting.for.truncation.regression";
@@ -465,7 +452,10 @@ fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
 
 #[test]
 fn test_leaks_discloses_colliding_truncated_ids_with_row_stable_mapping() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&[
+        "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression.CacheHolder",
+        "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression.ArrayListHolder",
+    ]));
     let fixture_path = path_arg(fixture.path());
     let long_package =
         "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression";
@@ -511,7 +501,7 @@ fn test_leaks_discloses_colliding_truncated_ids_with_row_stable_mapping() {
 
 #[test]
 fn test_chat_starts_with_shortlist_and_help() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -544,7 +534,7 @@ fn test_chat_starts_with_shortlist_and_help() {
 
 #[test]
 fn test_chat_answers_a_question_in_rules_mode() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -571,7 +561,7 @@ fn test_chat_answers_a_question_in_rules_mode() {
 
 #[test]
 fn test_chat_focuses_on_selected_leak() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -602,7 +592,7 @@ fn test_chat_focuses_on_selected_leak() {
 
 #[test]
 fn test_chat_rejects_invalid_focus_target_and_continues() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -635,7 +625,7 @@ fn test_chat_rejects_invalid_focus_target_and_continues() {
 
 #[test]
 fn test_chat_bare_focus_prints_usage_and_does_not_ask_ai() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -704,7 +694,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
             request.contains("question=Why is this leaking?"),
             "{request}"
         );
-        assert!(request.contains("leak_sampled=3"), "{request}");
+        assert!(request.contains("leak_sampled=1"), "{request}");
 
         let reply = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
@@ -715,7 +705,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
         stream.flush().unwrap();
     });
 
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("provider-chat.toml");
@@ -750,7 +740,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
 
 #[test]
 fn test_chat_default_config_reports_healthy_heap_when_fallback_leaks_are_below_threshold() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -2661,7 +2651,7 @@ fn test_gc_path_with_max_depth() {
         "gc-path",
         fixture_path.as_str(),
         "--object-id",
-        "0x1000",
+        "0x2000",
         "--max-depth",
         "2",
     ]);
@@ -2684,7 +2674,7 @@ fn test_diff_same_file() {
 
 #[test]
 fn test_fix_succeeds() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -2729,7 +2719,7 @@ fn test_fix_with_provider_mode_returns_ai_backed_patch() {
         stream.flush().unwrap();
     });
 
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let project_root = sandbox.path().join("repo");
@@ -2784,7 +2774,7 @@ fn test_explain_invalid_leak_id_errors() {
     let fixture_path = if real_fixture_path.exists() {
         real_fixture_path
     } else {
-        synthetic_fixture = write_fixture(&build_simple_fixture());
+        synthetic_fixture = write_fixture(&build_graph_fixture());
         synthetic_fixture.path().to_path_buf()
     };
     let fixture_arg = path_arg(&fixture_path);
@@ -2812,7 +2802,7 @@ fn test_fix_invalid_leak_id_errors() {
     let fixture_path = if real_fixture_path.exists() {
         real_fixture_path
     } else {
-        synthetic_fixture = write_fixture(&build_simple_fixture());
+        synthetic_fixture = write_fixture(&build_graph_fixture());
         synthetic_fixture.path().to_path_buf()
     };
     let fixture_arg = path_arg(&fixture_path);

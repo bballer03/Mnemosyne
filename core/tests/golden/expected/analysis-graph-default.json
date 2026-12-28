@@ -50,12 +50,6 @@
       "total_shallow_size": 24
     },
     "leaks": [],
-    "provenance": [
-      {
-        "detail": "Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection.",
-        "kind": "FALLBACK"
-      }
-    ],
     "recommendations": [
       "Graph-backed analysis complete. Retained sizes are computed from dominator tree."
     ],

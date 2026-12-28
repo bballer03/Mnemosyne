@@ -1951,6 +1951,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 ..AnalyzeRequest::default()
             })
             .await?;
+            analysis.require_leak_suspects()?;
 
             let now = timestamp_now();
             let session = PersistedAiSession {
@@ -2314,6 +2315,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         ..AnalyzeRequest::default()
                     })
                     .await?;
+                    analysis.require_leak_suspects()?;
                     if let Some(ref target) = params.leak_id {
                         validate_leak_id(&analysis.leaks, target)?;
                     }

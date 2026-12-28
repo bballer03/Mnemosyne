@@ -46,6 +46,11 @@ FIELD_CHECKS = {
     "java.util.LinkedHashMap": ["size", "modCount", "threshold", "head.@", "tail.@", "table.@"],
 }
 
+# Classes whose first instances are checked for their path to a GC root.
+PATH_CHECKS = ["DumpSet$Value", "DumpSet$Leaf", "DumpSet$Sharer", "java.util.HashMap$Node",
+               "java.lang.String", "char[]"]
+PATH_SAMPLE = 2
+
 PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double".split()))
 
 
@@ -153,6 +158,87 @@ def diff_fields(dump, classes):
                     actual = f"unreadable: {ours.get(key)!r}"
                 if expected != actual:
                     rows.append((f"{name} {address} {field}", expected, actual))
+    return rows
+
+
+def parse_tree(text):
+    """[(depth, label, address)] of a MAT tree printed as text."""
+    rows = []
+    for line in text.splitlines():
+        found = re.match(r"((?:[| ]  )*)(?:[|']- )?(.*?)\s*\|", line)
+        if not found or not (address := re.search(r"@ (0x[0-9a-f]+)", found[2])):
+            continue
+        nested = line[len(found[1]):].startswith(("|- ", "'- "))
+        rows.append((len(found[1]) // 3 + nested, found[2].split()[0], int(address[1], 16)))
+    return rows
+
+
+def first_branch(rows):
+    """Addresses from the top of a tree down its first expanded branch."""
+    chain = []
+    for depth, _, address in rows:
+        if depth != len(chain):
+            break
+        chain.append(address)
+    return chain
+
+
+def parse_gc_path(text):
+    """[(address, field)] root first, from the output of `gc-path`."""
+    return [
+        (int(found[1], 16), found[2])
+        for found in re.finditer(r"^(?:ROOT|#\d+) -> .*\[(0x[0-9A-F]+)\] via (.*)$", text, re.M)
+    ]
+
+
+def mat_tree(dump, command):
+    """MAT's CSV export holds only the top row of a tree; its text page has all of it."""
+    work = dump.parent
+    for old in work.glob("*_Query*"):
+        shutil.rmtree(old) if old.is_dir() else old.unlink()
+    run([str(MAT), str(dump), "-data", str(work / "workspace"), f"-command={command}",
+         "-format=txt", "-unzip", "org.eclipse.mat.api:query"], work / "mat.log")
+    pages = [p for p in work.glob("*_Query/pages/*") if p.is_file()]
+    if len(pages) != 1:
+        log = (work / "mat.log").read_text()
+        raise ToolError(f"MAT gave no tree for {command!r}:\n{log[-2000:]}")
+    return parse_tree(pages[0].read_text())
+
+
+def diff_paths(dump, classes):
+    """[(instance, MAT, ours)]: the shortest path has MAT's length, and MAT knows
+    every reference on ours under the same field name."""
+    rows = []
+    references = {}
+    for name in PATH_CHECKS:
+        if name not in classes:
+            continue
+        query = f'oql "SELECT s.@objectAddress FROM {name} s"'
+        for row in csv_rows(mat_query(dump, query, limit=PATH_SAMPLE)):
+            target = int(row[0])
+            expected = first_branch(mat_tree(dump, f"path2gc {target:#x}"))
+            out = subprocess.run(
+                [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}"],
+                capture_output=True, text=True)
+            path = parse_gc_path(out.stdout)
+            what = f"{name} {target:#x}"
+            if not expected or len(path) != len(expected):
+                rows.append((what, f"{len(expected)} objects", f"{len(path)} objects"))
+                continue
+            for (parent, _), (child, field) in zip(path, path[1:]):
+                if parent not in references:
+                    query = f'oql "SELECT OBJECTS outbounds(s) FROM OBJECTS {parent:#x} s"'
+                    references[parent] = {
+                        int(address, 16)
+                        for address in re.findall(r"@ (0x[0-9a-f]+)", mat_query(dump, query))
+                    }
+                if child not in references[parent]:
+                    rows.append((f"{what} {parent:#x} -> {child:#x}", "no reference", field))
+                elif not field.startswith(("(", "<")):
+                    query = f'oql "SELECT s.{field}.@objectAddress FROM OBJECTS {parent:#x} s"'
+                    value = [row[0] for row in csv_rows(mat_query(dump, query))]
+                    if value != [str(child)]:
+                        rows.append((f"{what} {parent:#x}.{field}", value, child))
     return rows
 
 
@@ -287,6 +373,7 @@ def compare(source, work):
         ("class retained size", retained),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
         ("instance field values", diff_fields(dump, mat)),
+        ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
     ]
     if no_graph:
         print("  Mnemosyne built no object graph for this dump")

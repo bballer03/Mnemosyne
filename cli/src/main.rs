@@ -27,8 +27,9 @@ use mnemosyne_core::{
     config::{AnalysisProfile, AppConfig, OutputFormat},
     fix::{propose_fix_with_config, FixRequest, FixStyle},
     graph::{
-        enumerate_gc_paths, find_all_gc_paths, find_gc_path, resolve_live_instances_by_class,
-        AllPathsRequest, DominatorTree, GcPathNode, GcPathRequest, GcPathResult, HistogramGroupBy,
+        depth_limit, enumerate_gc_paths, find_all_gc_paths, find_gc_path,
+        resolve_live_instances_by_class, AllPathsRequest, DominatorTree, GcPathNode, GcPathRequest,
+        GcPathResult, HistogramGroupBy,
     },
     hprof::{
         parse_heap, parse_hprof_overview_file, HeapParseJob, HeapSummary, ObjectGraph,
@@ -1306,7 +1307,9 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         &args.heap,
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
-        ParseOptions::default(),
+        ParseOptions {
+            retain_field_data: true,
+        },
         false,
     ) {
         Ok(pair) => pair,
@@ -1324,7 +1327,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         }
     };
 
-    let depth_limit = args.max_depth.unwrap_or(6).clamp(2, 32) as usize;
+    let depth_limit = depth_limit(args.max_depth);
 
     if args.all_paths || args.by_class.is_some() {
         let result = match (&args.object_id, &args.by_class) {
@@ -1452,7 +1455,9 @@ fn print_single_gc_path(response: &GcPathResult) {
             marker,
             style(node.class_name.as_str()).cyan(),
             node.object_id,
-            node.field.clone().unwrap_or_else(|| "<direct>".into())
+            node.field
+                .as_deref()
+                .unwrap_or("(field name not available)")
         );
     }
 
@@ -1675,6 +1680,7 @@ async fn handle_explain(args: ExplainArgs, base_config: &AppConfig) -> Result<()
             args.heap.display()
         )
     })?;
+    response.require_leak_suspects()?;
 
     if let Some(ref target) = args.leak_id {
         validate_leak_id(&response.leaks, target)?;
@@ -1765,6 +1771,7 @@ async fn handle_chat(args: ChatArgs, base_config: &AppConfig) -> Result<()> {
         )
     })?;
     finish_spinner(&pb, "Chat context ready.");
+    response.require_leak_suspects()?;
 
     config.ai.enabled = true;
 
@@ -2112,29 +2119,25 @@ async fn resolve_leaks(
     if !refresh {
         if let Some(key) = snapshot {
             let payload: SnapshotPayload = store.load_checked(key, heap_path_str)?;
-            return detect_leaks_from_graph(
-                heap_path_str,
+            return Ok(detect_leaks_from_graph(
                 &payload.object_graph,
                 &payload.dominator_tree,
                 &options,
-            );
+            ));
         }
 
         if let Ok(Some(payload)) = store.find_fresh_for_heap(heap_path_str) {
-            return detect_leaks_from_graph(
-                heap_path_str,
+            return Ok(detect_leaks_from_graph(
                 &payload.object_graph,
                 &payload.dominator_tree,
                 &options,
-            );
+            ));
         }
     }
 
-    let (leaks, graph_pair) = detect_leaks_with_graph(heap_path_str, options).await?;
-    if let Some((graph, dom)) = &graph_pair {
-        if let Err(err) = store.save(heap_path_str, graph, dom) {
-            tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
-        }
+    let (leaks, (graph, dom)) = detect_leaks_with_graph(heap_path_str, options).await?;
+    if let Err(err) = store.save(heap_path_str, &graph, &dom) {
+        tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
     }
     Ok(leaks)
 }

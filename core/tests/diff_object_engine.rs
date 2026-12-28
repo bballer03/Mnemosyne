@@ -264,15 +264,13 @@ fn cross_reference_annotates_matching_class_with_worst_severity() {
     let after_dom = build_dominator_tree(&after);
 
     let leaks = detect_leaks_from_graph(
-        "unused.hprof",
         &after,
         &after_dom,
         &LeakDetectionOptions {
             min_severity: LeakSeverity::Low,
             ..Default::default()
         },
-    )
-    .expect("graph-backed leak detection should not need to touch disk for a populated graph");
+    );
     assert!(
         !leaks.is_empty(),
         "fixture should produce at least one leak suspect"
