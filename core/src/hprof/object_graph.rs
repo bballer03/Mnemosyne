@@ -1,6 +1,6 @@
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 /// Unique identifier for a heap object (HPROF object ID).
@@ -179,6 +179,19 @@ pub enum GcRootType {
     },
     /// Catch-all for root types we don't specifically handle.
     Unknown(u8),
+}
+
+impl GcRootType {
+    /// The serial of the thread whose stack or locals hold this root.
+    pub fn thread_context(&self) -> Option<u32> {
+        match *self {
+            Self::JniLocal { thread_serial, .. }
+            | Self::JavaFrame { thread_serial, .. }
+            | Self::NativeStack { thread_serial }
+            | Self::ThreadBlock { thread_serial } => Some(thread_serial),
+            _ => None,
+        }
+    }
 }
 
 /// LOAD_CLASS record data.
@@ -373,6 +386,47 @@ impl ObjectGraph {
     /// Resolve the fully-qualified class name for a given class ID.
     pub fn class_name(&self, class_id: ClassId) -> Option<&str> {
         self.classes.get(&class_id)?.name.as_deref()
+    }
+
+    /// Everything that keeps alive from `object`: its class, then its fields,
+    /// elements or (for a class object) superclass, loader and statics.
+    pub fn outgoing<'a>(&self, object: &'a HeapObject) -> impl Iterator<Item = ObjectId> + 'a {
+        // Class id 0 means unknown; object 0 is the system class loader.
+        (object.class_id != 0)
+            .then_some(object.class_id)
+            .into_iter()
+            .chain(object.references.iter().copied())
+    }
+
+    /// The roots that reachability starts from. A thread's locals and stack
+    /// entries are not among them: the thread object references them, so it
+    /// dominates them. `gc_roots` still lists every record of the dump.
+    pub fn root_object_ids(&self) -> HashSet<ObjectId> {
+        let threads: HashSet<u32> = self.threads().map(|(serial, _)| serial).collect();
+        self.gc_roots
+            .iter()
+            .filter(|root| {
+                root.root_type
+                    .thread_context()
+                    .is_none_or(|serial| !threads.contains(&serial))
+            })
+            .map(|root| root.object_id)
+            .filter(|id| self.objects.contains_key(id))
+            .collect()
+    }
+
+    /// (thread serial, thread object) for each thread object in the dump.
+    pub(crate) fn threads(&self) -> impl Iterator<Item = (u32, ObjectId)> + '_ {
+        self.gc_roots
+            .iter()
+            .filter_map(|root| match root.root_type {
+                GcRootType::ThreadObject { thread_serial, .. }
+                    if self.objects.contains_key(&root.object_id) =>
+                {
+                    Some((thread_serial, root.object_id))
+                }
+                _ => None,
+            })
     }
 
     /// Returns all objects that reference the given object ID.

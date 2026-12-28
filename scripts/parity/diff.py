@@ -168,6 +168,20 @@ def non_java_names(report):
     return sum(e["key"] != java_name(e["key"]) for e in report["histogram"]["entries"])
 
 
+def diff_reachable(mat, report):
+    """[(class, MAT objects, our reachable objects)]. MAT has dropped the unreachable."""
+    ours = {name: v[0] for name, v in our_histogram(report).items()}
+    for entry in (report.get("unreachable") or {}).get("by_class", []):
+        name = java_name(entry["class_name"])
+        ours[name] = ours.get(name, 0) - entry["count"]
+    rows = []
+    for name in mat.keys() | ours.keys():
+        expected, actual = mat.get(name, (0, 0))[0], ours.get(name, 0)
+        if expected != actual:
+            rows.append((name, expected, actual))
+    return sorted(rows, key=lambda r: (-abs(r[1] - r[2]), r[0]))
+
+
 def diff_totals(mat, report):
     """[(what, MAT, Mnemosyne)] for the object count and the used heap."""
     ours = our_histogram(report)
@@ -257,6 +271,7 @@ def compare(source, work):
     print(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
     sections = [
         ("totals (MAT, Mnemosyne)", diff_totals(mat, report)),
+        ("reachable objects per class", diff_reachable(mat, report)),
         ("histogram (objects, shallow)", diff_histogram(mat, report)),
         ("class retained size", retained),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),

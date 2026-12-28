@@ -5,7 +5,7 @@
 
 use super::object_graph::{
     field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, GcRoot, GcRootType,
-    HeapObject, LoadedClass, ObjectGraph, ObjectKind, StackFrame, StackTrace,
+    HeapObject, LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
 };
 use super::tags::*;
 use crate::errors::{CoreError, CoreResult};
@@ -237,6 +237,10 @@ fn parse_hprof_reader<R: Read>(
 
     // ── Post-processing: resolve class names ───────────────────────
     resolve_class_names(&mut state, observer)?;
+    ensure_not_cancelled(observer)?;
+    classify_primitive_arrays(&mut state.graph);
+    add_class_objects(&mut state.graph);
+    link_thread_locals(&mut state.graph);
     ensure_not_cancelled(observer)?;
     progress.report(total_bytes, true);
 
@@ -809,6 +813,122 @@ fn resolve_class_names(
     Ok(())
 }
 
+/// PRIM_ARRAY_DUMP names only an element type: find the array class it means.
+/// An array whose class the dump does not hold keeps class id 0.
+fn classify_primitive_arrays(graph: &mut ObjectGraph) {
+    let classes: HashMap<&str, ClassId> = graph
+        .classes
+        .values()
+        .filter_map(|class| Some((class.name.as_deref()?, class.class_obj_id)))
+        .collect();
+    for object in graph.objects.values_mut() {
+        let ObjectKind::PrimitiveArray { element_type, .. } = object.kind else {
+            continue;
+        };
+        let name = match element_type {
+            field_types::BOOLEAN => "[Z",
+            field_types::CHAR => "[C",
+            field_types::FLOAT => "[F",
+            field_types::DOUBLE => "[D",
+            field_types::BYTE => "[B",
+            field_types::SHORT => "[S",
+            field_types::INT => "[I",
+            field_types::LONG => "[J",
+            _ => continue,
+        };
+        object.class_id = classes.get(name).copied().unwrap_or(0);
+    }
+}
+
+/// Make every class a node of the graph, referencing its superclass, class
+/// loader and static fields.
+fn add_class_objects(graph: &mut ObjectGraph) {
+    let find = |graph: &ObjectGraph, wanted: &str| {
+        graph
+            .classes
+            .values()
+            .find(|class| class.name.as_deref() == Some(wanted))
+            .map(|class| (class.class_obj_id, class.instance_size))
+    };
+    // A dump without java.lang.Class cannot say what a class object is.
+    let Some((class_class, _)) = find(graph, "java/lang/Class") else {
+        return;
+    };
+
+    // The bootstrap loader has id 0 and no record of its own.
+    if let Some((loader_class, size)) = find(graph, "java/lang/ClassLoader") {
+        graph.objects.entry(0).or_insert_with(|| HeapObject {
+            id: 0,
+            class_id: loader_class,
+            shallow_size: size,
+            references: Vec::new(),
+            field_data: Vec::new(),
+            kind: ObjectKind::Instance,
+        });
+    }
+
+    for class in graph.classes.values() {
+        let mut references = Vec::with_capacity(class.static_references.len() + 2);
+        if class.super_class_id != 0 {
+            references.push(class.super_class_id);
+        }
+        references.push(class.class_loader_id);
+        references.extend_from_slice(&class.static_references);
+
+        // Some dumps also hold an INSTANCE_DUMP for a class object: keep its
+        // field references.
+        graph
+            .objects
+            .entry(class.class_obj_id)
+            .or_insert_with(|| HeapObject {
+                id: class.class_obj_id,
+                class_id: class_class,
+                shallow_size: 0,
+                references: Vec::new(),
+                field_data: Vec::new(),
+                kind: ObjectKind::Instance,
+            })
+            .references
+            .extend(references);
+    }
+
+    // Older dumps mark no class as a root: take those of the bootstrap loader.
+    if !graph
+        .gc_roots
+        .iter()
+        .any(|root| root.root_type == GcRootType::StickyClass)
+    {
+        let system_classes = graph.classes.values().filter(|class| {
+            class.class_loader_id == 0 && !class.name.as_deref().is_some_and(|n| n.starts_with('['))
+        });
+        let roots: Vec<GcRoot> = system_classes
+            .map(|class| GcRoot {
+                object_id: class.class_obj_id,
+                root_type: GcRootType::StickyClass,
+            })
+            .collect();
+        graph.gc_roots.extend(roots);
+    }
+}
+
+/// A thread object references what its stack holds.
+fn link_thread_locals(graph: &mut ObjectGraph) {
+    let threads: HashMap<u32, ObjectId> = graph.threads().collect();
+    let locals: Vec<(ObjectId, ObjectId)> = graph
+        .gc_roots
+        .iter()
+        .filter_map(|root| {
+            let thread = threads.get(&root.root_type.thread_context()?)?;
+            Some((*thread, root.object_id))
+        })
+        .collect();
+    for (thread, local) in locals {
+        if let Some(object) = graph.objects.get_mut(&thread) {
+            object.references.push(local);
+        }
+    }
+}
+
 // ── Layout resolution (inherited fields) ───────────────────────────
 
 fn resolve_layout(
@@ -1070,6 +1190,44 @@ mod tests {
         let f1 = &node_class.instance_fields[1];
         assert_eq!(f1.name.as_deref(), Some("value"));
         assert_eq!(f1.field_type, field_types::INT);
+    }
+
+    #[test]
+    fn classes_are_nodes_and_thread_locals_hang_from_their_thread() {
+        let mut builder = HprofBuilder::new(8);
+        let names = [
+            "java/lang/Object",
+            "java/lang/Class",
+            "java/lang/ClassLoader",
+            "[B",
+        ];
+        for (i, name) in (1u64..).zip(names) {
+            builder.add_string(i, name);
+            builder.add_load_class(i as u32, i * 0x100, 0, i);
+        }
+        let mut heap = HeapDumpBuilder::new(8);
+        heap.add_class_dump(0x100, 0, 0, &[])
+            .add_class_dump(0x200, 0x100, 0, &[])
+            .add_class_dump(0x300, 0x100, 0, &[])
+            .add_class_dump(0x400, 0x100, 0, &[])
+            .add_gc_root_thread_obj(0x1000, 7, 0)
+            .add_gc_root_java_frame(0x2000, 7, 0)
+            .add_instance_dump(0x1000, 0x100, &[])
+            .add_prim_array_dump_bytes(0x2000, b"x");
+        builder.add_heap_dump(heap.build());
+
+        let graph = parse_hprof(&builder.build()).unwrap();
+
+        let class = &graph.objects[&0x400];
+        assert_eq!(class.class_id, 0x200);
+        assert_eq!(class.references, vec![0x100, 0]);
+        assert_eq!(graph.objects[&0].class_id, 0x300);
+        assert_eq!(graph.objects[&0x2000].class_id, 0x400);
+        assert_eq!(graph.objects[&0x1000].references, vec![0x2000]);
+        let roots = graph.root_object_ids();
+        assert!(roots.contains(&0x1000) && !roots.contains(&0x2000));
+        // No class is marked sticky, so the bootstrap loader's classes are roots.
+        assert!(roots.contains(&0x100) && !roots.contains(&0x400));
     }
 
     #[test]

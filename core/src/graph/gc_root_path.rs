@@ -77,7 +77,7 @@ fn build_reverse_edges(graph: &ObjectGraph) -> HashMap<ObjectId, Vec<ObjectId>> 
     let mut reverse_edges: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
 
     for object in graph.objects.values() {
-        for &reference in &object.references {
+        for reference in graph.outgoing(object) {
             reverse_edges.entry(reference).or_default().push(object.id);
         }
     }

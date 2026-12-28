@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use petgraph::algo::dominators::simple_fast;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -82,15 +82,7 @@ pub fn build_dominator_tree_controlled(
     }
 
     // -- 2. GC-root edges (deduplicated) -----------------------------------
-    let mut root_ids = HashSet::new();
-    for (index, root) in graph.gc_roots.iter().enumerate() {
-        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
-            ensure_not_cancelled(observer)?;
-        }
-        if graph.objects.contains_key(&root.object_id) {
-            root_ids.insert(root.object_id);
-        }
-    }
+    let root_ids = graph.root_object_ids();
 
     for (index, &root_id) in root_ids.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
@@ -106,7 +98,7 @@ pub fn build_dominator_tree_controlled(
             ensure_not_cancelled(observer)?;
         }
         let from = id_to_node[&obj.id];
-        for &ref_id in &obj.references {
+        for ref_id in graph.outgoing(obj) {
             if edge_count.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 ensure_not_cancelled(observer)?;
             }

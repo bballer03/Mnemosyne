@@ -158,15 +158,14 @@ pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
     let mut reachable: HashSet<ObjectId> = HashSet::new();
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
 
-    for root in &graph.gc_roots {
-        if graph.objects.contains_key(&root.object_id) && reachable.insert(root.object_id) {
-            queue.push_back(root.object_id);
-        }
+    for id in graph.root_object_ids() {
+        reachable.insert(id);
+        queue.push_back(id);
     }
 
     while let Some(obj_id) = queue.pop_front() {
         if let Some(object) = graph.objects.get(&obj_id) {
-            for &reference in &object.references {
+            for reference in graph.outgoing(object) {
                 if graph.objects.contains_key(&reference) && reachable.insert(reference) {
                     queue.push_back(reference);
                 }
