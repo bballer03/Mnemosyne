@@ -1182,201 +1182,12 @@ fn class_name_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> String {
         .to_string()
 }
 
-fn synthesize_leaks(summary: &HeapSummary, options: &LeakDetectionOptions) -> Vec<LeakInsight> {
-    if summary.total_size_bytes == 0 {
-        return Vec::new();
-    }
-
-    let mut leaks = synthesize_from_class_stats(summary, options);
-    if leaks.is_empty() {
-        leaks = synthesize_synthetic_leaks(summary, options);
-    }
-    leaks
-}
-
-fn synthesize_from_class_stats(
-    summary: &HeapSummary,
-    options: &LeakDetectionOptions,
-) -> Vec<LeakInsight> {
-    let ranked = ranked_class_stats(summary);
-    if ranked.is_empty() {
-        return Vec::new();
-    }
-
-    let mut leaks = Vec::new();
-    for class in &ranked {
-        if class.total_size_bytes == 0 {
-            continue;
-        }
-
-        if !options.package_filters.is_empty()
-            && class.name.contains('.')
-            && !options
-                .package_filters
-                .iter()
-                .any(|pkg| class.name.starts_with(pkg))
-        {
-            continue;
-        }
-
-        let leak_kind = infer_kind_from_class_name(&class.name);
-        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
-            continue;
-        }
-
-        let severity = severity_from_size(class.total_size_bytes);
-        if severity < options.min_severity {
-            continue;
-        }
-
-        leaks.push(build_class_leak(summary, class, leak_kind, severity));
-
-        if options.leak_types.is_empty() && leaks.len() >= 3 {
-            break;
-        }
-    }
-
-    if leaks.is_empty() && !options.leak_types.is_empty() {
-        for (idx, leak_kind) in options.leak_types.iter().enumerate() {
-            if let Some(class) = ranked.get(idx % ranked.len()) {
-                let severity = severity_from_size(class.total_size_bytes);
-                if severity < options.min_severity {
-                    continue;
-                }
-                leaks.push(build_class_leak(summary, class, *leak_kind, severity));
-            }
-        }
-    }
-
-    leaks
-}
-
-fn synthesize_synthetic_leaks(
-    summary: &HeapSummary,
-    options: &LeakDetectionOptions,
-) -> Vec<LeakInsight> {
-    let severity = cmp::max(
-        severity_from_size(summary.total_size_bytes),
-        severity_from_records(summary),
-    );
-
-    if severity < options.min_severity {
-        return Vec::new();
-    }
-
-    let retained_size_bytes = summary.total_size_bytes / 2;
-    let instances = cmp::max(summary.total_objects, 1);
-    let description = build_description(summary);
-    let leak_types = if options.leak_types.is_empty() {
-        vec![infer_leak_kind(summary)]
-    } else {
-        options.leak_types.clone()
-    };
-
-    leak_types
-        .into_iter()
-        .enumerate()
-        .map(|(idx, leak_kind)| {
-            let package_hint = package_hint_for(&options.package_filters, idx);
-            let class_name = build_class_name(package_hint, leak_kind, idx);
-            let leak_id = make_leak_id(&class_name, leak_kind);
-            LeakInsight {
-                id: leak_id,
-                class_name,
-                leak_kind,
-                severity,
-                retained_size_bytes,
-                shallow_size_bytes: None,
-                suspect_score: None,
-                instances,
-                description: description.clone(),
-                provenance: synthetic_leak_provenance(),
-            }
-        })
-        .collect()
-}
-
-fn build_class_name(package_hint: Option<&str>, leak_kind: LeakKind, ordinal: usize) -> String {
-    let suffix = format!("{leak_kind:?}");
-    if let Some(pkg) = package_hint {
-        if ordinal == 0 {
-            format!("{pkg}.{suffix}LeakCandidate")
-        } else {
-            format!("{pkg}.{suffix}LeakCandidate{}", ordinal + 1)
-        }
-    } else if ordinal == 0 {
-        format!("com.example.{suffix}Leak")
-    } else {
-        format!("com.example.{suffix}Leak{}", ordinal + 1)
-    }
-}
-
-fn ranked_class_stats(summary: &HeapSummary) -> Vec<&ClassStat> {
-    let mut classes: Vec<&ClassStat> = summary.classes.iter().collect();
-    classes.sort_by_key(|b| std::cmp::Reverse(b.total_size_bytes));
-    classes
-}
-
-fn build_class_leak(
-    summary: &HeapSummary,
-    class: &ClassStat,
-    leak_kind: LeakKind,
-    severity: LeakSeverity,
-) -> LeakInsight {
-    let class_name = class.name.clone();
-    let leak_id = make_leak_id(&class_name, leak_kind);
-    LeakInsight {
-        id: leak_id,
-        class_name,
-        leak_kind,
-        severity,
-        retained_size_bytes: class.total_size_bytes,
-        shallow_size_bytes: None,
-        suspect_score: None,
-        instances: cmp::max(class.instances, 1),
-        description: describe_class_leak(summary, class),
-        provenance: Vec::new(),
-    }
-}
-
 /// Provenance for the analysis response of a dump with no object graph.
 fn no_graph_provenance() -> Vec<ProvenanceMarker> {
     vec![ProvenanceMarker::new(
         ProvenanceKind::Partial,
         "No object graph could be built for this dump: leak suspects are not available, and graph metrics are record statistics.",
     )]
-}
-
-/// Provenance when graph was available but leak filters produced no results,
-/// so heuristic leaks were used as fallback.
-fn fallback_provenance() -> Vec<ProvenanceMarker> {
-    vec![ProvenanceMarker::new(
-        ProvenanceKind::Fallback,
-        "Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection.",
-    )]
-}
-
-/// Provenance attached to every leak produced by the synthetic-fallback path.
-fn synthetic_leak_provenance() -> Vec<ProvenanceMarker> {
-    vec![
-        ProvenanceMarker::new(
-            ProvenanceKind::Synthetic,
-            "Leak candidate was synthesized from aggregate heap summary data.",
-        ),
-        ProvenanceMarker::new(
-            ProvenanceKind::Fallback,
-            "No class-level leak candidates were available; summary-derived fallback was used.",
-        ),
-    ]
-}
-
-fn package_hint_for(packages: &[String], ordinal: usize) -> Option<&str> {
-    if packages.is_empty() {
-        None
-    } else {
-        let index = ordinal % packages.len();
-        Some(packages[index].as_str())
-    }
 }
 
 fn make_leak_id(class_name: &str, kind: LeakKind) -> String {
@@ -1411,28 +1222,6 @@ fn infer_kind_from_class_name(name: &str) -> LeakKind {
     }
 }
 
-fn describe_class_leak(summary: &HeapSummary, class: &ClassStat) -> String {
-    let heap_gb = summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let retained_mb = class.total_size_bytes as f64 / (1024.0 * 1024.0);
-    let mut parts = vec![format!(
-        "{} retains {:.2} MB (~{:.1}% of {:.2} GB heap) across {} instances",
-        class.name,
-        retained_mb,
-        class.percentage,
-        heap_gb,
-        cmp::max(class.instances, 1)
-    )];
-
-    if let Some(record) = summary.record_stats.first() {
-        parts.push(format!(
-            "Dominant record: {} (tag 0x{:02X})",
-            record.name, record.tag
-        ));
-    }
-
-    parts.join(" | ")
-}
-
 fn severity_from_size(bytes: u64) -> LeakSeverity {
     const GB: u64 = 1024 * 1024 * 1024;
     match bytes {
@@ -1441,59 +1230,6 @@ fn severity_from_size(bytes: u64) -> LeakSeverity {
         b if b >= 2 * GB => LeakSeverity::Medium,
         _ => LeakSeverity::Low,
     }
-}
-
-fn infer_leak_kind(summary: &HeapSummary) -> LeakKind {
-    if let Some(header) = &summary.header {
-        if header.format.contains("profile") {
-            return LeakKind::Thread;
-        }
-    }
-    if let Some(stat) = summary.record_stats.first() {
-        return match stat.tag {
-            0x21 | 0x22 => LeakKind::Collection,
-            0x23 => LeakKind::HttpResponse,
-            0x2C => LeakKind::ClassLoader,
-            0x0D | 0x0E => LeakKind::Cache,
-            _ => LeakKind::Cache,
-        };
-    }
-    LeakKind::Cache
-}
-
-fn build_description(summary: &HeapSummary) -> String {
-    let mut details = vec![format!(
-        "Heap file size: {:.2} GB",
-        summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-    )];
-
-    if let Some(header) = &summary.header {
-        details.push(format!(
-            "HPROF format `{}` (id size {} bytes)",
-            header.format.trim(),
-            header.identifier_size
-        ));
-    }
-
-    if let Some(record) = summary.record_stats.first() {
-        details.push(format!(
-            "Dominant record: {} (tag 0x{:02X}, {} entries, {:.2} MB)",
-            record.name,
-            record.tag,
-            record.count,
-            record.bytes as f64 / (1024.0 * 1024.0)
-        ));
-    }
-
-    details.join(" | ")
-}
-
-fn severity_from_records(summary: &HeapSummary) -> LeakSeverity {
-    summary
-        .record_stats
-        .first()
-        .map(|record| severity_from_size(record.bytes))
-        .unwrap_or(LeakSeverity::Low)
 }
 
 fn build_heap_diff(before: HeapSummary, after: HeapSummary) -> HeapDiff {
@@ -1659,15 +1395,6 @@ mod tests {
             header: None,
             total_records: record_stats.len() as u64,
             record_stats,
-        }
-    }
-
-    fn class_stat(name: &str, instances: u64, bytes: u64, percentage: f32) -> ClassStat {
-        ClassStat {
-            name: name.into(),
-            instances,
-            total_size_bytes: bytes,
-            percentage,
         }
     }
 
@@ -1944,106 +1671,6 @@ mod tests {
     }
 
     #[test]
-    fn filters_out_leaks_below_min_severity() {
-        let summary = summary_with_size(512 * 1024 * 1024); // ~0.5 GB => Low severity.
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::High,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(leaks.is_empty());
-    }
-
-    #[test]
-    fn emits_one_entry_per_requested_kind() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024); // > 8 GB => Critical severity.
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.example".into()],
-            leak_types: vec![LeakKind::Cache, LeakKind::Thread],
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(2, leaks.len());
-        let kinds: Vec<LeakKind> = leaks.iter().map(|leak| leak.leak_kind).collect();
-        assert_eq!(kinds, vec![LeakKind::Cache, LeakKind::Thread]);
-        assert!(leaks.iter().all(|leak| leak.severity >= LeakSeverity::Low));
-    }
-
-    #[test]
-    fn cycles_package_hints_across_multiple_entries() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.one".into(), "org.two".into()],
-            leak_types: vec![LeakKind::Cache, LeakKind::Thread, LeakKind::Listener],
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(3, leaks.len());
-        assert!(leaks[0].class_name.starts_with("com.one."));
-        assert!(leaks[1].class_name.starts_with("org.two."));
-        assert!(leaks[2].class_name.starts_with("com.one."));
-    }
-
-    #[test]
-    fn synthetic_leaks_carry_provenance_markers() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_synthetic_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert!(
-            leaks[0]
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Synthetic),
-            "synthetic leak must be labeled Synthetic"
-        );
-        assert!(
-            leaks[0]
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Fallback),
-            "synthetic leak must be labeled Fallback"
-        );
-    }
-
-    #[test]
-    fn class_stat_leaks_have_empty_provenance() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![class_stat("com.example.Cache", 5_000, 1_000_000_000, 25.0)],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert!(
-            leaks[0].provenance.is_empty(),
-            "class-stat leaks must have empty provenance"
-        );
-    }
-
-    #[test]
     fn no_graph_provenance_is_partial() {
         let markers = no_graph_provenance();
         assert_eq!(markers.len(), 1);
@@ -2053,56 +1680,6 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("not available"));
-    }
-
-    #[test]
-    fn class_stats_drive_leaks() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![
-                class_stat("com.example.UserSessionCache", 5_000, 1_000_000_000, 25.0),
-                class_stat("java.lang.String[]", 2_000, 512_000_000, 12.0),
-            ],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert_eq!("com.example.UserSessionCache", leaks[0].class_name);
-        assert_eq!(LeakKind::Cache, leaks[0].leak_kind);
-        assert!(leaks[0].description.contains("retains"));
-    }
-
-    #[test]
-    fn respects_package_filters_for_real_classes() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![
-                class_stat("com.example.UserSessionCache", 5_000, 1_000_000_000, 25.0),
-                class_stat("org.demo.Listener", 3_000, 700_000_000, 18.0),
-            ],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["org.demo".into()],
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(1, leaks.len());
-        assert_eq!("org.demo.Listener", leaks[0].class_name);
     }
 
     #[test]
@@ -2298,18 +1875,6 @@ mod tests {
             leaks[0].provenance.is_empty(),
             "graph-backed leaks must have empty provenance (real data)"
         );
-    }
-
-    #[test]
-    fn fallback_provenance_is_fallback_kind() {
-        let markers = fallback_provenance();
-        assert_eq!(markers.len(), 1);
-        assert_eq!(markers[0].kind, ProvenanceKind::Fallback);
-        assert!(markers[0]
-            .detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("heuristic fallback"));
     }
 
     #[tokio::test]
