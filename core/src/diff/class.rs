@@ -1,17 +1,15 @@
 use crate::{
-    graph::DominatorTree,
+    graph::group_retained_sizes,
     hprof::{ClassLevelDelta, ObjectGraph},
 };
 use std::collections::HashMap;
 
 pub fn compute_class_level_diff(
     before_graph: &ObjectGraph,
-    before_dom: &DominatorTree,
     after_graph: &ObjectGraph,
-    after_dom: &DominatorTree,
 ) -> Vec<ClassLevelDelta> {
-    let before = collect_class_level_stats(before_graph, before_dom);
-    let after = collect_class_level_stats(after_graph, after_dom);
+    let before = collect_class_level_stats(before_graph);
+    let after = collect_class_level_stats(after_graph);
     let mut merged: HashMap<String, ClassLevelDelta> = HashMap::new();
 
     for (class_name, stats) in before {
@@ -71,13 +69,10 @@ struct ClassLevelStats {
     retained_bytes: u64,
 }
 
-fn collect_class_level_stats(
-    graph: &ObjectGraph,
-    dom: &DominatorTree,
-) -> HashMap<String, ClassLevelStats> {
+fn collect_class_level_stats(graph: &ObjectGraph) -> HashMap<String, ClassLevelStats> {
     let mut stats: HashMap<String, ClassLevelStats> = HashMap::new();
 
-    for (&obj_id, obj) in &graph.objects {
+    for obj in graph.objects.values() {
         let class_name = graph
             .class_name(obj.class_id)
             .unwrap_or("<unknown>")
@@ -85,7 +80,22 @@ fn collect_class_level_stats(
         let entry = stats.entry(class_name).or_default();
         entry.instances += 1;
         entry.shallow_bytes += obj.shallow_size;
-        entry.retained_bytes += dom.retained_size(obj_id);
+    }
+
+    let names: Vec<String> = stats.keys().cloned().collect();
+    let group_by_name: HashMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(group, name)| (name.as_str(), group))
+        .collect();
+    let retained = group_retained_sizes(graph, names.len(), |object| {
+        let name = graph.class_name(object.class_id).unwrap_or("<unknown>");
+        group_by_name.get(name).copied()
+    });
+    for (name, retained_bytes) in names.iter().zip(retained) {
+        if let Some(entry) = stats.get_mut(name) {
+            entry.retained_bytes = retained_bytes;
+        }
     }
 
     stats

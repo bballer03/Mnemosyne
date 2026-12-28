@@ -328,7 +328,7 @@ fn assemble_graph_backed_analysis(
     ensure_not_cancelled(observer)?;
     let graph_leaks = graph_backed_leaks(dom, obj_graph, &request.leak_options);
     ensure_not_cancelled(observer)?;
-    let histogram = Some(build_histogram(obj_graph, dom, request.histogram_group_by));
+    let histogram = Some(build_histogram(obj_graph, request.histogram_group_by));
     ensure_not_cancelled(observer)?;
     let unreachable = Some(find_unreachable_objects(obj_graph));
     ensure_not_cancelled(observer)?;
@@ -871,14 +871,10 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
 
     let before_graph = try_build_dominator(before_path, false);
     let after_graph = try_build_dominator(after_path, false);
-    if let (Some((before_graph, before_dom)), Some((after_graph, after_dom))) =
-        (before_graph, after_graph)
-    {
+    if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
         diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
             &before_graph,
-            &before_dom,
             &after_graph,
-            &after_dom,
         ));
     }
 
@@ -2559,7 +2555,6 @@ mod tests {
         let mut before_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x200, 20, &[])], &[1]);
         add_class(&mut before_graph, 0x100, "com.example.Root");
         add_class(&mut before_graph, 0x200, "com.example.Cache");
-        let before_dom = build_dominator_tree(&before_graph);
 
         let mut after_graph = make_test_graph(
             &[
@@ -2571,14 +2566,8 @@ mod tests {
         );
         add_class(&mut after_graph, 0x100, "com.example.Root");
         add_class(&mut after_graph, 0x200, "com.example.Cache");
-        let after_dom = build_dominator_tree(&after_graph);
 
-        let diff = crate::diff::class::compute_class_level_diff(
-            &before_graph,
-            &before_dom,
-            &after_graph,
-            &after_dom,
-        );
+        let diff = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
 
         assert_eq!(diff.len(), 2);
         let cache = diff

@@ -1,4 +1,4 @@
-use crate::graph::DominatorTree;
+use crate::graph::{group_retained_sizes, DominatorTree};
 use crate::hprof::{read_field, FieldValue, ObjectGraph, ObjectId, ObjectKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -102,7 +102,6 @@ pub fn inspect_collections(
 
         entry.count += 1;
         entry.total_shallow += info.shallow_bytes;
-        entry.total_retained += info.retained_bytes.unwrap_or(0);
         entry.total_waste += info.waste_bytes;
 
         if let Some(fill_ratio) = info.fill_ratio {
@@ -111,6 +110,29 @@ pub fn inspect_collections(
                 .or_insert((0.0, 0));
             ratio_entry.0 += fill_ratio;
             ratio_entry.1 += 1;
+        }
+    }
+
+    // A type retains its members together, not one by one: they can nest.
+    if dominator.is_some() {
+        let types: Vec<&String> = summary_by_type.keys().collect();
+        let type_of: HashMap<ObjectId, usize> = collections
+            .iter()
+            .filter_map(|info| {
+                let group = types
+                    .iter()
+                    .position(|name| **name == info.collection_type)?;
+                Some((info.object_id, group))
+            })
+            .collect();
+        let retained = group_retained_sizes(graph, types.len(), |object| {
+            type_of.get(&object.id).copied()
+        });
+        let totals: Vec<(String, u64)> = types.into_iter().cloned().zip(retained).collect();
+        for (name, total) in totals {
+            if let Some(summary) = summary_by_type.get_mut(&name) {
+                summary.total_retained = total;
+            }
         }
     }
 

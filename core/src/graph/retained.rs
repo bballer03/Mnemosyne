@@ -1,0 +1,182 @@
+//! Retained size of a group of objects.
+//!
+//! A group retains what would become unreachable if all its members were
+//! removed. That is not the sum of the members' retained sizes: members nest
+//! inside one another (a linked list), and two members can keep alive an object
+//! that neither of them retains alone.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::hprof::{HeapObject, ObjectGraph, ObjectId};
+
+/// Retained size of each of `group_count` disjoint groups. `group_of` names the
+/// group (`0..group_count`) of an object, or `None` if it is in no group.
+///
+/// All groups are answered by one walk. Each reachable object gets the set of
+/// groups that every path from the roots passes through (its own included);
+/// the object is in the retained set of exactly those groups.
+pub fn group_retained_sizes(
+    graph: &ObjectGraph,
+    group_count: usize,
+    group_of: impl Fn(&HeapObject) -> Option<usize>,
+) -> Vec<u64> {
+    // Sets are shared: most objects have one of a few.
+    let mut sets = SetPool::default();
+    // Object -> index of its set. Sets only shrink, so the walk ends.
+    let mut set_of: HashMap<ObjectId, usize> = HashMap::new();
+    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+
+    for id in graph.root_object_ids() {
+        let set = sets.intern(group_of(&graph.objects[&id]).into_iter().collect());
+        set_of.insert(id, set);
+        queue.push_back(id);
+    }
+
+    while let Some(id) = queue.pop_front() {
+        let from = set_of[&id];
+        for next in graph.outgoing(&graph.objects[&id]) {
+            let Some(object) = graph.objects.get(&next) else {
+                continue;
+            };
+            let through = sets.with(from, group_of(object));
+            let old = set_of.get(&next).copied();
+            let new = old.map_or(through, |old| sets.intersection(old, through));
+            if old != Some(new) {
+                set_of.insert(next, new);
+                queue.push_back(next);
+            }
+        }
+    }
+
+    let mut retained = vec![0; group_count];
+    for (id, set) in set_of {
+        for &group in &sets.sets[set] {
+            retained[group] += graph.objects[&id].shallow_size;
+        }
+    }
+    retained
+}
+
+/// Distinct sorted sets of group numbers, with the operations on them cached.
+#[derive(Default)]
+struct SetPool {
+    sets: Vec<Vec<usize>>,
+    index: HashMap<Vec<usize>, usize>,
+    added: HashMap<(usize, usize), usize>,
+    intersected: HashMap<(usize, usize), usize>,
+}
+
+impl SetPool {
+    fn intern(&mut self, set: Vec<usize>) -> usize {
+        if let Some(&index) = self.index.get(&set) {
+            return index;
+        }
+        self.sets.push(set.clone());
+        self.index.insert(set, self.sets.len() - 1);
+        self.sets.len() - 1
+    }
+
+    fn with(&mut self, set: usize, group: Option<usize>) -> usize {
+        let Some(group) = group else { return set };
+        if let Some(&result) = self.added.get(&(set, group)) {
+            return result;
+        }
+        let mut members = self.sets[set].clone();
+        if let Err(position) = members.binary_search(&group) {
+            members.insert(position, group);
+        }
+        let result = self.intern(members);
+        self.added.insert((set, group), result);
+        result
+    }
+
+    fn intersection(&mut self, a: usize, b: usize) -> usize {
+        if a == b {
+            return a;
+        }
+        let key = (a.min(b), a.max(b));
+        if let Some(&result) = self.intersected.get(&key) {
+            return result;
+        }
+        let members = self.sets[a]
+            .iter()
+            .filter(|group| self.sets[b].binary_search(group).is_ok())
+            .copied()
+            .collect();
+        let result = self.intern(members);
+        self.intersected.insert(key, result);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hprof::{GcRoot, GcRootType, ObjectKind};
+
+    /// Objects as (id, class, references), each 10 bytes, root object 1.
+    fn graph(objects: &[(ObjectId, u64, &[ObjectId])]) -> ObjectGraph {
+        let mut graph = ObjectGraph::new(8);
+        for &(id, class_id, references) in objects {
+            graph.objects.insert(
+                id,
+                HeapObject {
+                    id,
+                    class_id,
+                    shallow_size: 10,
+                    references: references.to_vec(),
+                    field_data: Vec::new(),
+                    kind: ObjectKind::Instance,
+                },
+            );
+        }
+        graph.gc_roots.push(GcRoot {
+            object_id: 1,
+            root_type: GcRootType::StickyClass,
+        });
+        graph
+    }
+
+    fn by_class(graph: &ObjectGraph) -> Vec<u64> {
+        group_retained_sizes(graph, 3, |object| Some(object.class_id as usize - 100))
+    }
+
+    #[test]
+    fn nested_members_are_counted_once() {
+        // A list of three nodes (class 101), the last holding a value.
+        let graph = graph(&[
+            (1, 100, &[2]),
+            (2, 101, &[3]),
+            (3, 101, &[4]),
+            (4, 101, &[5]),
+            (5, 102, &[]),
+        ]);
+        assert_eq!(by_class(&graph), [50, 40, 10]);
+    }
+
+    #[test]
+    fn object_shared_by_two_members_is_retained_by_the_group() {
+        // Both objects of class 101 point to 4; neither dominates it.
+        let graph = graph(&[
+            (1, 100, &[2, 3]),
+            (2, 101, &[4]),
+            (3, 101, &[4]),
+            (4, 102, &[]),
+        ]);
+        assert_eq!(by_class(&graph), [40, 30, 10]);
+    }
+
+    #[test]
+    fn object_with_a_path_around_the_group_is_not_retained() {
+        // 3 is reached through 2 (first) and directly; 9 is unreachable.
+        let graph = graph(&[
+            (1, 100, &[2, 4]),
+            (2, 101, &[3]),
+            (3, 102, &[2]),
+            (4, 100, &[5]),
+            (5, 100, &[3]),
+            (9, 101, &[]),
+        ]);
+        assert_eq!(by_class(&graph), [50, 10, 10]);
+    }
+}

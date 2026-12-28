@@ -1,4 +1,5 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
+use super::retained::group_retained_sizes;
 use crate::hprof::{ClassId, ClassStat, HeapSummary, ObjectGraph, ObjectId, RecordStat};
 use petgraph::algo::dominators::simple_fast;
 use petgraph::graph::Graph;
@@ -80,11 +81,7 @@ fn format_graph_object_id(object_id: ObjectId, id_size: u8) -> String {
     format!("0x{object_id:0width$X}")
 }
 
-pub fn build_histogram(
-    graph: &ObjectGraph,
-    dom: &DominatorTree,
-    group_by: HistogramGroupBy,
-) -> HistogramResult {
+pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> HistogramResult {
     let mut entries_by_key: HashMap<String, HistogramEntry> = HashMap::new();
     let mut superclass_parents: HashMap<String, Option<String>> = HashMap::new();
     let mut total_instances = 0_u64;
@@ -92,7 +89,6 @@ pub fn build_histogram(
 
     for (&obj_id, obj) in &graph.objects {
         let shallow_size = obj.shallow_size;
-        let retained_size = dom.retained_size(obj_id);
         let key = resolve_histogram_key(graph, obj_id, group_by);
 
         if group_by == HistogramGroupBy::Superclass {
@@ -116,13 +112,25 @@ pub fn build_histogram(
         });
         entry.instance_count += 1;
         entry.shallow_size += shallow_size;
-        entry.retained_size += retained_size;
 
         total_instances += 1;
         total_shallow_size += shallow_size;
     }
 
     let mut entries: Vec<HistogramEntry> = entries_by_key.into_values().collect();
+    let group_by_key: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(group, entry)| (entry.key.as_str(), group))
+        .collect();
+    let retained = group_retained_sizes(graph, entries.len(), |object| {
+        group_by_key
+            .get(resolve_histogram_key(graph, object.id, group_by).as_str())
+            .copied()
+    });
+    for (entry, retained_size) in entries.iter_mut().zip(retained) {
+        entry.retained_size = retained_size;
+    }
     if group_by == HistogramGroupBy::Superclass {
         let returned_keys: HashSet<String> =
             entries.iter().map(|entry| entry.key.clone()).collect();
@@ -662,8 +670,7 @@ mod tests {
         add_class(&mut graph, 100, "com.example.Cache", 0);
         add_class(&mut graph, 200, "com.example.Listener", 0);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Class);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
 
         assert_eq!(histogram.total_instances, 3);
         assert_eq!(histogram.total_shallow_size, 60);
@@ -671,7 +678,7 @@ mod tests {
         assert_eq!(histogram.entries[0].key, "com.example.Cache");
         assert_eq!(histogram.entries[0].instance_count, 2);
         assert_eq!(histogram.entries[0].shallow_size, 30);
-        assert_eq!(histogram.entries[0].retained_size, 50);
+        assert_eq!(histogram.entries[0].retained_size, 30);
         assert_eq!(histogram.entries[1].key, "com.example.Listener");
     }
 
@@ -685,8 +692,7 @@ mod tests {
         add_class(&mut graph, 200, "com.example.cache.CacheB", 0);
         add_class(&mut graph, 300, "DefaultClass", 0);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Package);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Package);
 
         assert_eq!(histogram.entries.len(), 2);
         let cache_group = histogram
@@ -706,8 +712,7 @@ mod tests {
     #[test]
     fn histogram_handles_empty_graph() {
         let graph = ObjectGraph::new(8);
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Class);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
 
         assert_eq!(histogram.total_instances, 0);
         assert_eq!(histogram.total_shallow_size, 0);
@@ -740,8 +745,7 @@ mod tests {
         add_class_with_super(&mut graph, 300, "com.example.Leaf", 0, 200);
         add_class_with_super(&mut graph, 350, "com.example.OtherLeaf", 0, 200);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.total_instances, 5);
         assert_eq!(histogram.total_shallow_size, 105);
@@ -789,8 +793,7 @@ mod tests {
     fn histogram_group_by_superclass_falls_back_to_unknown_for_unresolved_class() {
         // Object references a class_id with no corresponding ClassInfo entry.
         let graph = make_test_graph(&[(1, 999, 10, &[])], &[1]);
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.entries.len(), 1);
         assert_eq!(histogram.entries[0].key, "<unknown>");
@@ -803,8 +806,7 @@ mod tests {
         add_class_with_super(&mut graph, 200, "com.example.Mid", 0, 100);
         add_class_with_super(&mut graph, 300, "com.example.Leaf", 0, 200);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.entries.len(), 1);
         assert_eq!(histogram.entries[0].key, "com.example.Mid");
@@ -831,8 +833,7 @@ mod tests {
         let mut graph = make_test_graph(&[(1, 100, 10, &[])], &[1]);
         add_class_with_super(&mut graph, 100, "com.example.SelfLoopClass", 0, 100);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.total_instances, 1);
         assert_eq!(histogram.entries.len(), 1);

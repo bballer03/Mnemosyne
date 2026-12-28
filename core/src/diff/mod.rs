@@ -89,9 +89,7 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
 
     diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
         &before_graph,
-        &before_dom,
         &after_graph,
-        &after_dom,
     ));
 
     let mut report = object::engine::diff_object_graphs_with_limit(
