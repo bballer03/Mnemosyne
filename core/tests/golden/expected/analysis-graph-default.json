@@ -9,19 +9,19 @@
     "graph": {
       "dominators": [
         {
-          "class_name": "com/example/BigCache",
+          "class_name": "com.example.BigCache",
           "dominates": 1,
           "immediate_dominator": null,
-          "name": "com/example/BigCache",
+          "name": "com.example.BigCache",
           "object_id": "0x00001000",
           "retained_size": 24,
           "shallow_size": 16
         },
         {
-          "class_name": "java/lang/Object",
+          "class_name": "java.lang.Object",
           "dominates": 0,
-          "immediate_dominator": "com/example/BigCache",
-          "name": "java/lang/Object",
+          "immediate_dominator": "com.example.BigCache",
+          "name": "java.lang.Object",
           "object_id": "0x00002000",
           "retained_size": 8,
           "shallow_size": 8
@@ -34,13 +34,13 @@
       "entries": [
         {
           "instance_count": 1,
-          "key": "com/example/BigCache",
+          "key": "com.example.BigCache",
           "retained_size": 24,
           "shallow_size": 16
         },
         {
           "instance_count": 1,
-          "key": "java/lang/Object",
+          "key": "java.lang.Object",
           "retained_size": 8,
           "shallow_size": 8
         }

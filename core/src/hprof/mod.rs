@@ -20,3 +20,42 @@ pub use tags::*;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use test_fixtures::*;
+
+/// The Java source form of an HPROF class name: `[Ljava/lang/Object;` is
+/// `java.lang.Object[]`. Parsers apply it once, so no reader has to.
+pub(crate) fn java_class_name(raw: &str) -> String {
+    let element = raw.trim_start_matches('[');
+    let depth = raw.len() - element.len();
+    let element = match element {
+        _ if depth == 0 => element,
+        "Z" => "boolean",
+        "B" => "byte",
+        "C" => "char",
+        "S" => "short",
+        "I" => "int",
+        "J" => "long",
+        "F" => "float",
+        "D" => "double",
+        _ => element
+            .strip_prefix('L')
+            .and_then(|name| name.strip_suffix(';'))
+            .unwrap_or(element),
+    };
+    element.replace('/', ".") + &"[]".repeat(depth)
+}
+
+#[cfg(test)]
+mod java_class_name_tests {
+    #[test]
+    fn converts_hprof_names() {
+        for (raw, java) in [
+            ("java/lang/String", "java.lang.String"),
+            ("[Ljava/lang/Object;", "java.lang.Object[]"),
+            ("[[B", "byte[][]"),
+            ("com/example/Outer$Inner", "com.example.Outer$Inner"),
+            ("byte[]", "byte[]"),
+        ] {
+            assert_eq!(super::java_class_name(raw), java);
+        }
+    }
+}

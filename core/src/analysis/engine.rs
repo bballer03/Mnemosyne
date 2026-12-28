@@ -1137,13 +1137,9 @@ fn matches_package_filters(class_name: &str, package_filters: &[String]) -> bool
         return true;
     }
 
-    if class_name.contains('.') || class_name.contains('/') {
-        return package_filters
-            .iter()
-            .any(|pkg| class_name.starts_with(pkg));
-    }
-
-    true
+    package_filters
+        .iter()
+        .any(|pkg| class_name.starts_with(&pkg.replace('/', ".")))
 }
 
 fn dominated_subtree_count(dom: &DominatorTree, root_id: ObjectId) -> u64 {
@@ -1638,7 +1634,7 @@ mod tests {
 
     #[tokio::test]
     async fn analyze_heap_back_compat_byte_identical() {
-        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":2,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
+        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":2,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com.example.BigCache","class_name":"com.example.BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java.lang.Object","class_name":"java.lang.Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com.example.BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com.example.BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java.lang.Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
 
         let fixture = write_graph_fixture_file();
         let request = request_for_fixture(fixture.path().to_str().unwrap());
@@ -1859,21 +1855,23 @@ mod tests {
 
     #[test]
     fn graph_backed_leaks_respects_package_filter() {
-        // All objects use class_id 0x100 which resolves to None → "<unknown>".
-        // "<unknown>" does not contain '.', so package filter should NOT exclude it.
-        let mut obj_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x100, 20, &[])], &[1]);
-        add_class(&mut obj_graph, 0x100, "<unknown>");
+        let mut obj_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x200, 20, &[])], &[1]);
+        add_class(&mut obj_graph, 0x100, "com.example.Cache");
+        add_class(&mut obj_graph, 0x200, "byte[]");
         let dom = build_dominator_tree(&obj_graph);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.example".into()],
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
 
-        let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        // "<unknown>" doesn't contain '.', so package filter doesn't apply
-        assert_eq!(leaks.len(), 2);
+        // Either separator names the package; a class outside it does not pass.
+        for filter in ["com.example", "com/example"] {
+            let options = LeakDetectionOptions {
+                min_severity: LeakSeverity::Low,
+                package_filters: vec![filter.into()],
+                leak_types: Vec::new(),
+                accumulation_threshold: 10.0,
+            };
+            let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
+            assert_eq!(leaks.len(), 1);
+            assert_eq!(leaks[0].class_name, "com.example.Cache");
+        }
     }
 
     #[test]

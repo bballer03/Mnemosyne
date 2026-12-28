@@ -85,7 +85,7 @@ pub fn inspect_object(
 
     let class_name = graph
         .class_name(object.class_id)
-        .map(prettify_class_name)
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
     let mut references_out_ids = graph.get_references(object_id);
@@ -175,7 +175,7 @@ fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -
             let type_name = graph
                 .get_object(*ref_id)
                 .and_then(|obj| graph.class_name(obj.class_id))
-                .map(prettify_class_name)
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let rendered = extract_string_value(graph, *ref_id)
                 .map(|s| format!("\"{s}\""))
@@ -192,7 +192,7 @@ fn object_ref(graph: &ObjectGraph, id_size: usize, id: ObjectId) -> ObjectRef {
     let class_name = graph
         .get_object(id)
         .and_then(|obj| graph.class_name(obj.class_id))
-        .map(prettify_class_name)
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
     ObjectRef {
         object_id: format_object_id(id, id_size),
@@ -206,13 +206,6 @@ fn object_ref(graph: &ObjectGraph, id_size: usize, id: ObjectId) -> ObjectRef {
 fn format_object_id(object_id: ObjectId, id_size: usize) -> String {
     let width = id_size * 2;
     format!("0x{object_id:0width$X}")
-}
-
-/// Convert an HPROF-internal class name (`com/example/Foo`) to its
-/// dotted display form (`com.example.Foo`), matching the convention
-/// already used by `core::graph::gc_path::prettify_class_name`.
-fn prettify_class_name(raw: &str) -> String {
-    raw.replace('/', ".")
 }
 
 #[cfg(test)]

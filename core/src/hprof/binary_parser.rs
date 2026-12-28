@@ -9,6 +9,7 @@ use super::object_graph::{
 };
 use super::tags::*;
 use crate::errors::{CoreError, CoreResult};
+use crate::hprof::java_class_name;
 use crate::operation::{
     NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
 };
@@ -323,7 +324,7 @@ fn read_stack_frame<R: Read>(
         .loaded_classes
         .get(&class_serial)
         .and_then(|loaded_class| state.graph.strings.get(&loaded_class.name_string_id))
-        .cloned()
+        .map(|name| java_class_name(name))
         .unwrap_or_else(|| format!("<unknown_class_serial_{class_serial}>"));
     let source_file = if source_file_id == 0 {
         None
@@ -805,7 +806,7 @@ fn resolve_class_names(
             ensure_not_cancelled(observer)?;
         }
         if let Some(name) = state.graph.strings.get(&lc.name_string_id) {
-            class_names.insert(lc.class_obj_id, name.clone());
+            class_names.insert(lc.class_obj_id, java_class_name(name));
         }
     }
 
@@ -842,14 +843,14 @@ fn classify_primitive_arrays(graph: &mut ObjectGraph) {
             continue;
         };
         let name = match element_type {
-            field_types::BOOLEAN => "[Z",
-            field_types::CHAR => "[C",
-            field_types::FLOAT => "[F",
-            field_types::DOUBLE => "[D",
-            field_types::BYTE => "[B",
-            field_types::SHORT => "[S",
-            field_types::INT => "[I",
-            field_types::LONG => "[J",
+            field_types::BOOLEAN => "boolean[]",
+            field_types::CHAR => "char[]",
+            field_types::FLOAT => "float[]",
+            field_types::DOUBLE => "double[]",
+            field_types::BYTE => "byte[]",
+            field_types::SHORT => "short[]",
+            field_types::INT => "int[]",
+            field_types::LONG => "long[]",
             _ => continue,
         };
         object.class_id = classes.get(name).copied().unwrap_or(0);
@@ -867,12 +868,12 @@ fn add_class_objects(graph: &mut ObjectGraph) {
             .map(|class| class.class_obj_id)
     };
     // A dump without java.lang.Class cannot say what a class object is.
-    let Some(class_class) = find(graph, "java/lang/Class") else {
+    let Some(class_class) = find(graph, "java.lang.Class") else {
         return;
     };
 
     // The bootstrap loader has id 0 and no record of its own.
-    if let Some(loader_class) = find(graph, "java/lang/ClassLoader") {
+    if let Some(loader_class) = find(graph, "java.lang.ClassLoader") {
         graph.objects.entry(0).or_insert_with(|| HeapObject {
             id: 0,
             class_id: loader_class,
@@ -915,7 +916,7 @@ fn add_class_objects(graph: &mut ObjectGraph) {
         .any(|root| root.root_type == GcRootType::StickyClass)
     {
         let system_classes = graph.classes.values().filter(|class| {
-            class.class_loader_id == 0 && !class.name.as_deref().is_some_and(|n| n.starts_with('['))
+            class.class_loader_id == 0 && !class.name.as_deref().is_some_and(|n| n.ends_with("[]"))
         });
         let roots: Vec<GcRoot> = system_classes
             .map(|class| GcRoot {
@@ -1243,7 +1244,7 @@ mod tests {
             .classes
             .get(&0x200)
             .expect("Node class should exist in segment fixture");
-        assert_eq!(node_class.name.as_deref(), Some("com/example/Node"));
+        assert_eq!(node_class.name.as_deref(), Some("com.example.Node"));
         assert_eq!(node_class.instance_fields.len(), 2);
     }
 
@@ -1287,7 +1288,7 @@ mod tests {
         assert_eq!(node_class.super_class_id, 0x100);
         assert_eq!(node_class.instance_size, 16);
         assert_eq!(node_class.instance_fields.len(), 2);
-        assert_eq!(node_class.name.as_deref(), Some("com/example/Node"));
+        assert_eq!(node_class.name.as_deref(), Some("com.example.Node"));
 
         let f0 = &node_class.instance_fields[0];
         assert_eq!(f0.name.as_deref(), Some("next"));
@@ -1527,7 +1528,7 @@ mod tests {
             .expect("stack frame should be parsed");
         assert_eq!(frame.frame_id, 0x9000);
         assert_eq!(frame.method_name, "run");
-        assert_eq!(frame.class_name, "com/example/Worker");
+        assert_eq!(frame.class_name, "com.example.Worker");
         assert_eq!(frame.source_file.as_deref(), Some("Worker.java"));
         assert_eq!(frame.line_number, 123);
 
@@ -1569,7 +1570,7 @@ mod tests {
     fn test_class_name_resolution() {
         let data = build_simple_fixture();
         let graph = parse_hprof(&data).unwrap();
-        assert_eq!(graph.class_name(0x200), Some("com/example/Node"));
-        assert_eq!(graph.class_name(0x100), Some("java/lang/Object"));
+        assert_eq!(graph.class_name(0x200), Some("com.example.Node"));
+        assert_eq!(graph.class_name(0x100), Some("java.lang.Object"));
     }
 }

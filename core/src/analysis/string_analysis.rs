@@ -42,7 +42,7 @@ pub fn analyze_strings(
         let Some(class_name) = graph.class_name(object.class_id) else {
             continue;
         };
-        if !matches_class_name(class_name, "java.lang.String") {
+        if class_name != "java.lang.String" {
             continue;
         }
 
@@ -185,10 +185,6 @@ fn decode_utf16_bytes(bytes: &[u8]) -> String {
 
 fn decode_latin1_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| char::from(byte)).collect()
-}
-
-fn matches_class_name(actual: &str, expected: &str) -> bool {
-    actual == expected || actual.replace('/', ".") == expected
 }
 
 #[cfg(test)]

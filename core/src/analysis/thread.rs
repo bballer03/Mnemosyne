@@ -201,7 +201,7 @@ fn build_frame_local(
         .objects
         .get(&object_id)
         .and_then(|object| graph.class_name(object.class_id))
-        .map(|name| name.replace('/', "."))
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
     FrameLocal {
@@ -220,7 +220,7 @@ fn is_thread_object(graph: &ObjectGraph, mut class_id: ObjectId) -> bool {
         if class_info
             .name
             .as_deref()
-            .is_some_and(|name| matches_class_name(name, "java.lang.Thread"))
+            .is_some_and(|name| name == "java.lang.Thread")
         {
             return true;
         }
@@ -300,10 +300,6 @@ fn dominated_descendants(
     }
 
     (count, bytes)
-}
-
-fn matches_class_name(actual: &str, expected: &str) -> bool {
-    actual == expected || actual.replace('/', ".") == expected
 }
 
 #[cfg(test)]

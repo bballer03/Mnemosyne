@@ -146,7 +146,7 @@ fn group_classes_by_normalized_name(graph: &ObjectGraph) -> HashMap<String, Vec<
         let Some(name) = class_info.name.as_deref() else {
             continue;
         };
-        let normalized = normalize_class_name(name);
+        let normalized = name.to_string();
         grouping
             .entry(normalized)
             .or_default()
@@ -208,7 +208,7 @@ fn build_loader_info(
     let loader_object = graph.objects.get(&loader_id);
     let class_name = loader_object
         .and_then(|loader| graph.class_name(loader.class_id))
-        .map(normalize_class_name)
+        .map(str::to_string)
         .unwrap_or_else(|| format!("<loader:{loader_id}>"));
     let parent_loader = resolve_parent_loader(graph, loader_id);
     let ancestor_chain = resolve_loader_chain(graph, loader_id, MAX_LOADER_CHAIN_DEPTH);
@@ -294,10 +294,6 @@ fn build_leak_candidate(loader: &ClassLoaderInfo) -> Option<ClassLoaderLeakCandi
             loader.loaded_class_count
         ),
     })
-}
-
-fn normalize_class_name(name: &str) -> String {
-    name.replace('/', ".")
 }
 
 #[cfg(test)]
@@ -485,9 +481,9 @@ mod tests {
         add_class(&mut graph, 101, "com.example.webapp.WebappLoader", 0);
 
         // First generation: loader 1 loads RequestHandler (class obj 200).
-        add_class(&mut graph, 200, "com/example/webapp/RequestHandler", 1);
+        add_class(&mut graph, 200, "com.example.webapp.RequestHandler", 1);
         // Second generation: loader 2 loads its own RequestHandler (class obj 201).
-        add_class(&mut graph, 201, "com/example/webapp/RequestHandler", 2);
+        add_class(&mut graph, 201, "com.example.webapp.RequestHandler", 2);
 
         add_object(&mut graph, 1, 100, 16, &[10]);
         add_object(&mut graph, 2, 101, 16, &[11]);
@@ -518,8 +514,8 @@ mod tests {
         add_class(&mut graph, 100, "com.example.SoloLoader", 0);
         // Two class objects, same normalized name, but declared by the SAME
         // loader (id 1) -- must not be treated as a cross-loader duplicate.
-        add_class(&mut graph, 200, "com/example/Widget", 1);
-        add_class(&mut graph, 201, "com/example/Widget", 1);
+        add_class(&mut graph, 200, "com.example.Widget", 1);
+        add_class(&mut graph, 201, "com.example.Widget", 1);
 
         add_object(&mut graph, 1, 100, 16, &[10, 11]);
         add_object(&mut graph, 10, 200, 32, &[]);
@@ -564,11 +560,11 @@ mod tests {
         add_class(&mut graph, 101, "com.example.LoaderTwo", 0);
         add_class(&mut graph, 102, "com.example.LoaderThree", 0);
 
-        add_class(&mut graph, 200, "com/example/Shared", 1);
-        add_class(&mut graph, 201, "com/example/OnlyInOne", 1);
-        add_class(&mut graph, 202, "com/example/Shared", 2);
-        add_class(&mut graph, 203, "com/example/OnlyInTwo", 2);
-        add_class(&mut graph, 204, "com/example/OnlyInThree", 3);
+        add_class(&mut graph, 200, "com.example.Shared", 1);
+        add_class(&mut graph, 201, "com.example.OnlyInOne", 1);
+        add_class(&mut graph, 202, "com.example.Shared", 2);
+        add_class(&mut graph, 203, "com.example.OnlyInTwo", 2);
+        add_class(&mut graph, 204, "com.example.OnlyInThree", 3);
 
         add_object(&mut graph, 1, 100, 16, &[20, 21]);
         add_object(&mut graph, 2, 101, 16, &[22, 23]);

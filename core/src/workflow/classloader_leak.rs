@@ -165,7 +165,7 @@ struct SelectInput {
 }
 
 fn normalize_class_name(name: &str) -> String {
-    name.trim().replace('.', "/")
+    name.trim().replace('/', ".")
 }
 
 fn parse_object_id_input(raw: &str) -> CoreResult<ObjectId> {

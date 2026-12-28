@@ -45,7 +45,7 @@ pub fn inspect_collections(
         let Some(class_name) = graph.class_name(object.class_id) else {
             continue;
         };
-        let normalized = normalize_class_name(class_name);
+        let normalized = class_name.to_string();
 
         let info = match normalized.as_str() {
             "java.util.HashMap" if !hashset_backing_maps.contains(&object.id) => {
@@ -159,7 +159,7 @@ fn collect_hashset_backing_maps(graph: &ObjectGraph) -> HashSet<ObjectId> {
         .values()
         .filter_map(|object| {
             let class_name = graph.class_name(object.class_id)?;
-            if normalize_class_name(class_name) != "java.util.HashSet" {
+            if class_name != "java.util.HashSet" {
                 return None;
             }
 
@@ -334,10 +334,6 @@ fn int_like_to_usize(value: FieldValue) -> Option<usize> {
         FieldValue::Long(value) => usize::try_from(value).ok(),
         _ => None,
     }
-}
-
-fn normalize_class_name(name: &str) -> String {
-    name.replace('/', ".")
 }
 
 #[cfg(test)]

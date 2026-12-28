@@ -8,10 +8,7 @@ pub(crate) fn synth_to_string(graph: &ObjectGraph, object_id: u64) -> CellValue 
     let Some(object) = graph.get_object(object_id) else {
         return CellValue::Null;
     };
-    let Some(class_name) = graph
-        .class_name(object.class_id)
-        .map(|name| name.replace('/', "."))
-    else {
+    let Some(class_name) = graph.class_name(object.class_id).map(str::to_string) else {
         return CellValue::Null;
     };
 

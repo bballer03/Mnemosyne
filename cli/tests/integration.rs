@@ -1777,7 +1777,7 @@ fn cli_analyze_mode_overview_emits_overview_sections() {
         stdout.contains("Top Classes by Approximate Shallow Bytes"),
         "{stdout}"
     );
-    assert!(stdout.contains("com/example/Node"), "{stdout}");
+    assert!(stdout.contains("com.example.Node"), "{stdout}");
 }
 
 #[test]
@@ -1865,7 +1865,7 @@ fn cli_parse_mode_overview_emits_overview_sections() {
         stdout.contains("Overview mode (streaming, no object graph)"),
         "{stdout}"
     );
-    assert!(stdout.contains("com/example/Node"), "{stdout}");
+    assert!(stdout.contains("com.example.Node"), "{stdout}");
 }
 
 #[test]

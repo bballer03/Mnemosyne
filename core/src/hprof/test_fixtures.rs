@@ -502,7 +502,7 @@ mod tests {
         assert!(!graph.objects.is_empty());
 
         let node_class = graph.classes.get(&0x200).expect("Node class should exist");
-        assert_eq!(node_class.name.as_deref(), Some("com/example/Node"));
+        assert_eq!(node_class.name.as_deref(), Some("com.example.Node"));
         assert_eq!(node_class.instance_fields.len(), 2);
     }
 

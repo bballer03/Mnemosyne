@@ -608,10 +608,7 @@ fn resolve_objects_single_hop(
     let Some(object) = graph.get_object(object_id) else {
         return Ok(None);
     };
-    let class_name = graph
-        .class_name(object.class_id)
-        .unwrap_or("<unknown>")
-        .replace('/', ".");
+    let class_name = graph.class_name(object.class_id).unwrap_or("<unknown>");
 
     let Some(field_type) = lookup_instance_field_type(graph, object.class_id, field_name) else {
         return Err(QueryError::Unsupported(format!(
@@ -796,10 +793,7 @@ fn matches_class_pattern(
 }
 
 fn class_name_matches(graph: &ObjectGraph, class_id: u64, pattern: &ClassPattern) -> bool {
-    let Some(class_name) = graph
-        .class_name(class_id)
-        .map(|name| name.replace('/', "."))
-    else {
+    let Some(class_name) = graph.class_name(class_id).map(str::to_string) else {
         return false;
     };
 
@@ -936,7 +930,7 @@ fn resolve_field_value(
             graph
                 .class_name(object.class_id)
                 .unwrap_or("<unknown>")
-                .replace('/', "."),
+                .to_string(),
         ),
         FieldRef::BuiltIn(BuiltInField::ShallowSize) => CellValue::Int(object.shallow_size as i64),
         FieldRef::BuiltIn(BuiltInField::RetainedSize) => {
@@ -980,7 +974,7 @@ fn gc_root_path_class_name(graph: &ObjectGraph, object_id: ObjectId) -> String {
     graph
         .class_name(object.class_id)
         .unwrap_or("<unknown>")
-        .replace('/', ".")
+        .to_string()
 }
 
 fn resolve_instance_field_value(
@@ -1027,10 +1021,7 @@ fn evaluate_null_condition(
                 return Ok(false);
             };
 
-            let class_name = graph
-                .class_name(object.class_id)
-                .unwrap_or("<unknown>")
-                .replace('/', ".");
+            let class_name = graph.class_name(object.class_id).unwrap_or("<unknown>");
             let operator = if op == ComparisonOp::IsNotNull {
                 "IS NOT NULL"
             } else {

@@ -269,7 +269,7 @@ fn run_investigate_suspect(state: &mut WorkflowState, input: &Value) -> CoreResu
     // together before this workflow, so bridging that naming-convention gap
     // here -- not inventing a new matching rule -- is the actual "new" code
     // this step adds.
-    let dotted_class_name = chosen.class_name.replace('/', ".");
+    let dotted_class_name = chosen.class_name.clone();
 
     let gc_path = find_all_gc_paths(&AllPathsRequest {
         heap_path: state.heap_path.clone(),

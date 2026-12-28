@@ -138,7 +138,7 @@ fn trace_on_object_graph(
             .objects
             .get(&target_id)
             .and_then(|obj| graph.class_name(obj.class_id))
-            .map(prettify_class_name)
+            .map(str::to_string)
             .unwrap_or_else(|| "<unknown>".into());
         return Some(GcPathResult {
             object_id: format_object_id(target_id, id_size),
@@ -208,7 +208,7 @@ fn trace_on_object_graph(
                 .objects
                 .get(obj_id)
                 .and_then(|obj| graph.class_name(obj.class_id))
-                .map(prettify_class_name)
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".into());
             let field = match idx.checked_sub(1) {
                 Some(before) => edge_label(graph, chain[before], *obj_id),
@@ -407,7 +407,7 @@ pub fn resolve_live_instances_by_class(graph: &ObjectGraph, class_name: &str) ->
         .filter(|obj| {
             graph
                 .class_name(obj.class_id)
-                .map(prettify_class_name)
+                .map(str::to_string)
                 .is_some_and(|name| name == class_name)
         })
         .map(|obj| obj.id)
@@ -450,7 +450,7 @@ pub fn enumerate_gc_paths(
             .objects
             .get(&target_id)
             .and_then(|obj| graph.class_name(obj.class_id))
-            .map(prettify_class_name)
+            .map(str::to_string)
             .unwrap_or_else(|| "<unknown>".into());
         let node = GcPathNode {
             object_id: format_object_id(target_id, id_size),
@@ -574,7 +574,7 @@ fn chain_to_nodes(
                 .objects
                 .get(obj_id)
                 .and_then(|obj| graph.class_name(obj.class_id))
-                .map(prettify_class_name)
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".into());
             let field = match idx.checked_sub(1) {
                 Some(before) => edge_label(graph, chain[before], *obj_id),
@@ -610,13 +610,6 @@ fn parse_object_id(input: &str) -> Option<u64> {
 fn format_object_id(object_id: u64, id_size: usize) -> String {
     let width = id_size * 2;
     format!("0x{object_id:0width$X}")
-}
-
-fn prettify_class_name(raw: &str) -> String {
-    if raw.starts_with('[') {
-        return raw.replace('/', ".");
-    }
-    raw.replace('/', ".")
 }
 
 #[cfg(test)]

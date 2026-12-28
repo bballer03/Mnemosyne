@@ -14,6 +14,7 @@ use super::{
 };
 use crate::analysis::ProvenanceMarker;
 use crate::errors::{CoreError, CoreResult};
+use crate::hprof::java_class_name;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 
@@ -411,7 +412,8 @@ impl OverviewAccumulators {
     }
 
     pub(crate) fn record_class_name(&mut self, class_id: u64, class_name: impl Into<String>) {
-        self.class_names.insert(class_id, class_name.into());
+        self.class_names
+            .insert(class_id, java_class_name(&class_name.into()));
     }
 
     pub(crate) fn add_class_instance(&mut self, class_id: u64, approx_shallow_bytes: u64) {
@@ -648,7 +650,7 @@ fn parse_stack_trace_record<R: Read>(
         let class_name = class_name_string_ids_by_serial
             .get(&frame.class_serial)
             .and_then(|string_id| strings.get(string_id))
-            .cloned()
+            .map(|name| java_class_name(name))
             .unwrap_or_else(|| format!("<unknown_class_serial_{}>", frame.class_serial));
         let method_name = strings
             .get(&frame.method_name_id)
@@ -945,7 +947,7 @@ fn primitive_array_class_name(element_type: u8) -> String {
         field_types::LONG => "long",
         _ => "unknown",
     };
-    format!("<{type_name}[]>")
+    format!("{type_name}[]")
 }
 
 #[cfg(test)]
@@ -1193,7 +1195,8 @@ mod tests {
             .entries
             .iter()
             .map(|entry| entry.class_name.clone())
-            .filter(|class_name| !class_name.starts_with('<'))
+            // The fixture loads no class for its primitive array.
+            .filter(|class_name| !class_name.starts_with('<') && class_name != "int[]")
             .collect::<HashSet<_>>();
         let deep_class_name_ids = graph
             .loaded_classes
@@ -1205,7 +1208,8 @@ mod tests {
             .values()
             .filter_map(|object| (object.class_id != 0).then_some(object.class_id))
             .filter_map(|class_id| deep_class_name_ids.get(&class_id))
-            .filter_map(|string_id| graph.strings.get(string_id).cloned())
+            .filter_map(|string_id| graph.strings.get(string_id))
+            .map(|name| java_class_name(name))
             .collect::<HashSet<_>>();
 
         assert_eq!(overview_classes, deep_classes);
@@ -1287,8 +1291,8 @@ mod tests {
             .map(|entry| entry.class_name.as_str())
             .collect::<HashSet<_>>();
 
-        assert!(class_names.contains("com/example/Node"));
-        assert!(class_names.contains("[Lcom/example/Node;"));
+        assert!(class_names.contains("com.example.Node"));
+        assert!(class_names.contains("com.example.Node[]"));
         assert!(summary.top_instances.len() >= 3);
     }
 

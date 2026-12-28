@@ -223,7 +223,7 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
             let class_name = graph
                 .get_object(object_id)
                 .and_then(|obj| graph.class_name(obj.class_id))
-                .map(|name| name.replace('/', "."))
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let width = id_size * 2;
             json!({

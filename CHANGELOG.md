@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Eclipse MAT counts them. `parse` no longer reports the number of HPROF records
   as the object count; `total_objects` and `delta_objects` are `null` ("not
   available") when no graph was built.
+- Class names are written the Java way in every output (`java.lang.String`,
+  `byte[]`), and leak ids are built from them. `--package` accepts
+  `com.example` or `com/example` and now drops classes outside it, such as
+  `byte[]`.
 
 ## [0.6.1] - 2026-09-18
 
