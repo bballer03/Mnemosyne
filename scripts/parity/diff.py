@@ -168,15 +168,26 @@ def non_java_names(report):
     return sum(e["key"] != java_name(e["key"]) for e in report["histogram"]["entries"])
 
 
-def diff_reachable(mat, report):
-    """[(class, MAT objects, our reachable objects)]. MAT has dropped the unreachable."""
-    ours = {name: v[0] for name, v in our_histogram(report).items()}
+def our_reachable(report):
+    """{class name: (objects, shallow)} without the unreachable, which MAT drops."""
+    ours = {name: v[:2] for name, v in our_histogram(report).items()}
     for entry in (report.get("unreachable") or {}).get("by_class", []):
         name = java_name(entry["class_name"])
-        ours[name] = ours.get(name, 0) - entry["count"]
+        objects, shallow = ours.get(name, (0, 0))
+        objects, shallow = objects - entry["count"], shallow - entry["shallow_size"]
+        if objects or shallow:
+            ours[name] = (objects, shallow)
+        else:
+            ours.pop(name, None)
+    return ours
+
+
+def diff_reachable(mat, report):
+    """[(class, MAT objects, our reachable objects)]."""
+    ours = our_reachable(report)
     rows = []
     for name in mat.keys() | ours.keys():
-        expected, actual = mat.get(name, (0, 0))[0], ours.get(name, 0)
+        expected, actual = mat.get(name, (0, 0))[0], ours.get(name, (0, 0))[0]
         if expected != actual:
             rows.append((name, expected, actual))
     return sorted(rows, key=lambda r: (-abs(r[1] - r[2]), r[0]))
@@ -184,7 +195,7 @@ def diff_reachable(mat, report):
 
 def diff_totals(mat, report):
     """[(what, MAT, Mnemosyne)] for the object count and the used heap."""
-    ours = our_histogram(report)
+    ours = our_reachable(report)
     pairs = [
         ("objects", sum(n for n, _ in mat.values()), report["summary"]["total_objects"]),
         ("shallow bytes", sum(s for _, s in mat.values()), sum(v[1] for v in ours.values())),
@@ -194,7 +205,7 @@ def diff_totals(mat, report):
 
 def diff_histogram(mat, report):
     """[(class, MAT (objects, shallow), ours)], biggest shallow difference first."""
-    ours = {name: v[:2] for name, v in our_histogram(report).items()}
+    ours = our_reachable(report)
     rows = [
         (name, mat.get(name), ours.get(name))
         for name in mat.keys() | ours.keys()

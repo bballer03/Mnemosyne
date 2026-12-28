@@ -91,7 +91,7 @@ pub fn build_histogram(
     let mut total_shallow_size = 0_u64;
 
     for (&obj_id, obj) in &graph.objects {
-        let shallow_size = u64::from(obj.shallow_size);
+        let shallow_size = obj.shallow_size;
         let retained_size = dom.retained_size(obj_id);
         let key = resolve_histogram_key(graph, obj_id, group_by);
 
@@ -186,7 +186,7 @@ pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
             .class_name(obj.class_id)
             .unwrap_or("<unknown>")
             .to_string();
-        let shallow_size = u64::from(obj.shallow_size);
+        let shallow_size = obj.shallow_size;
         let entry = grouped
             .entry(class_name.clone())
             .or_insert(UnreachableClassEntry {
@@ -390,7 +390,7 @@ pub fn build_graph_metrics_from_dominator(
             .and_then(|obj| graph.class_name(obj.class_id))
             .unwrap_or("<unknown>")
             .to_string();
-        let shallow_size = object.map(|obj| u64::from(obj.shallow_size)).unwrap_or(0);
+        let shallow_size = object.map(|obj| obj.shallow_size).unwrap_or(0);
 
         let dominates = dom.dominated_by(obj_id).len();
 
@@ -511,7 +511,7 @@ mod tests {
     use super::*;
     use crate::hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectKind};
 
-    fn make_test_graph(objects: &[(u64, u64, u32, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
+    fn make_test_graph(objects: &[(u64, u64, u64, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
         let mut graph = ObjectGraph::new(8);
         for &(id, class_id, size, refs) in objects {
             graph.objects.insert(

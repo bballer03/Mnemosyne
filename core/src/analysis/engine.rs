@@ -713,7 +713,7 @@ fn derive_snapshot_summary(heap_path: &str, graph: &ObjectGraph) -> HeapSummary 
     let mut total_size_bytes = 0_u64;
 
     for object in graph.objects.values() {
-        let shallow_size = u64::from(object.shallow_size);
+        let shallow_size = object.shallow_size;
         total_size_bytes = total_size_bytes.saturating_add(shallow_size);
         let class_name = graph
             .class_name(object.class_id)
@@ -1124,7 +1124,7 @@ fn build_leak_suspects(
         }
 
         let retained_size = dom.retained_size(obj_id);
-        let shallow_size = u64::from(obj.shallow_size);
+        let shallow_size = obj.shallow_size;
         let ratio = retained_size as f64 / shallow_size.max(1) as f64;
         let severity = severity_from_size(retained_size);
         if severity < options.min_severity {
@@ -1966,7 +1966,7 @@ mod tests {
 
     #[tokio::test]
     async fn analyze_heap_back_compat_byte_identical() {
-        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":4,"shallow_size":4},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache"}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":4,"retained_size":4},{"key":"java/lang/Object","instance_count":1,"shallow_size":0,"retained_size":0}],"total_instances":2,"total_shallow_size":4},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]},"provenance":[{"kind":"FALLBACK","detail":"Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection."}]}"#;
+        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache","retained_size":8,"shallow_size":8}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java/lang/Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]},"provenance":[{"kind":"FALLBACK","detail":"Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection."}]}"#;
 
         let fixture = write_graph_fixture_file();
         let request = request_for_fixture(fixture.path().to_str().unwrap());
@@ -2264,7 +2264,7 @@ mod tests {
     use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectGraph, ObjectKind};
 
     /// Helper: build a programmatic ObjectGraph from a compact description.
-    fn make_test_graph(objects: &[(u64, u64, u32, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
+    fn make_test_graph(objects: &[(u64, u64, u64, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
         let mut graph = ObjectGraph::new(8);
         for &(id, class_id, size, refs) in objects {
             graph.objects.insert(

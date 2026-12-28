@@ -938,9 +938,7 @@ fn resolve_field_value(
                 .unwrap_or("<unknown>")
                 .replace('/', "."),
         ),
-        FieldRef::BuiltIn(BuiltInField::ShallowSize) => {
-            CellValue::Int(i64::from(object.shallow_size))
-        }
+        FieldRef::BuiltIn(BuiltInField::ShallowSize) => CellValue::Int(object.shallow_size as i64),
         FieldRef::BuiltIn(BuiltInField::RetainedSize) => {
             let retained = dominator
                 .map(|dom| dom.retained_size(object_id))

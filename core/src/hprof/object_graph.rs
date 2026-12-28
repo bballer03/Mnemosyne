@@ -52,7 +52,7 @@ pub struct HeapObject {
 
     /// Shallow size in bytes (instance size for instances,
     /// header + element data for arrays).
-    pub shallow_size: u32,
+    pub shallow_size: u64,
 
     /// Object IDs referenced by this object's fields or array elements.
     /// For INSTANCE_DUMP: reference-type field values.
@@ -447,10 +447,7 @@ impl ObjectGraph {
 
     /// Returns the total shallow size of all objects.
     pub fn total_shallow_size(&self) -> u64 {
-        self.objects
-            .values()
-            .map(|obj| u64::from(obj.shallow_size))
-            .sum()
+        self.objects.values().map(|obj| obj.shallow_size).sum()
     }
 
     /// Look up a specific object by ID.

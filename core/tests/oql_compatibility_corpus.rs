@@ -161,7 +161,7 @@ fn add_projection_parent(graph: &mut ObjectGraph, object_id: ObjectId, class_id:
     });
 }
 
-fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u32) {
+fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u64) {
     graph.objects.insert(
         object_id,
         HeapObject {

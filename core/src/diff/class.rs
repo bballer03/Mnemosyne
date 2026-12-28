@@ -84,7 +84,7 @@ fn collect_class_level_stats(
             .to_string();
         let entry = stats.entry(class_name).or_default();
         entry.instances += 1;
-        entry.shallow_bytes += u64::from(obj.shallow_size);
+        entry.shallow_bytes += obj.shallow_size;
         entry.retained_bytes += dom.retained_size(obj_id);
     }
 

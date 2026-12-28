@@ -10,7 +10,7 @@ const JAVA_LANG_OBJECT: &str = "java.lang.Object";
 pub fn collapse_class_hierarchy(graph: &ObjectGraph, opts: &CollapseOptions) -> FoldedStacks {
     let mut bytes_per_class: HashMap<ClassId, u64> = HashMap::new();
     for object in graph.objects.values() {
-        *bytes_per_class.entry(object.class_id).or_default() += u64::from(object.shallow_size);
+        *bytes_per_class.entry(object.class_id).or_default() += object.shallow_size;
     }
 
     let mut stacks = bytes_per_class
@@ -96,7 +96,7 @@ mod tests {
         );
     }
 
-    fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, shallow_size: u32) {
+    fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, shallow_size: u64) {
         graph.objects.insert(
             object_id,
             HeapObject {

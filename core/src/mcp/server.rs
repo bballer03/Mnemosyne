@@ -1461,7 +1461,7 @@ fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
         .object_graph
         .objects
         .values()
-        .map(|obj| u64::from(obj.shallow_size))
+        .map(|obj| obj.shallow_size)
         .sum();
 
     let provenance = vec![crate::analysis::ProvenanceMarker::new(

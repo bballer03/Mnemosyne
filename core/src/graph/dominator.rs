@@ -161,11 +161,7 @@ fn compute_retained_sizes_controlled(
         }
         traversal_count += 1;
         if visited {
-            let shallow = graph
-                .objects
-                .get(&id)
-                .map(|o| u64::from(o.shallow_size))
-                .unwrap_or(0);
+            let shallow = graph.objects.get(&id).map(|o| o.shallow_size).unwrap_or(0);
             let child_sum: u64 = children
                 .get(&id)
                 .map(|kids| {
@@ -254,7 +250,7 @@ mod tests {
 
     /// Helper: build a programmatic ObjectGraph from a compact description.
     fn make_graph(
-        objects: &[(ObjectId, u32, &[ObjectId])],
+        objects: &[(ObjectId, u64, &[ObjectId])],
         gc_root_ids: &[ObjectId],
     ) -> ObjectGraph {
         let mut graph = ObjectGraph::new(8);

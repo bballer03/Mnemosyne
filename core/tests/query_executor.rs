@@ -18,6 +18,8 @@ const TAG_LOAD_CLASS: u8 = 0x02;
 const TAG_HEAP_DUMP: u8 = 0x0C;
 const SUB_ROOT_JAVA_FRAME: u8 = 0x03;
 const SUB_CLASS_DUMP: u8 = 0x20;
+const SUB_OBJ_ARRAY_DUMP: u8 = 0x22;
+const SUB_PRIM_ARRAY_DUMP: u8 = 0x23;
 const SUB_INSTANCE_DUMP: u8 = 0x21;
 const TYPE_OBJECT: u8 = 2;
 
@@ -74,7 +76,7 @@ fn add_string_object(
         HeapObject {
             id: array_id,
             class_id: 0,
-            shallow_size: value.len() as u32,
+            shallow_size: value.len() as u64,
             references: Vec::new(),
             field_data: value.as_bytes().to_vec(),
             kind: ObjectKind::PrimitiveArray {
@@ -214,7 +216,7 @@ fn add_projection_parent(graph: &mut ObjectGraph, object_id: ObjectId, class_id:
     });
 }
 
-fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u32) {
+fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u64) {
     graph.objects.insert(
         object_id,
         HeapObject {
@@ -510,6 +512,8 @@ fn build_gc_root_path_query_graph() -> ObjectGraph {
     graph
 }
 
+// java/lang/Object is 8 bytes off the others: the parser reads the usual 8-byte
+// alignment from the addresses, as for a real dump.
 fn build_graph_fixture() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"JAVA PROFILE 1.0.2\0");
@@ -533,7 +537,7 @@ fn build_graph_fixture() -> Vec<u8> {
 
     let mut load_class = Vec::new();
     load_class.write_u32::<BigEndian>(1).unwrap();
-    load_class.write_u32::<BigEndian>(0x100).unwrap();
+    load_class.write_u32::<BigEndian>(0x108).unwrap();
     load_class.write_u32::<BigEndian>(0).unwrap();
     load_class.write_u32::<BigEndian>(1).unwrap();
     write_record(&mut bytes, TAG_LOAD_CLASS, &load_class);
@@ -547,7 +551,7 @@ fn build_graph_fixture() -> Vec<u8> {
 
     let mut heap = Vec::new();
     heap.write_u8(SUB_CLASS_DUMP).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
     for _ in 0..5 {
@@ -561,7 +565,7 @@ fn build_graph_fixture() -> Vec<u8> {
     heap.write_u8(SUB_CLASS_DUMP).unwrap();
     heap.write_u32::<BigEndian>(0x200).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     for _ in 0..5 {
         heap.write_u32::<BigEndian>(0).unwrap();
     }
@@ -587,7 +591,7 @@ fn build_graph_fixture() -> Vec<u8> {
     heap.write_u8(SUB_INSTANCE_DUMP).unwrap();
     heap.write_u32::<BigEndian>(0x2000).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
 
     write_record(&mut bytes, TAG_HEAP_DUMP, &heap);
@@ -692,13 +696,29 @@ fn build_retained_size_fixture() -> Vec<u8> {
         heap.write_u32::<BigEndian>(entry_id).unwrap();
     }
 
-    for (object_id, class_id) in [(0x3000_u32, 0x300_u32), (0x4000, 0x400), (0x5000, 0x500)] {
-        heap.write_u8(SUB_INSTANCE_DUMP).unwrap();
+    // The payloads are arrays of 125, 250 and 500 references (4 bytes each).
+    for (object_id, class_id, length) in [
+        (0x3000_u32, 0x300_u32, 125_u32),
+        (0x4000, 0x400, 250),
+        (0x5000, 0x500, 500),
+    ] {
+        heap.write_u8(SUB_OBJ_ARRAY_DUMP).unwrap();
         heap.write_u32::<BigEndian>(object_id).unwrap();
         heap.write_u32::<BigEndian>(0).unwrap();
+        heap.write_u32::<BigEndian>(length).unwrap();
         heap.write_u32::<BigEndian>(class_id).unwrap();
-        heap.write_u32::<BigEndian>(0).unwrap();
+        for _ in 0..length {
+            heap.write_u32::<BigEndian>(0).unwrap();
+        }
     }
+
+    // Unreachable, 8 bytes past another object: the parser reads the alignment
+    // from the addresses, as for a real dump.
+    heap.write_u8(SUB_PRIM_ARRAY_DUMP).unwrap();
+    heap.write_u32::<BigEndian>(0x1008).unwrap();
+    heap.write_u32::<BigEndian>(0).unwrap();
+    heap.write_u32::<BigEndian>(0).unwrap();
+    heap.write_u8(field_types::BYTE).unwrap();
 
     write_record(&mut bytes, TAG_HEAP_DUMP, &heap);
     bytes
@@ -784,7 +804,7 @@ fn where_retained_size_eq_threshold_filters_correctly() {
     .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize = 1004"#)
+        parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize = 1032"#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -832,10 +852,10 @@ fn select_retained_size_projects_into_result_column() {
     assert_eq!(
         result.rows,
         vec![
-            vec![CellValue::Id(0x1000), CellValue::Int(504)],
-            vec![CellValue::Id(0x1100), CellValue::Int(1004)],
-            vec![CellValue::Id(0x1200), CellValue::Int(2004)],
-            vec![CellValue::Id(0x1300), CellValue::Int(4)],
+            vec![CellValue::Id(0x1000), CellValue::Int(528)],
+            vec![CellValue::Id(0x1100), CellValue::Int(1032)],
+            vec![CellValue::Id(0x1200), CellValue::Int(2032)],
+            vec![CellValue::Id(0x1300), CellValue::Int(16)],
         ]
     );
 }
@@ -936,8 +956,8 @@ fn execute_query_returns_builtin_fields_for_matching_objects() {
         vec![
             CellValue::Id(0x1000),
             CellValue::Str("com.example.BigCache".into()),
-            CellValue::Int(4),
-            CellValue::Int(4),
+            CellValue::Int(16),
+            CellValue::Int(24),
         ]
     );
 }

@@ -99,6 +99,9 @@ pub fn parse_hprof_file_with_options_controlled(
 struct RawClassInfo {
     super_class_id: ClassId,
     instance_fields: Vec<RawFieldDescriptor>,
+    /// Static fields that hold a reference, and the bytes of all the others.
+    static_ref_count: u64,
+    static_primitive_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -113,6 +116,10 @@ struct ParserState {
     /// Cache of fully-resolved field layouts, in instance dump order.
     layout_cache: HashMap<ClassId, Vec<RawFieldDescriptor>>,
     retain_field_data: bool,
+    /// Address and uncompressed end of the last object array read.
+    previous_array: (ObjectId, u64),
+    /// The JVM stored references in 4 bytes although ids take 8.
+    compressed_oops: bool,
 }
 
 struct ParserProgress<'a> {
@@ -208,6 +215,8 @@ fn parse_hprof_reader<R: Read>(
         raw_classes: HashMap::new(),
         layout_cache: HashMap::new(),
         retain_field_data: options.retain_field_data,
+        previous_array: (0, 0),
+        compressed_oops: false,
     };
 
     // ── Top-level record loop ──────────────────────────────────────
@@ -240,6 +249,7 @@ fn parse_hprof_reader<R: Read>(
     ensure_not_cancelled(observer)?;
     classify_primitive_arrays(&mut state.graph);
     add_class_objects(&mut state.graph);
+    set_shallow_sizes(&mut state);
     link_thread_locals(&mut state.graph);
     ensure_not_cancelled(observer)?;
     progress.report(total_bytes, true);
@@ -553,15 +563,18 @@ fn parse_class_dump<R: Read>(
     // Static fields
     let sf_count = reader.read_u16::<BigEndian>()?;
     let mut static_references = Vec::new();
+    let (mut static_ref_count, mut static_primitive_bytes) = (0, 0);
     for _ in 0..sf_count {
         let _name_id = read_id(reader, id_size)?;
         let ty = reader.read_u8()?;
         if ty == field_types::OBJECT {
+            static_ref_count += 1;
             let ref_id = read_id(reader, id_size)?;
             if ref_id != 0 {
                 static_references.push(ref_id);
             }
         } else {
+            static_primitive_bytes += u64::from(field_value_size(ty, id_size).unwrap_or(0));
             skip_field_value(reader, ty, id_size)?;
         }
     }
@@ -583,6 +596,8 @@ fn parse_class_dump<R: Read>(
         RawClassInfo {
             super_class_id,
             instance_fields,
+            static_ref_count,
+            static_primitive_bytes,
         },
     );
 
@@ -676,19 +691,13 @@ fn parse_instance_dump<R: Read>(
         Vec::new()
     };
 
-    let shallow_size = state
-        .graph
-        .classes
-        .get(&class_id)
-        .map(|c| c.instance_size)
-        .unwrap_or(data_len);
-
     state.graph.objects.insert(
         object_id,
         HeapObject {
             id: object_id,
             class_id,
-            shallow_size,
+            // Instance data length until set_shallow_sizes() runs.
+            shallow_size: u64::from(data_len),
             references,
             field_data,
             kind: ObjectKind::Instance,
@@ -715,14 +724,23 @@ fn parse_obj_array_dump<R: Read>(
         }
     }
 
-    let shallow_size = num_elements * u32::from(id_size);
+    // HotSpot writes objects in address order, so an array that starts inside
+    // the uncompressed extent of the one before it has 4-byte references.
+    let (previous, uncompressed_end) = state.previous_array;
+    if id_size == 8 && array_id > previous && array_id < uncompressed_end {
+        state.compressed_oops = true;
+    }
+    state.previous_array = (
+        array_id,
+        array_id.saturating_add(16 + u64::from(num_elements) * 8),
+    );
 
     state.graph.objects.insert(
         array_id,
         HeapObject {
             id: array_id,
             class_id: array_class_id,
-            shallow_size,
+            shallow_size: 0,
             references,
             field_data: Vec::new(),
             kind: ObjectKind::ObjectArray {
@@ -757,14 +775,12 @@ fn parse_prim_array_dump<R: Read>(
         Vec::new()
     };
 
-    let shallow_size = (num_elements as u64 * elem_width) as u32;
-
     state.graph.objects.insert(
         array_id,
         HeapObject {
             id: array_id,
             class_id: 0,
-            shallow_size,
+            shallow_size: 0,
             references: Vec::new(),
             field_data,
             kind: ObjectKind::PrimitiveArray {
@@ -848,19 +864,19 @@ fn add_class_objects(graph: &mut ObjectGraph) {
             .classes
             .values()
             .find(|class| class.name.as_deref() == Some(wanted))
-            .map(|class| (class.class_obj_id, class.instance_size))
+            .map(|class| class.class_obj_id)
     };
     // A dump without java.lang.Class cannot say what a class object is.
-    let Some((class_class, _)) = find(graph, "java/lang/Class") else {
+    let Some(class_class) = find(graph, "java/lang/Class") else {
         return;
     };
 
     // The bootstrap loader has id 0 and no record of its own.
-    if let Some((loader_class, size)) = find(graph, "java/lang/ClassLoader") {
+    if let Some(loader_class) = find(graph, "java/lang/ClassLoader") {
         graph.objects.entry(0).or_insert_with(|| HeapObject {
             id: 0,
             class_id: loader_class,
-            shallow_size: size,
+            shallow_size: 0,
             references: Vec::new(),
             field_data: Vec::new(),
             kind: ObjectKind::Instance,
@@ -909,6 +925,96 @@ fn add_class_objects(graph: &mut ObjectGraph) {
             .collect();
         graph.gc_roots.extend(roots);
     }
+}
+
+/// Sizes as the JVM laid objects out: a header of one pointer and one
+/// reference, references of 4 bytes under compressed oops, and every object
+/// rounded up to the alignment the addresses show.
+fn set_shallow_sizes(state: &mut ParserState) {
+    let id_size = state.graph.identifier_size;
+    let pointer = u64::from(id_size);
+    let reference = if state.compressed_oops { 4 } else { pointer };
+    let align = object_alignment(&state.graph);
+    let header = pointer + reference;
+    let width = |ty: u8| match ty {
+        field_types::OBJECT => reference,
+        _ => u64::from(field_value_size(ty, id_size).unwrap_or(0)),
+    };
+
+    let mut instance_sizes: HashMap<ClassId, u64> = HashMap::new();
+    for &class_id in state.raw_classes.keys() {
+        // Superclass chain, stopping at java.lang.Object, whose size is the header.
+        let mut chain = Vec::new();
+        let mut current = class_id;
+        while let Some(raw) = state.raw_classes.get(&current) {
+            if raw.super_class_id == 0 || chain.len() > state.raw_classes.len() {
+                break;
+            }
+            chain.push(raw);
+            current = raw.super_class_id;
+        }
+        // Each class's own fields are padded to a reference boundary.
+        let size = chain.iter().rev().fold(header, |size, raw| {
+            let own: u64 = raw
+                .instance_fields
+                .iter()
+                .map(|f| width(f.field_type))
+                .sum();
+            (size + own).next_multiple_of(reference)
+        });
+        instance_sizes.insert(class_id, size.next_multiple_of(align));
+    }
+
+    for object in state.graph.objects.values_mut() {
+        // A class object's size is that of its static fields.
+        if let Some(raw) = state.raw_classes.get(&object.id) {
+            let statics = raw.static_ref_count * reference + raw.static_primitive_bytes;
+            object.shallow_size = statics.next_multiple_of(align);
+            continue;
+        }
+        object.shallow_size = match object.kind {
+            // An instance of a class the dump does not describe: all that is
+            // known is the length of its data.
+            ObjectKind::Instance => instance_sizes
+                .get(&object.class_id)
+                .copied()
+                .unwrap_or_else(|| {
+                    (header + object.shallow_size)
+                        .next_multiple_of(reference)
+                        .next_multiple_of(align)
+                }),
+            ObjectKind::ObjectArray { length } => {
+                (header + 4 + u64::from(length) * reference).next_multiple_of(align)
+            }
+            ObjectKind::PrimitiveArray {
+                element_type,
+                length,
+            } => ((header + 4).next_multiple_of(reference)
+                + u64::from(length) * width(element_type))
+            .next_multiple_of(align),
+        };
+    }
+}
+
+/// The largest power of the JVM's alignment the addresses agree on: the GCD of
+/// their distances, kept between 8 and 256 bytes.
+fn object_alignment(graph: &ObjectGraph) -> u64 {
+    let ids = graph.objects.keys().chain(graph.classes.keys());
+    let mut addresses = ids.copied().filter(|&id| id != 0);
+    let Some(first) = addresses.next() else {
+        return 8;
+    };
+    let mut align = 0;
+    for address in addresses {
+        let mut distance = address.abs_diff(first);
+        while distance != 0 {
+            (align, distance) = (distance, align % distance);
+        }
+        if align != 0 && align <= 8 {
+            break;
+        }
+    }
+    align.clamp(8, 256)
 }
 
 /// A thread object references what its stack holds.

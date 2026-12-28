@@ -43,8 +43,9 @@ class ParityDiffTest(unittest.TestCase):
 
     def test_unreachable_objects_are_not_counted_as_reachable(self):
         report = ours([("[B", 3, 72, 0), ("java/lang/String", 1, 24, 0)])
-        report["unreachable"] = {"by_class": [{"class_name": "[B", "count": 1}]}
+        report["unreachable"] = {"by_class": [{"class_name": "[B", "count": 1, "shallow_size": 24}]}
         self.assertEqual(diff.diff_reachable(self.mat, report), [])
+        self.assertEqual(diff.diff_histogram(self.mat, report), [])
         report["unreachable"] = None
         self.assertEqual(diff.diff_reachable(self.mat, report), [("byte[]", 2, 3)])
 

@@ -170,7 +170,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
     ) {
         graph.objects.insert(

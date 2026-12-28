@@ -91,7 +91,7 @@ pub fn analyze_classloaders(
 
         let aggregate = by_loader.entry(class_info.class_loader_id).or_default();
         aggregate.instance_count += 1;
-        aggregate.total_shallow_bytes += u64::from(object.shallow_size);
+        aggregate.total_shallow_bytes += object.shallow_size;
     }
 
     // Single pass over graph.classes, grouped by normalized class name to
@@ -373,7 +373,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
     ) {
         graph.objects.insert(

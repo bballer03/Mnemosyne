@@ -266,7 +266,7 @@ fn build_collection_info(
         return None;
     }
 
-    let shallow_bytes = u64::from(graph.objects.get(&object_id)?.shallow_size);
+    let shallow_bytes = graph.objects.get(&object_id)?.shallow_size;
     let retained_bytes = dominator.map(|dom| dom.retained_size(object_id));
     let fill_ratio = Some(size as f64 / capacity.max(1) as f64);
     let waste_slots = capacity.saturating_sub(size);

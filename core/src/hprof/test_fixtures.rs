@@ -322,20 +322,22 @@ pub fn build_simple_fixture() -> Vec<u8> {
 }
 
 pub fn build_graph_fixture() -> Vec<u8> {
+    // java/lang/Object sits 8 bytes off the others, so the parser reads the
+    // usual 8-byte alignment from the addresses, as for a real dump.
     let mut builder = HprofBuilder::new(4);
     builder
         .add_string(1, "java/lang/Object")
         .add_string(2, "com/example/BigCache")
         .add_string(3, "entries")
-        .add_load_class(1, 0x100, 0, 1)
+        .add_load_class(1, 0x108, 0, 1)
         .add_load_class(2, 0x200, 0, 2);
 
     let mut heap = HeapDumpBuilder::new(4);
-    heap.add_class_dump(0x100, 0, 0, &[])
-        .add_class_dump(0x200, 0x100, 4, &[(3, TYPE_OBJECT)])
+    heap.add_class_dump(0x108, 0, 0, &[])
+        .add_class_dump(0x200, 0x108, 4, &[(3, TYPE_OBJECT)])
         .add_gc_root_java_frame(0x1000, 1, 0)
         .add_instance_dump(0x1000, 0x200, &0x2000u32.to_be_bytes())
-        .add_instance_dump(0x2000, 0x100, &[]);
+        .add_instance_dump(0x2000, 0x108, &[]);
 
     builder.add_heap_dump(heap.build());
     builder.build()

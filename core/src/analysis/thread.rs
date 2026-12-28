@@ -102,7 +102,7 @@ pub fn inspect_threads(
         );
         let retained_bytes = dominator
             .map(|dom| dom.retained_size(object.id))
-            .unwrap_or(u64::from(object.shallow_size));
+            .unwrap_or(object.shallow_size);
         let (thread_local_count, thread_local_bytes) = dominator
             .map(|dom| dominated_descendants(dom, graph, object.id))
             .unwrap_or((0, 0));
@@ -294,7 +294,7 @@ fn dominated_descendants(
         bytes += graph
             .objects
             .get(&object_id)
-            .map(|object| u64::from(object.shallow_size))
+            .map(|object| object.shallow_size)
             .unwrap_or(0);
         stack.extend_from_slice(dominator.dominated_by(object_id));
     }

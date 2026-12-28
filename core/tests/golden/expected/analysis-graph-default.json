@@ -14,15 +14,17 @@
           "immediate_dominator": null,
           "name": "com/example/BigCache",
           "object_id": "0x00001000",
-          "retained_size": 4,
-          "shallow_size": 4
+          "retained_size": 24,
+          "shallow_size": 16
         },
         {
           "class_name": "java/lang/Object",
           "dominates": 0,
           "immediate_dominator": "com/example/BigCache",
           "name": "java/lang/Object",
-          "object_id": "0x00002000"
+          "object_id": "0x00002000",
+          "retained_size": 8,
+          "shallow_size": 8
         }
       ],
       "edge_count": 1,
@@ -33,19 +35,19 @@
         {
           "instance_count": 1,
           "key": "com/example/BigCache",
-          "retained_size": 4,
-          "shallow_size": 4
+          "retained_size": 24,
+          "shallow_size": 16
         },
         {
           "instance_count": 1,
           "key": "java/lang/Object",
-          "retained_size": 0,
-          "shallow_size": 0
+          "retained_size": 8,
+          "shallow_size": 8
         }
       ],
       "group_by": "class",
       "total_instances": 2,
-      "total_shallow_size": 4
+      "total_shallow_size": 24
     },
     "leaks": [],
     "provenance": [

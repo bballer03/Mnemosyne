@@ -91,11 +91,9 @@ pub fn analyze_duplicate_arrays(graph: &ObjectGraph, min_duplicate_count: usize)
 
         let content_hash = xxhash_rust::xxh64::xxh64(&object.field_data, 0);
         let key = (element_type, length as usize, content_hash);
-        let entry = grouped
-            .entry(key)
-            .or_insert((0, u64::from(object.shallow_size)));
+        let entry = grouped.entry(key).or_insert((0, object.shallow_size));
         entry.0 += 1;
-        entry.1 = entry.1.max(u64::from(object.shallow_size));
+        entry.1 = entry.1.max(object.shallow_size);
     }
 
     let unique_contents = grouped.len();
@@ -164,7 +162,7 @@ mod tests {
         id: u64,
         element_type: u8,
         length: u32,
-        shallow_size: u32,
+        shallow_size: u64,
         field_data: Vec<u8>,
     ) {
         graph.objects.insert(

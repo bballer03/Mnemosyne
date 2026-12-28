@@ -30,7 +30,7 @@ pub fn find_top_instances(
                 .class_name(object.class_id)
                 .unwrap_or("<unknown>")
                 .to_string(),
-            shallow_size: u64::from(object.shallow_size),
+            shallow_size: object.shallow_size,
             retained_size: dominator.map(|dom| dom.retained_size(object.id)),
         })
         .collect();

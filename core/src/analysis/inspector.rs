@@ -138,7 +138,7 @@ pub fn inspect_object(
     Some(ObjectInspection {
         object_id: format_object_id(object_id, id_size),
         class_name,
-        shallow_size: u64::from(object.shallow_size),
+        shallow_size: object.shallow_size,
         retained_size,
         fields,
         references_out,
@@ -249,7 +249,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
     ) {
         graph.objects.insert(
@@ -269,7 +269,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
         field_data: Vec<u8>,
     ) {

@@ -19,7 +19,7 @@
           "Str": "com.example.Node"
         },
         {
-          "Int": 16
+          "Int": 32
         }
       ],
       [
@@ -30,7 +30,7 @@
           "Str": "com.example.Node"
         },
         {
-          "Int": 16
+          "Int": 32
         }
       ],
       [
@@ -41,7 +41,7 @@
           "Str": "com.example.Node"
         },
         {
-          "Int": 16
+          "Int": 32
         }
       ]
     ],
