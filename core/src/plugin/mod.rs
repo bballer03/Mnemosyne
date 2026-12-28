@@ -1,7 +1,7 @@
 //! Phase 2 static plugin/extension runtime (M15 Slice 15.F).
 //!
-//! See `docs/design/m6-plugin-extension-system.md` (original design sketch)
-//! and `docs/design/milestone-15-mat-backend-parity.md` §3.3/§4.4 (the
+//! See `docs/archive/design/m6-plugin-extension-system.md` (original design sketch)
+//! and `docs/archive/design/milestone-15-mat-backend-parity.md` §3.3/§4.4 (the
 //! binding decision that this milestone ships Phase 2 -- a static trait
 //! registry -- and explicitly *not* Phase 3 dynamic `cdylib` loading).
 //!

@@ -171,7 +171,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full architecture description inc
 The repository now includes a GitHub Actions CI workflow that runs workspace `check`, `test`, `clippy`, and `fmt` on pushes and pull requests, plus a release workflow that validates version tags, builds release archives for five targets, and publishes them on tagged releases.
 
 ### Browser-first dashboard and desktop scaffold
-The current UI lives under `ui/` as a shared React frontend. It is browser-first, uses Bun as the supported package manager/script runner, and ships the local artifact loader, triage dashboard, artifact explorer, heap explorer, the leak workspace route family under `/leaks/:leakId`, a `/compare` comparison basket, an AI-guided landing page (M14), and an `/assistant` Investigation session (M23) that keeps measured heap facts visually separate from advisory AI text (rules mode offline by default). Heap explorer panes now resolve selected objects back to leak IDs so the dominator, object-inspector, query-console, and new thread-view routes can open the related leak workspace directly. When a host bridge is present, the Object Inspector can also load live references, referrers, and dominator context as clickable navigation chips; the GC-path view can enumerate every path instead of only the shortest; the comparison basket can run a live object-level diff; the guided landing can drive an M11 workflow end-to-end or list cached snapshots; and the assistant can call thin create/resume/get/close/`chatSession` adapters with rules fallback. Every one of those live capabilities degrades to an explicit unavailable state without a connected bridge — artifact-backed panels (referrer, classloader, thread) and rules-mode Ask never need one. **AI guidance does not replace MAT-equivalent analysis** — histogram, dominator, inspector, OQL, and GC-path remain the deterministic path. An optional Tauri shell lives under `tauri/`; it bundles the same `ui/` build and injects M14/M17 bridges plus M23 session adapters. Releases that include the M16 desktop CI job attach Tauri desktop installers alongside the CLI archives (see **Desktop app** below); older tags such as `v0.3.0` predate M16 and publish CLI archives only. Command wiring is evidenced by `tauri/session-ops/` unit tests. M23 synthetic usability evidence (and NOT-proven WSL GUI / live-provider rows): [docs/evidence/m23-guided-investigation.md](docs/evidence/m23-guided-investigation.md). **WSL cannot prove packaged GUI smoke** (WebKitGTK/GTK desktop stack absent): treat WSL results as command/unit/build evidence only; native-host launch rows remain M21 scope.
+The current UI lives under `ui/` as a shared React frontend. It is browser-first, uses Bun as the supported package manager/script runner, and ships the local artifact loader, triage dashboard, artifact explorer, heap explorer, the leak workspace route family under `/leaks/:leakId`, a `/compare` comparison basket, an AI-guided landing page (M14), and an `/assistant` Investigation session (M23) that keeps measured heap facts visually separate from advisory AI text (rules mode offline by default). Heap explorer panes now resolve selected objects back to leak IDs so the dominator, object-inspector, query-console, and new thread-view routes can open the related leak workspace directly. When a host bridge is present, the Object Inspector can also load live references, referrers, and dominator context as clickable navigation chips; the GC-path view can enumerate every path instead of only the shortest; the comparison basket can run a live object-level diff; the guided landing can drive an M11 workflow end-to-end or list cached snapshots; and the assistant can call thin create/resume/get/close/`chatSession` adapters with rules fallback. Every one of those live capabilities degrades to an explicit unavailable state without a connected bridge — artifact-backed panels (referrer, classloader, thread) and rules-mode Ask never need one. **AI guidance does not replace MAT-equivalent analysis** — histogram, dominator, inspector, OQL, and GC-path remain the deterministic path. An optional Tauri shell lives under `tauri/`; it bundles the same `ui/` build and injects M14/M17 bridges plus M23 session adapters. Releases that include the M16 desktop CI job attach Tauri desktop installers alongside the CLI archives (see **Desktop app** below); older tags such as `v0.3.0` predate M16 and publish CLI archives only. Command wiring is evidenced by `tauri/session-ops/` unit tests. M23 synthetic usability evidence (and NOT-proven WSL GUI / live-provider rows): [docs/evidence/m23-guided-investigation.md](docs/archive/evidence/m23-guided-investigation.md). **WSL cannot prove packaged GUI smoke** (WebKitGTK/GTK desktop stack absent): treat WSL results as command/unit/build evidence only; native-host launch rows remain M21 scope.
 
 ```bash
 cd ui
@@ -219,7 +219,7 @@ When a release lists multiple formats for one platform, prefer the portable zip 
 - **Linux (.deb):** `sudo apt install ./Mnemosyne_<version>_*.deb` (or `dpkg -i`). Requires WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian/Ubuntu).
 - **Linux (.rpm):** `sudo rpm -i Mnemosyne-*.rpm`
 
-**Build from source** (requires Rust, Bun, and platform bundler deps — see [docs/design/milestone-16-desktop-packaging.md](docs/design/milestone-16-desktop-packaging.md)):
+**Build from source** (requires Rust, Bun, and platform bundler deps — see [docs/design/milestone-16-desktop-packaging.md](docs/archive/design/milestone-16-desktop-packaging.md)):
 
 ```bash
 cd ui && bun install && bun run build
@@ -308,7 +308,7 @@ Mnemosyne does **not** automatically load `.env` files. For long-lived use, pref
 
 The CLI and `mnemosyne-cli serve` MCP process use the same config lookup and environment overrides. Start the MCP server from an environment that has access to the named secret; never hardcode the secret into checked-in MCP client configuration. The current desktop Assistant bridge uses its native in-memory default config and does not load this CLI config chain, so external-provider desktop chat is not claimed here; use CLI/MCP for provider mode until desktop provider configuration is explicitly wired.
 
-See [docs/user-guide.md#6-ai-provider-setup](docs/user-guide.md#6-ai-provider-setup) and [docs/evidence/live-ai-provider.md](docs/evidence/live-ai-provider.md) for the full safe setup and current proof boundary.
+See [docs/user-guide.md#6-ai-provider-setup](docs/user-guide.md#6-ai-provider-setup) and [docs/evidence/live-ai-provider.md](docs/archive/evidence/live-ai-provider.md) for the full safe setup and current proof boundary.
 
 Mnemosyne automatically looks for additional settings in the following order:
 
@@ -578,7 +578,7 @@ mnemosyne-cli ci-check heap.hprof --policy policy.toml --format junit --output h
 
 The shipped severity ladder is `info < warning < error < critical`; `--fail-on` defaults to `error` and changes the process exit status when any violation meets or exceeds that threshold. All renderers still show every violation and skipped rule; `--fail-on` controls the exit code only.
 
-Use `--format text|json|junit|github-actions` and optional `--output <FILE>` to choose the consumer. `--format github-actions` emits workflow commands, `--format junit` emits one testcase per rule, and `--format json` writes a structured envelope containing `{ tool, subcommand, version, result }`. Exit codes are `0` (clean or below threshold), `1` (policy violation), `2` (invalid policy), `3` (unreadable heap or analysis failure), and `4` (explicit `--mode overview` with a deep-only rule). In `auto` mode, deep-only rules are skipped instead when the heap resolves to overview. For the full predicate catalog and schema details, see [docs/design/milestone-7-2-ci-regression-policies.md](docs/design/milestone-7-2-ci-regression-policies.md).
+Use `--format text|json|junit|github-actions` and optional `--output <FILE>` to choose the consumer. `--format github-actions` emits workflow commands, `--format junit` emits one testcase per rule, and `--format json` writes a structured envelope containing `{ tool, subcommand, version, result }`. Exit codes are `0` (clean or below threshold), `1` (policy violation), `2` (invalid policy), `3` (unreadable heap or analysis failure), and `4` (explicit `--mode overview` with a deep-only rule). In `auto` mode, deep-only rules are skipped instead when the heap resolves to overview. For the full predicate catalog and schema details, see [docs/design/milestone-7-2-ci-regression-policies.md](docs/archive/design/milestone-7-2-ci-regression-policies.md).
 
 #### Render a retained-size flame graph
 ```bash
@@ -618,7 +618,7 @@ mnemosyne-cli query heap.hprof "SELECT @objectId, @retainedSize FROM \"com.examp
 | Subqueries | One-level nesting: `FROM OBJECTS (SELECT ...)`. | `SELECT * FROM OBJECTS (SELECT @objectId FROM "com.example.*" LIMIT 10)` |
 | `UNION` | Combine two queries, deduplicated by object id. | `SELECT @objectId FROM "A" WHERE x < 3 UNION SELECT @objectId FROM "A" WHERE x > 7` |
 
-Named deferrals (not silent gaps): `eval(...)`, multi-class `FROM`, arbitrary-depth subquery nesting, multi-hop `OBJECTS`. M7-4 baseline: [docs/design/milestone-7-4-oql-targeted-expansion.md](docs/design/milestone-7-4-oql-targeted-expansion.md). M15 bounded expansion: [docs/design/milestone-15-mat-backend-parity.md](docs/design/milestone-15-mat-backend-parity.md).
+Named deferrals (not silent gaps): `eval(...)`, multi-class `FROM`, arbitrary-depth subquery nesting, multi-hop `OBJECTS`. M7-4 baseline: [docs/design/milestone-7-4-oql-targeted-expansion.md](docs/archive/design/milestone-7-4-oql-targeted-expansion.md). M15 bounded expansion: [docs/design/milestone-15-mat-backend-parity.md](docs/archive/design/milestone-15-mat-backend-parity.md).
 
 #### Output TOON (for CI/CD)
 ```bash
@@ -885,7 +885,7 @@ Mnemosyne is built for speed and efficiency:
 
 See [docs/benchmarks.md](docs/benchmarks.md) for the current benchmark-comparison write-up and usage notes.
 
-Partial M7-5 publication: [docs/benchmarks/comparative-v0.3.0.md](docs/benchmarks/comparative-v0.3.0.md) captures a WSL execution of `mnemo-overview` versus `hprof-slurp` on `small`, `medium`, and `large` only. Treat it as a partial benchmark publication; the native-Linux reference-spec rerun with Eclipse MAT, `mnemo-deep`, equivalence, and the `10 GiB` fixture remains pending.
+Partial M7-5 publication: [docs/benchmarks/comparative-v0.3.0.md](docs/archive/benchmarks/comparative-v0.3.0.md) captures a WSL execution of `mnemo-overview` versus `hprof-slurp` on `small`, `medium`, and `large` only. Treat it as a partial benchmark publication; the native-Linux reference-spec rerun with Eclipse MAT, `mnemo-deep`, equivalence, and the `10 GiB` fixture remains pending.
 
 **Measured results (Criterion, release profile):**
 
@@ -914,7 +914,7 @@ Partial M7-5 publication: [docs/benchmarks/comparative-v0.3.0.md](docs/benchmark
 | ~1 GB | 2.87x | 3.89x | Step 11 dense synthetic T2 |
 | ~2 GB | 2.89x | 3.92x | Step 11 dense synthetic T3 |
 
-Step 11 is complete. Full benchmark and RSS details: [`docs/performance/memory-scaling.md`](docs/performance/memory-scaling.md)
+Step 11 is complete. Full benchmark and RSS details: [`docs/performance/memory-scaling.md`](docs/archive/performance/memory-scaling.md)
 
 Default graph-backed runs now keep raw field retention disabled unless thread, string, or collection investigation is requested. That split is implemented through `ParseOptions`, which keeps the higher-memory path opt-in instead of making every `analyze` or `leaks` run pay the full Phase 2 cost.
 
@@ -937,7 +937,7 @@ Default graph-backed runs now keep raw field retention disabled unless thread, s
 - M6 is complete: heap explorer now resolves selected objects back to leak IDs for leak-workspace cross-navigation, the in-repo Tauri desktop scaffold ships under `tauri/`, and the repo now includes the expanded docs/examples/integration/community surfaces
 - M7 is shipped: M7-1 streaming overview mode, M7-2 `ci-check`, M7-3 allocation-site flame graphs, and M7-4 OQL targeted expansion are complete; M7-5 comparative benchmarks remains 🟡 partial with a published WSL report and shipped harness; the native-Linux reference-spec rerun remains future work; and M7-6 v0.3.0 shipped on 2026-04-26
 - M8, M9, M10, M10-B, M11, M13, M14, M15, **M16** (desktop packaging, unsigned default), and **M17** (desktop M14 bridge wiring — shipped with caveats: 17.A–17.C ✅, 17.D packaged GUI smoke → M21) are post-v0.3.0; M12 (reference-workstation benchmark rerun) remains blocked on environment
-- UI-first plan track ([docs/superpowers/plans/2026-09-14-ui-first-mat-install-ai-plan.md](docs/superpowers/plans/2026-09-14-ui-first-mat-install-ai-plan.md)): **M20** workbench surfaces, **M21** portable install (in progress), **M22** bounded OQL (in progress), **M23** guided investigation slices shipped with evidence closeout pending final Terra/Sol — see [docs/evidence/m23-guided-investigation.md](docs/evidence/m23-guided-investigation.md)
+- UI-first plan track ([docs/superpowers/plans/2026-09-14-ui-first-mat-install-ai-plan.md](docs/archive/superpowers/plans/2026-09-14-ui-first-mat-install-ai-plan.md)): **M20** workbench surfaces, **M21** portable install (in progress), **M22** bounded OQL (in progress), **M23** guided investigation slices shipped with evidence closeout pending final Terra/Sol — see [docs/evidence/m23-guided-investigation.md](docs/archive/evidence/m23-guided-investigation.md)
 
 ---
 
@@ -962,7 +962,7 @@ Please see our [CONTRIBUTING.md](CONTRIBUTING.md) for:
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
 4. Run tests (`cargo test`)
-5. Commit with a descriptive message (see [.github/copilot-instructions.md](.github/copilot-instructions.md) for commit style)
+5. Commit with a descriptive message
 6. Push to your fork
 7. Open a Pull Request
 

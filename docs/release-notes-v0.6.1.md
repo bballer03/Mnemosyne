@@ -21,7 +21,7 @@ Patch release: ship the post–v0.6.0 MAT-equivalent Wave 0–2 work into packag
 - macOS / Linux packaged launch remain **not launch-tested** (deferred).
 - Installed Explorer double-click association end-to-end remains **NOT PROVEN** until exercised on this release’s installers.
 - Signing / updater / live JVM (M31.D–E) remain gated.
-- Not a full Eclipse MAT clone; see [eclipse-mat-equivalent program design](superpowers/specs/2026-09-15-eclipse-mat-equivalent-program-design.md).
+- Not a full Eclipse MAT clone; see [eclipse-mat-equivalent program design](archive/superpowers/specs/2026-09-15-eclipse-mat-equivalent-program-design.md).
 
 ## Breaking Changes
 

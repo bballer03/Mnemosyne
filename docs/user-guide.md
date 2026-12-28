@@ -39,7 +39,7 @@ Mnemosyne ships CLI and (on post-M16 tags) desktop GUI channels. Use the path th
 - Prefer frozen `Mnemosyne-<version>-linux-{x86_64,aarch64}.AppImage` on Linux (`chmod +x`, then run) and `Mnemosyne-<version>-macos-{aarch64,x64}-app.zip` on macOS; keep MSI/setup, DMG, `.deb`, and `.rpm` for managed installs.
 - **WSL cannot prove packaged GUI smoke.** Treat WSL work as command/unit/build evidence only; launch claims need matching native hosts.
 
-First-run intent (when the desktop shell is available): open the app → choose an `.hprof` → select an analysis profile → investigate. From the workbench shell you can also reach **Policies**, **Snapshots** (list/save/remove), **Flamegraphs**, and the **Assistant** Investigation session (`/assistant`) without dropping to the CLI. The Assistant keeps measured heap facts separate from advisory AI text (rules mode offline by default) and deep-links to deterministic power views — it does **not** replace MAT-equivalent analysis. Capability status and caveats (including deferred snapshot-open, WSL GUI limits, and M23 NOT-proven live-provider/GUI rows) live in [product/ui-capability-matrix.md](product/ui-capability-matrix.md), [evidence/m20-ui-workbench.md](evidence/m20-ui-workbench.md), and [evidence/m23-guided-investigation.md](evidence/m23-guided-investigation.md). See the README Desktop section for per-OS steps and [../SECURITY.md](../SECURITY.md#desktop-app-distribution-m16) for SmartScreen/Gatekeeper workarounds.
+First-run intent (when the desktop shell is available): open the app → choose an `.hprof` → select an analysis profile → investigate. From the workbench shell you can also reach **Policies**, **Snapshots** (list/save/remove), **Flamegraphs**, and the **Assistant** Investigation session (`/assistant`) without dropping to the CLI. The Assistant keeps measured heap facts separate from advisory AI text (rules mode offline by default) and deep-links to deterministic power views — it does **not** replace MAT-equivalent analysis. Capability status and caveats (including deferred snapshot-open, WSL GUI limits, and M23 NOT-proven live-provider/GUI rows) live in [product/ui-capability-matrix.md](archive/product/ui-capability-matrix.md), [evidence/m20-ui-workbench.md](archive/evidence/m20-ui-workbench.md), and [evidence/m23-guided-investigation.md](archive/evidence/m23-guided-investigation.md). See the README Desktop section for per-OS steps and [../SECURITY.md](../SECURITY.md#desktop-app-distribution-m16) for SmartScreen/Gatekeeper workarounds.
 
 ### Cargo install
 
@@ -326,7 +326,7 @@ Stack: pool-1-thread-3
       jni-local: 0x00002000 (java.nio.ByteBuffer)
 ```
 
-`--classloaders` output ships **two independent leak signals that coexist** (neither replaces the other, see [design/milestone-13-classloader-explorer.md](design/milestone-13-classloader-explorer.md) §3.3): the pre-existing single-loader `potential_leaks` heuristic (a loader that retains a lot but declares almost no classes of its own) and the newer cross-loader "Duplicate classes across loaders" signal, MAT's actual "Duplicate Classes" report shape and the defining pattern of the classic Tomcat/Jetty/Spring hot-redeploy leak — the same class name loaded by two or more distinct classloaders that don't know about each other. The per-loader table also gains an `Ancestors` column reporting the length of each loader's resolved parent chain (bounded walk, depth 16, cycle-guarded against adversarial/malformed HPROF data). Both new sections print only when non-empty:
+`--classloaders` output ships **two independent leak signals that coexist** (neither replaces the other, see [design/milestone-13-classloader-explorer.md](archive/design/milestone-13-classloader-explorer.md) §3.3): the pre-existing single-loader `potential_leaks` heuristic (a loader that retains a lot but declares almost no classes of its own) and the newer cross-loader "Duplicate classes across loaders" signal, MAT's actual "Duplicate Classes" report shape and the defining pattern of the classic Tomcat/Jetty/Spring hot-redeploy leak — the same class name loaded by two or more distinct classloaders that don't know about each other. The per-loader table also gains an `Ancestors` column reporting the length of each loader's resolved parent chain (bounded walk, depth 16, cycle-guarded against adversarial/malformed HPROF data). Both new sections print only when non-empty:
 
 ```text
 ClassLoader Report:
@@ -387,7 +387,7 @@ Policy TOML shape:
 - optional `[defaults]` for default rule severity
 - repeated `[[rule]]` blocks for predicate checks
 
-The current policy surface supports 12 predicates. Overview-compatible predicates are `total_bytes`, `total_instances`, `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`. Deep-only predicates are `leak_count`, `retained_size`, `dominator_root_count`, `classloader_leak_count`, and `object_growth_threshold`. For the full catalog and field-level schema, see [design/milestone-7-2-ci-regression-policies.md](design/milestone-7-2-ci-regression-policies.md).
+The current policy surface supports 12 predicates. Overview-compatible predicates are `total_bytes`, `total_instances`, `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`. Deep-only predicates are `leak_count`, `retained_size`, `dominator_root_count`, `classloader_leak_count`, and `object_growth_threshold`. For the full catalog and field-level schema, see [design/milestone-7-2-ci-regression-policies.md](archive/design/milestone-7-2-ci-regression-policies.md).
 
 `classloader_leak_count` (M13) thresholds on the number of `DuplicateClassGroup` entries — the cross-loader "same class name loaded by 2+ distinct classloaders" signal, not the older single-loader `potential_leaks` heuristic (there is no predicate over `potential_leaks`). Like the other deep-only predicates, it is skipped (not errored) on overview-mode input, and also skipped if the policy is evaluated against a deep `AnalyzeResponse` that never had classloader analysis enabled — `ci-check` handles this automatically by turning on `enable_classloaders` whenever the loaded policy declares a `classloader_leak_count` rule, so no extra flag is needed:
 
@@ -849,7 +849,7 @@ Other query notes:
 - single-quoted string literals now work alongside double-quoted ones
 - `OBJECTS` is intentionally single-hop only in the shipped surface
 - `SELECT @gcRootPath` returns `Null` for matched objects that are unreachable from any GC root
-- M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](design/milestone-15-mat-backend-parity.md)
+- M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md)
 
 Expected output pattern:
 
@@ -861,7 +861,7 @@ Matched: 1
 
 Mode behavior: the targeted M7-4 features depend on the deep graph-backed query path. The current `query` CLI already builds that deep path; when other callers reach the shared query engine without a deep graph, the runtime returns `FeatureUnavailableInOverviewMode` and the CLI reserves exit code `6` for that mismatch. Use overview-mode `parse` / `analyze` for large-dump triage, then come back to `query` when you need `@retainedSize`, `@toString`, `@gcRootPath`, `OBJECTS`, `IS NULL`, or `LIKE` / `CONTAINS` on retained instance fields. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
 
-Shipped beyond M7-4 + M15 (M22.B–C): bounded multi-class `FROM` and 1–3 hop `OBJECTS` (4+ hops rejected). Named deferrals (not silent gaps): `eval(...)` scriptlets, arbitrary-depth subquery nesting, live JVM attach, and MAT `.index` interchange. Corpus honesty: handbook-linked cases are `documentation-referenced` only — see [docs/evidence/m22-oql-compatibility.md](evidence/m22-oql-compatibility.md). MAT golden / `mat-referenced` remain **NOT PROVEN** (0 cases). The M7-4 + M15 + M22 bounded list covers the highest-value MAT OQL workflows for heap triage without claiming golden MAT equivalency.
+Shipped beyond M7-4 + M15 (M22.B–C): bounded multi-class `FROM` and 1–3 hop `OBJECTS` (4+ hops rejected). Named deferrals (not silent gaps): `eval(...)` scriptlets, arbitrary-depth subquery nesting, live JVM attach, and MAT `.index` interchange. Corpus honesty: handbook-linked cases are `documentation-referenced` only — see [docs/evidence/m22-oql-compatibility.md](archive/evidence/m22-oql-compatibility.md). MAT golden / `mat-referenced` remain **NOT PROVEN** (0 cases). The M7-4 + M15 + M22 bounded list covers the highest-value MAT OQL workflows for heap triage without claiming golden MAT equivalency.
 
 ### Duplicate primitive-array detection
 
@@ -882,9 +882,9 @@ Mnemosyne ships a **Phase-2 static plugin registry** (M15 Slice 15.F) for Rust p
 - `AnalyzerPlugin` — custom analysis pass over `ObjectGraph` + optional `DominatorTree`; results append to `AnalyzeResponse::plugin_results` via `analyze_heap_with_plugins()`
 - `ReportFormatterPlugin` — custom output format selectable via `OutputFormat::Custom(name)` and `render_report_with_plugins()`
 
-Registration is compile-time only (`registry.register_analyzer(...)`, `registry.register_formatter(...)`). There is no filesystem discovery, no `cdylib` loading, and no CLI `--plugin` flag — Phase 3 dynamic loading stays gated per [design/m6-plugin-extension-system.md](design/m6-plugin-extension-system.md).
+Registration is compile-time only (`registry.register_analyzer(...)`, `registry.register_formatter(...)`). There is no filesystem discovery, no `cdylib` loading, and no CLI `--plugin` flag — Phase 3 dynamic loading stays gated per [design/m6-plugin-extension-system.md](archive/design/m6-plugin-extension-system.md).
 
-See `core/src/plugin/mod.rs` module docs and [design/milestone-15-mat-backend-parity.md](design/milestone-15-mat-backend-parity.md) §4.4.
+See `core/src/plugin/mod.rs` module docs and [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md) §4.4.
 
 ### `explain`
 

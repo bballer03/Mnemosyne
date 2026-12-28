@@ -571,8 +571,7 @@ jobs:
 
           if [[ ! -f "${notes_path}" ]]; then
             echo "Hand-crafted release notes not found at ${notes_path}" >&2
-            echo "The release-prep workflow must produce this file before tagging." >&2
-            echo "See .github/prompts/release-prep.prompt.md." >&2
+            echo "Add the release notes file before tagging." >&2
             exit 1
           fi
 

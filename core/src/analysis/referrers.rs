@@ -5,7 +5,7 @@
 //! reusing [`ObjectGraph::get_referrers`] — the existing O(1)-per-call
 //! primitive backed by a precomputed reverse-reference index — instead of
 //! building a second reverse index. See
-//! `docs/design/milestone-8-reachability-references.md` §6/§10 (Slice
+//! `docs/archive/design/milestone-8-reachability-references.md` §6/§10 (Slice
 //! 8.B) for the design.
 
 use crate::graph::DominatorTree;

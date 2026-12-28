@@ -507,7 +507,7 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
 - supported targeted-expansion operators include `LIKE`, `CONTAINS`, `OBJECTS x.field`, `IS NULL`, and `IS NOT NULL`
 - `SELECT @gcRootPath` returns a joined `GcRoot/... -> ... -> target` string, or `Null` when the matched object is unreachable from any GC root
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
-- for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](design/milestone-7-4-oql-targeted-expansion.md)
+- for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
 ## `map_to_code`
 

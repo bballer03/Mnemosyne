@@ -137,7 +137,7 @@ pub enum ComparisonOp {
     ///
     /// Powered by the `regex` crate's linear-time (non-backtracking) engine
     /// so a user-supplied pattern cannot become a ReDoS footgun against
-    /// adversarial input -- see `docs/design/milestone-15-mat-backend-parity.md`
+    /// adversarial input -- see `docs/archive/design/milestone-15-mat-backend-parity.md`
     /// §6 R3. The pattern itself always travels as a plain `Value::Str` (this
     /// enum stays `Copy`/`Eq`/`Serialize`, so it cannot hold a compiled
     /// `regex::Regex`); the parser eagerly validates the pattern compiles so

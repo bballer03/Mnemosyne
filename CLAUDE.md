@@ -1,101 +1,59 @@
-<!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+# Working rules
 
-This project is indexed by GitNexus as **m4-dashboard-design** (2705 symbols, 6897 relationships, 228 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+Sources of truth, in order: docs/parity/ledger.csv (what is done),
+docs/parity/NOW.md (what is next), docs/parity/specs/ (how MAT behaves),
+docs/parity/design/ (how it looks). Ignore docs/archive.
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
+Row status:
+- todo: not started
+- doing: being worked on. Only one row at a time
+- built: code exists, proof missing
+- verified: proof exists, and the evidence column says where
+- blocked: cannot go on; the notes say what was tried or what is needed
+- later / dropped: only I set these (the X rows may be dropped)
 
-## Always Do
+Proof means:
+- Engine rows: the diff harness shows Mnemosyne equal to MAT on every
+  reference dump. Explain any difference in notes, with the cause.
+- UI rows: a screenshot of the running app on a real dump, plus a browser
+  test that uses the feature.
+- Unit tests alone are never proof.
 
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
+Always:
+- Work on the row in NOW.md. New ideas become new ledger rows, not code.
+- Make no new planning, status or evidence files. Update the two that exist.
+- Show "not available" when a result cannot be computed. Never estimate or
+  invent a result to fill a gap.
+- An existing test is not a reason to keep a bad design. If a test only
+  protects something we are replacing, replace the test and say so.
+- No new AI features before phase 6. Just keep the existing ones compiling.
+- New features read the heap only through the Snapshot API and appear only
+  through the query registry, once phase 1 has built them.
 
-## When Debugging
+Licence: Mnemosyne is Apache-2.0 and MAT is EPL-2.0. Learn behaviour from MAT,
+then write our own code. Do not copy or translate MAT code, help text, icons
+or messages. Build sessions do not open ../mat Java source: they use
+docs/parity/specs/ and the MAT program itself. Do not commit MAT's test dumps.
+(Phase 0 exception: it has no specs, so MAT source may be read for facts.)
 
-1. `gitnexus_query({query: "<error or symptom>"})` — find execution flows related to the issue
-2. `gitnexus_context({name: "<suspect function>"})` — see all callers, callees, and process participation
-3. `READ gitnexus://repo/m4-dashboard-design/process/{processName}` — trace the full execution flow step by step
-4. For regressions: `gitnexus_detect_changes({scope: "compare", base_ref: "main"})` — see what your branch changed
+Nobody is watching the run, so never stop to ask:
+- Decisions (product choice, CLI or MCP interface change, a row much bigger
+  than it looked): take the safest option that can be undone, and go on. Add
+  the question, choice and reason to docs/parity/QUESTIONS.md, newest first,
+  with an empty "Answer:" line. Split an oversized row first.
+- KEEP-OR-SCRAP.md is treated as approved. Delete old code only when its
+  replacement is verified, each deletion in its own commit.
+- Stuck: after two different failed attempts at the same problem, set the row
+  to blocked with what you tried, and end the run. Never weaken a check.
+- Blocked by a tool or permission: do not work around it. Record the exact
+  command I need to run in QUESTIONS.md, set the row to blocked, and move on.
+- MAT is installed in ../mat-app (ParseHeapDump.sh); do not download it.
+  MAT's source is in ../mat.
+- UI rows need docs/parity/design/README.md. If it is missing, block the UI
+  rows, ask for it in QUESTIONS.md, and continue with the engine rows.
+- P1-01: write the decision note with measurements and choose the index
+  layout that uses less peak memory.
 
-## When Refactoring
-
-- **Renaming**: MUST use `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` first. Review the preview — graph edits are safe, text_search edits need manual review. Then run with `dry_run: false`.
-- **Extracting/Splitting**: MUST run `gitnexus_context({name: "target"})` to see all incoming/outgoing refs, then `gitnexus_impact({target: "target", direction: "upstream"})` to find all external callers before moving code.
-- After any refactor: run `gitnexus_detect_changes({scope: "all"})` to verify only expected files changed.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Tools Quick Reference
-
-| Tool | When to use | Command |
-|------|-------------|---------|
-| `query` | Find code by concept | `gitnexus_query({query: "auth validation"})` |
-| `context` | 360-degree view of one symbol | `gitnexus_context({name: "validateUser"})` |
-| `impact` | Blast radius before editing | `gitnexus_impact({target: "X", direction: "upstream"})` |
-| `detect_changes` | Pre-commit scope check | `gitnexus_detect_changes({scope: "staged"})` |
-| `rename` | Safe multi-file rename | `gitnexus_rename({symbol_name: "old", new_name: "new", dry_run: true})` |
-| `cypher` | Custom graph queries | `gitnexus_cypher({query: "MATCH ..."})` |
-
-## Impact Risk Levels
-
-| Depth | Meaning | Action |
-|-------|---------|--------|
-| d=1 | WILL BREAK — direct callers/importers | MUST update these |
-| d=2 | LIKELY AFFECTED — indirect deps | Should test |
-| d=3 | MAY NEED TESTING — transitive | Test if critical path |
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/m4-dashboard-design/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/m4-dashboard-design/clusters` | All functional areas |
-| `gitnexus://repo/m4-dashboard-design/processes` | All execution flows |
-| `gitnexus://repo/m4-dashboard-design/process/{name}` | Step-by-step execution trace |
-
-## Self-Check Before Finishing
-
-Before completing any code modification task, verify:
-1. `gitnexus_impact` was run for all modified symbols
-2. No HIGH/CRITICAL risk warnings were ignored
-3. `gitnexus_detect_changes()` confirms changes match expected scope
-4. All d=1 (WILL BREAK) dependents were updated
-
-## Keeping the Index Fresh
-
-After committing code changes, the GitNexus index becomes stale. Re-run analyze to update it:
-
-```bash
-npx gitnexus analyze
-```
-
-If the index previously included embeddings, preserve them by adding `--embeddings`:
-
-```bash
-npx gitnexus analyze --embeddings
-```
-
-To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.embeddings` field shows the count (0 means no embeddings). **Running analyze without `--embeddings` will delete any previously generated embeddings.**
-
-> Claude Code users: A PostToolUse hook handles this automatically after `git commit` and `git merge`.
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
-
-<!-- gitnexus:end -->
+Never push to main, merge a pull request, force push, create or push a tag (a
+v* tag starts a public release), publish a crate or package, or make a release.
+Never delete anything outside this repository.

@@ -2662,7 +2662,7 @@ fn union_right_side_limit_bounds_its_own_contribution_before_merge() {
 // M22 Slice 22.B: bounded multi-class `FROM`.
 //
 // MAT refs: FROM Clause multi-class addresses/ids + BNF FromItem list
-// (see docs/design/milestone-22-bounded-mat-oql-polish.md and corpus
+// (see docs/archive/design/milestone-22-bounded-mat-oql-polish.md and corpus
 // `multi-class-from-two-literals`). List-size reject / LIMIT truncation are
 // NON-EQUIVALENCY Mnemosyne bounds (`limit-budget-exhaustion`).
 

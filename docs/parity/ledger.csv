@@ -1,13 +1,13 @@
 id,phase,area,capability,mat_reference,today,status,evidence,notes
-P0-01,0,truth,Decode instance fields in HPROF order (own class first then superclasses),org.eclipse.mat.hprof HprofRandomAccessParser,wrong,todo,,resolve_layout() in core/src/hprof/binary_parser.rs puts superclass fields first. ArrayList.elementData decodes to garbage
-P0-02,0,truth,Class objects are graph nodes; static fields plus superclass and class loader are edges,org.eclipse.mat.hprof Pass1Parser + Pass2Parser,wrong,todo,,static_references is parsed and never read. Objects held by a static are reported unreachable
-P0-03,0,truth,Differential harness: run MAT headless and Mnemosyne on the same dump and diff the tables,tasks/batch.dita + reference/inspections/query_report.dita,missing,todo,,Nothing else may be marked verified before this row is
+P0-01,0,truth,Decode instance fields in HPROF order (own class first then superclasses),org.eclipse.mat.hprof HprofRandomAccessParser,wrong,todo,,resolve_layout() in core/src/hprof/binary_parser.rs puts superclass fields first. Reproduced on JDK 21: ArrayList of 10000 gives elementData=0xF012F77000002710 (low half is the size)
+P0-02,0,truth,Class objects are graph nodes; static fields plus superclass and class loader are edges,org.eclipse.mat.hprof Pass1Parser + Pass2Parser,wrong,todo,,static_references is parsed and never read. Reproduced on JDK 21: all 60000 nodes of a static linked list reported unreachable; 160756 objects unreachable where MAT removes 1501
+P0-03,0,truth,Differential harness: run MAT headless and Mnemosyne on the same dump and diff the tables,tasks/batch.dita + reference/inspections/query_report.dita,missing,todo,,Nothing else may be marked verified before this row is. MAT 183385 objects on the setup dump. MAT histogram CSV came out at exactly 500 rows: check the row limit. CSV lines end with a comma
 P0-04,0,truth,Reference dump set from a small Java generator plus MAT's own test dumps read from the sibling clone,org.eclipse.mat.tests/dumps,missing,todo,,Existing 467 core unit tests pass with either field order so synthetic fixtures are not enough
-P0-05,0,truth,Shallow sizes: headers and alignment and compressed oops for instances and arrays,org.eclipse.mat.hprof Pass1Parser + HprofParserHandlerImpl,wrong,todo,,Arrays have no header and always use 8-byte references on 64-bit dumps
+P0-05,0,truth,Shallow sizes: headers and alignment and compressed oops for instances and arrays,org.eclipse.mat.hprof Pass1Parser + HprofParserHandlerImpl,wrong,todo,,Arrays have no header and use id size (8 bytes) per reference. Reproduced on JDK 21 compressed oops: Node 16 vs 24 bytes; Listed 4 vs 16; String 14 vs 24
 P0-06,0,truth,Primitive arrays get their real class (byte[] int[] ...),histogram,wrong,todo,,All shown together as <unknown>
 P0-07,0,truth,Group retained size is the retained set of the group and not the sum of nested members,concepts/shallowretainedheap.dita,wrong,todo,,60000-node linked list shows 78.6 GB retained on a 14 MB dump once P0-01 and P0-02 are fixed
-P0-08,0,truth,Never show an invented GC path or a heuristic leak as a result,path2gc,wrong,todo,,build_synthetic_path() returns HEAP_DUMP_SEGMENT$Holder for a real object. Return a plain not-found instead
-P0-09,0,truth,One object count everywhere,heap_dump_overview,wrong,todo,,Same dump reports 42579 / 21444 / 235124 in different places
+P0-08,0,truth,Never show an invented GC path or a heuristic leak as a result,path2gc,wrong,todo,,build_synthetic_path() in core/src/graph/gc_path.rs. Reproduced: invents HEAP_DUMP_SEGMENT$Holder for a real object and for the nonexistent id 0xDEADBEEF
+P0-09,0,truth,One object count everywhere,heap_dump_overview,wrong,todo,,Same dump reports 42575 total objects and 21989 graph nodes; MAT and jmap report about 183000
 P0-10,0,truth,Java style class names (java.lang.String and byte[]) in every output,histogram,partial,todo,,CLI prints java/lang/String and [Ljava/lang/Object;
 P0-11,0,truth,Snapshot cache is invalidated when the parser or graph code changes,n/a,wrong,todo,,Cache is reused after a parser fix so old wrong numbers survive. Needs --refresh today
 P0-12,0,truth,Unreachable objects removed by default with an option to keep them,-keep_unreachable_objects,partial,todo,,
@@ -96,9 +96,9 @@ P6-03,6,ai,Every AI statement links to the row or object it came from,n/a,partia
 P6-04,6,release,Keep ci-check / flame graphs / object diff working on the new engine,n/a,exists,todo,,Mnemosyne features that MAT does not have
 P6-05,6,release,Old UI routes and old engine paths deleted,n/a,exists,todo,,
 P6-06,6,release,README rewritten from verified rows only,n/a,wrong,todo,,
-X-01,X,dropped,IBM dump formats (DTFJ / PHD / javacore),org.eclipse.mat.dtfj + ibmdumps,missing,proposed-drop,,Needs a JVM
-X-02,X,dropped,Eclipse OSGi bundle explorer and leaking bundles,bundle_registry + leaking_bundles,missing,proposed-drop,,
-X-03,X,dropped,JRuby resolver and Jetty / WildFly class loader names,org.eclipse.mat.jruby.resolver,missing,proposed-drop,,
-X-04,X,dropped,Open source file in the Eclipse IDE,open_source_file,partial,proposed-drop,,Mnemosyne has its own source mapping
-X-05,X,dropped,Eclipse docking / cheat sheets / update site,org.eclipse.mat.ui.rcp,missing,proposed-drop,,
-X-06,X,dropped,Acquire a heap dump from a running JVM,tasks/acquiringheapdump.dita,missing,proposed-drop,,Cheap to add later by calling jcmd
+X-01,X,dropped,IBM dump formats (DTFJ / PHD / javacore),org.eclipse.mat.dtfj + ibmdumps,missing,dropped,,Needs a JVM
+X-02,X,dropped,Eclipse OSGi bundle explorer and leaking bundles,bundle_registry + leaking_bundles,missing,dropped,,
+X-03,X,dropped,JRuby resolver and Jetty / WildFly class loader names,org.eclipse.mat.jruby.resolver,missing,dropped,,
+X-04,X,dropped,Open source file in the Eclipse IDE,open_source_file,partial,dropped,,Mnemosyne has its own source mapping
+X-05,X,dropped,Eclipse docking / cheat sheets / update site,org.eclipse.mat.ui.rcp,missing,dropped,,
+X-06,X,dropped,Acquire a heap dump from a running JVM,tasks/acquiringheapdump.dita,missing,dropped,,Cheap to add later by calling jcmd

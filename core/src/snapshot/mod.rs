@@ -20,7 +20,7 @@
 //! [`SnapshotStore::load_checked`] -- the loud counterpart to
 //! `find_fresh_for_heap` used by CLI `--snapshot <key>` call sites -- and
 //! wires everything into the CLI (`cli/src/main.rs`). MCP wiring remains
-//! Slice 9.D. See `docs/design/milestone-9-snapshot-persistence.md`.
+//! Slice 9.D. See `docs/archive/design/milestone-9-snapshot-persistence.md`.
 //!
 //! ## Design note: where staleness checking lives (Slice 9.B decision)
 //!

@@ -301,7 +301,7 @@ cargo tarpaulin --out Html --output-dir coverage
 
 ## Commit Message Guidelines
 
-We follow a fun but informative commit style! See [.github/copilot-instructions.md](.github/copilot-instructions.md) for details.
+Write a short, informative commit message.
 
 ### Format
 

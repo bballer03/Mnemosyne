@@ -1,0 +1,33 @@
+# Questions
+
+Newest first. Write after "Answer:". The next run applies it.
+
+## Q5 (2026-12-29) Eclipse workspace left in the repo root
+An untracked `workspace/` folder (56 bytes, from a MAT run before this loop) was
+in the tree. **Choice:** committed to branch `parity/parked-2026-12-29` (local,
+not pushed), as the loop rule says. Delete the branch if you do not want it.
+Answer:
+
+## Q4 (2026-12-29) Old agent process files
+**Choice:** deleted `.github/agents`, `.github/prompts`, `.github/skills` and
+`.superpowers/`, shortened AGENTS.md and copilot-instructions.md to point at
+CLAUDE.md, and removed the GitNexus section (the tool has no index for this
+clone). **Reason:** one process, not three. All of it is in git history.
+Answer:
+
+## Q3 (2026-12-29) Branch name
+Prompt 1 asks for branch `parity/phase-0`; the loop says stay on `parity/auto`.
+**Choice:** `parity/auto`. **Reason:** the loop rule is the newer instruction.
+Answer:
+
+## Q2 (2026-12-29) Proposed-drop rows X-01 to X-06
+**Choice:** marked dropped, as the unattended rule says to treat the table as
+approved. Set any row back to todo to revive it.
+Answer:
+
+## Q1 (2026-12-29) KEEP-OR-SCRAP verdicts beyond the defaults
+**Choice:** also scrap the plugin module, ArtifactExplorerPage,
+SnapshotManagerPage and the guided-landing features (see KEEP-OR-SCRAP.md).
+**Reason:** each duplicates the registry or the workbench. Nothing is deleted
+until the replacement is verified, so changing a verdict is free until then.
+Answer:

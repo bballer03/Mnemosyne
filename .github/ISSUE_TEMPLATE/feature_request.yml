@@ -7,14 +7,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Feature requests are evaluated against the [roadmap](../../docs/roadmap.md). Strong proposals include a concrete user problem, a sketched approach, and a clear "done" criterion.
+        Feature requests are evaluated against the [parity tracker](../../docs/parity/ledger.csv). Strong proposals include a concrete user problem, a sketched approach, and a clear "done" criterion.
 
   - type: checkboxes
     id: prereqs
     attributes:
       label: Pre-flight checks
       options:
-        - label: I searched existing issues and the [roadmap](../../docs/roadmap.md); this is not already proposed or planned.
+        - label: I searched existing issues and the [parity tracker](../../docs/parity/ledger.csv); this is not already proposed or planned.
           required: true
         - label: This is a feature request, not a bug. Bugs go in the bug template.
           required: true

@@ -9,7 +9,7 @@
 //! (`read_all_fields`), gated by `retain_field_data` — the same opt-in
 //! discipline already used by the string/collection analyzers. No new
 //! graph-walking algorithms are introduced here. See
-//! `docs/design/milestone-8-reachability-references.md` §6/§10 (Slice 8.C).
+//! `docs/archive/design/milestone-8-reachability-references.md` §6/§10 (Slice 8.C).
 
 use crate::analysis::string_analysis::extract_string_value;
 use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};

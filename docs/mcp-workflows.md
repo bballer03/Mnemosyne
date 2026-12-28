@@ -2,7 +2,7 @@
 
 Mnemosyne's flat MCP tool surface (`detect_leaks`, `find_gc_path`, `analyze_by_referrer`, `inspect_object`, `diff_heaps`, …) gives an AI agent every primitive it needs to triage a heap dump, but not the *sequencing knowledge* for how to chain them. Today, "find and explain the worst memory leak in this heap" requires a client to already know to call `detect_leaks`, pick a suspect, call `find_gc_path`, call `explain_leak`, and decide whether `propose_fix` is warranted — that investigative muscle memory lives only in prompt engineering on the client side.
 
-**Workflows** move that sequencing into the server. A workflow is a small, named state machine over a fixed sequence of steps, each step a thin wrapper around an existing, already-tested primitive (no new heap-analysis logic is introduced by this feature — see [`docs/design/milestone-11-mcp-workflow-suite.md`](design/milestone-11-mcp-workflow-suite.md) §3.3). A workflow instance persists server-side between calls, so a client drives it one step at a time — `start_workflow`, then `next_step` repeatedly — without having to re-derive "what comes next" itself.
+**Workflows** move that sequencing into the server. A workflow is a small, named state machine over a fixed sequence of steps, each step a thin wrapper around an existing, already-tested primitive (no new heap-analysis logic is introduced by this feature — see [`docs/design/milestone-11-mcp-workflow-suite.md`](archive/design/milestone-11-mcp-workflow-suite.md) §3.3). A workflow instance persists server-side between calls, so a client drives it one step at a time — `start_workflow`, then `next_step` repeatedly — without having to re-derive "what comes next" itself.
 
 Four workflow kinds ship today:
 
@@ -547,6 +547,6 @@ Two of the four workflow error codes, captured the same way as the transcripts a
 
 ## See also
 
-- [`docs/design/milestone-11-mcp-workflow-suite.md`](design/milestone-11-mcp-workflow-suite.md) — the full design doc (architecture, data model, risks).
+- [`docs/design/milestone-11-mcp-workflow-suite.md`](archive/design/milestone-11-mcp-workflow-suite.md) — the full design doc (architecture, data model, risks).
 - [`docs/examples/mcp-stdio-workflow.md`](examples/mcp-stdio-workflow.md) — the flat-tool-surface stdio walkthrough this document's transcripts follow the same convention as.
 - [`docs/api.md`](api.md) — source of truth for the live wire format of every MCP tool, including the five workflow tools.

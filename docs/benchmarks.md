@@ -2,7 +2,7 @@
 
 > Published benchmark results and comparative notes for Mnemosyne's current parser, graph, and dominator performance.
 
-Current M7-5 state: the repository now includes a published partial comparative report from a WSL execution. See [benchmarks/comparative-v0.3.0.md](benchmarks/comparative-v0.3.0.md) for the current `mnemo-overview` versus `hprof-slurp` data on `small`/`medium`/`large`; the native-Linux reference-spec rerun with Eclipse MAT, `mnemo-deep`, equivalence, and the `10 GiB` fixture remains pending.
+Current M7-5 state: the repository now includes a published partial comparative report from a WSL execution. See [benchmarks/comparative-v0.3.0.md](archive/benchmarks/comparative-v0.3.0.md) for the current `mnemo-overview` versus `hprof-slurp` data on `small`/`medium`/`large`; the native-Linux reference-spec rerun with Eclipse MAT, `mnemo-deep`, equivalence, and the `10 GiB` fixture remains pending.
 
 This document separates three kinds of statements:
 
@@ -62,7 +62,7 @@ Additional wrappers exist for optional tooling:
 
 ### Partial M7-5 comparative publication
 
-- [benchmarks/comparative-v0.3.0.md](benchmarks/comparative-v0.3.0.md) publishes the current partial WSL execution of `mnemo-overview` versus `hprof-slurp` on `small`, `medium`, and `large`.
+- [benchmarks/comparative-v0.3.0.md](archive/benchmarks/comparative-v0.3.0.md) publishes the current partial WSL execution of `mnemo-overview` versus `hprof-slurp` on `small`, `medium`, and `large`.
 - [../scripts/bench/README.md](../scripts/bench/README.md) documents the shipped comparative harness used for slice B and the partial slice C run.
 - [benchmarks/reference-spec.md](benchmarks/reference-spec.md), [benchmarks/fixtures.md](benchmarks/fixtures.md), and [benchmarks/tool-installation.md](benchmarks/tool-installation.md) define the intended native-Linux rerun contract.
 

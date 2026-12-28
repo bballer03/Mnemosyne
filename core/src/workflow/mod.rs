@@ -5,7 +5,7 @@
 //! tests -- `detect_leaks`, `find_all_gc_paths`, `analyze_by_referrer`,
 //! `generate_ai_insights_async`, `propose_fix_with_config`, etc. No new
 //! heap-analysis logic is introduced anywhere in this module; see
-//! `docs/design/milestone-11-mcp-workflow-suite.md` §3.3.
+//! `docs/archive/design/milestone-11-mcp-workflow-suite.md` §3.3.
 //!
 //! Structural template: [`crate::mcp::session::McpSessionStore`] /
 //! [`crate::snapshot::SnapshotStore`]. [`WorkflowStore`] mirrors their shape

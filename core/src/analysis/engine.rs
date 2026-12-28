@@ -628,7 +628,7 @@ pub async fn analyze_heap_with_graph_controlled(
 /// Build an `AnalyzeResponse` from an already-loaded `(ObjectGraph,
 /// DominatorTree)` pair instead of parsing `request.heap_path` from
 /// scratch (M9 Slice 9.C: the CLI's `--snapshot`/auto-discovery seam --
-/// see `docs/design/milestone-9-snapshot-persistence.md` §5's architecture
+/// see `docs/archive/design/milestone-9-snapshot-persistence.md` §5's architecture
 /// diagram, which shows a snapshot-loaded graph feeding directly into this
 /// analysis layer instead of a fresh binary parse).
 ///
