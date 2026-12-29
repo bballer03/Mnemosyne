@@ -5,17 +5,17 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** P0-03, P0-36, P0-37
+**Next three rows:** P0-36, P0-37, P0-38
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
-1. P0-03: 2 harness unit tests fail (stale after P0-35), and CI does not run them.
-2. P0-36: collection sizes and waste are wrong.
-3. P0-37: leak records show a retained-set count as "instances", with shared ids.
-4. P0-38: `analyze --by-referrer` does not finish on a 95 MB dump.
-5. P0-39: small sizes print as 0.00 MB.
+1. P0-36: collection sizes and waste are wrong.
+2. P0-37: leak records show a retained-set count as "instances", with shared ids.
+3. P0-38: `analyze --by-referrer` does not finish on a 95 MB dump.
+4. P0-39: small sizes print as 0.00 MB.
 
 ## Last session
+- P0-03 verified: harness tests 12/12 and now in CI; 234/234 sections equal on 18 dumps; Rust 889.
 - Gate 2 on c2c084d: clean build, fresh MAT: 234/234 sections equal on 18 dumps (keep-unreachable 198/198), Rust 889, session 58, UI, clippy, fmt pass. Harness tests 10/12.
 - A new OOM dump (virtual threads, blocked threads, Parallel GC) equals MAT in every section.
 - Gate tools are in target/gate-log (gate.sh, not committed) and target/gate-new (Gate2.java, chm/Chm.java, measure.py).

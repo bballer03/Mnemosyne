@@ -72,6 +72,9 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --all -- --check
 
+      - name: Parity harness tests
+        run: python3 -m unittest scripts/tests/test_parity_diff.py
+
   docker-build:
     name: Docker Build Validation
     runs-on: ubuntu-latest
