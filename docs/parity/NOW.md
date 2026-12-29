@@ -5,15 +5,18 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-21, P1-22, P1-05 (what is left of it); then P1-01 (the rest of it), P1-02
+**Next three rows:** P1-05 (what is left of it), P1-01 (the rest of it), P1-02
 **Blocked:** none
 
 ## Last session
-- P1-05 is split: P1-20 (done: `Snapshot` trait, analyses), P1-21 (OQL, object and class diff), P1-22 (dominators, metrics, paths, flame graphs, workflows, policy, plugins), P1-05 (CLI, MCP, desktop; visibility).
-- core/src/snapshot/api.rs: a function that takes `&impl Snapshot` cannot touch `ObjectGraph`, and callers still pass `&graph`. Add methods only when a row calls them. engine.rs still holds the graph where it parses and passes it on.
-- Before and after check for these rows: target/p1-20/capture.sh BIN OUTDIR, then `python3 -I target/p1-20/canon.py A B` (list order differs from run to run). Binary from before P1-20: target/p1-20/before.
+- P1-21 and P1-22 verified: OQL, diffs, dominators, metrics, GC paths, flame graphs and workflows read through `Snapshot`. 18 dumps equal in both modes, outputs unchanged, Rust 902, session 58, clippy (stable and 1.101) and fmt pass.
+- Fixed on the way, to get exact comparisons: P1-23 (object diff) and P1-24 (gc-path) picked at random from hash order.
+- Left for P1-05: CLI, MCP and desktop; then make `ObjectGraph` fields private to the parser, the snapshot cache and the API (engine.rs, plugins and workflows still hold the graph and pass it on).
+- Before and after checks for P1-05: target/p1-20, p1-21 and p1-22 each have `capture.sh BIN OUTDIR` (analyze; OQL and diff; flame graphs, gc-path, histograms). p1-20 and p1-22 need their canon.py, p1-21 is compared with `diff -r`.
+- Both diff.py modes side by side with `--jobs 3` take about 7 minutes.
 
 ## Earlier
+- P1-05 is split: P1-20, P1-21, P1-22, P1-05. Add `Snapshot` methods only when a row calls them.
 - P1-01 decided (Q39): index arrays are written to disk as made. It is split; P1-19 (dominator tree as arrays) is verified: 4540 to 3764 MB on a 5 M object dump.
 - What still costs memory: `ObjectGraph.objects`, one hash map entry and two Vecs per object. MAT needs 1253 MB for a 1 GB dump; we need 4.5 GB for 206 MB.
 - Measuring tool and dump makers: target/p1-01/proto.rs (`rustc -O`, `proto DUMP a|b`) and Big.java (`java Big OUT.hprof 2700000` for 1 GB, 500000 for 206 MB). Not committed.

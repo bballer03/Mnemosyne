@@ -139,9 +139,7 @@ fn trace_on_object_graph(
     if root_ids.is_empty() {
         return None;
     }
-    if !graph.object(target_id).is_some() {
-        return None;
-    }
+    graph.object(target_id)?;
 
     // If target is itself a root, return a single-node path
     if root_ids.contains(&target_id) {
@@ -446,7 +444,7 @@ pub fn enumerate_gc_paths(
 ) -> (Vec<Vec<GcPathNode>>, bool) {
     let id_size = graph.identifier_size() as usize;
 
-    if max_paths == 0 || !graph.object(target_id).is_some() {
+    if max_paths == 0 || graph.object(target_id).is_none() {
         return (Vec::new(), false);
     }
 
@@ -488,7 +486,7 @@ pub fn enumerate_gc_paths(
             continue;
         };
         for ref_id in graph.outgoing(obj) {
-            if !graph.object(ref_id).is_some() {
+            if graph.object(ref_id).is_none() {
                 continue;
             }
             if visited.insert(ref_id) {
