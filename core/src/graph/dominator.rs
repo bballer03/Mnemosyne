@@ -78,9 +78,7 @@ pub fn build_dominator_tree_controlled(
         edges.end_node();
     }
     // -- 3. Run dominators --------------------------------------------------
-    let dominators = immediate_dominators_of(&edges, observer)?;
-
-    drop(edges);
+    let dominators = immediate_dominators_of(edges, observer)?;
 
     // -- 4. The tree, from each node to what it dominates -------------------
     // Counted first, so that `starts[i]` is where node `i`'s list ends, then
@@ -146,7 +144,7 @@ const NONE: u32 = u32::MAX;
 /// Outgoing edges of nodes `0..n` in two flat arrays.
 struct Edges {
     /// The edges of node `i` are `targets[starts[i]..starts[i + 1]]`.
-    starts: Vec<usize>,
+    starts: Vec<u32>,
     targets: Vec<u32>,
 }
 
@@ -162,7 +160,8 @@ impl Edges {
 
     /// The targets pushed since the last call belong to the next node.
     fn end_node(&mut self) {
-        self.starts.push(self.targets.len());
+        let end = u32::try_from(self.targets.len()).expect("fewer than 2^32 references");
+        self.starts.push(end);
     }
 
     fn node_count(&self) -> usize {
@@ -170,7 +169,8 @@ impl Edges {
     }
 
     fn of(&self, node: u32) -> &[u32] {
-        &self.targets[self.starts[node as usize]..self.starts[node as usize + 1]]
+        let start = self.starts[node as usize] as usize;
+        &self.targets[start..self.starts[node as usize + 1] as usize]
     }
 }
 
@@ -181,19 +181,16 @@ impl Edges {
 /// Dominators in a Flowgraph" (1979): O(m log n) for every graph shape. Heaps
 /// hold chains of millions of objects, so nothing here recurses, and iterative
 /// methods that walk up the tree for each node are not an option.
-fn immediate_dominators_of(
-    edges: &Edges,
-    observer: &dyn OperationObserver,
-) -> CoreResult<Vec<u32>> {
+fn immediate_dominators_of(edges: Edges, observer: &dyn OperationObserver) -> CoreResult<Vec<u32>> {
     // Depth-first numbering. From here on a vertex is its number, so an
     // ancestor is always smaller than its descendants.
     let mut number = vec![NONE; edges.node_count()];
     let mut node_at = vec![0u32];
     let mut parent = vec![NONE];
-    let mut stack = vec![(0u32, 0usize)];
+    let mut stack = vec![(0u32, 0u32)];
     number[0] = 0;
     while let Some((node, next)) = stack.last_mut() {
-        let Some(&target) = edges.of(*node).get(*next) else {
+        let Some(&target) = edges.of(*node).get(*next as usize) else {
             stack.pop();
             continue;
         };
@@ -210,26 +207,29 @@ fn immediate_dominators_of(
     }
     let count = node_at.len();
 
-    // Incoming edges between the reached vertices.
-    let mut starts = vec![0usize; count + 1];
+    // Incoming edges between the reached vertices: counted first, so that
+    // `starts[v]` is where the list of `v` ends, then filled from the back.
+    let mut starts = vec![0u32; count + 1];
     for &node in &node_at {
         for &target in edges.of(node) {
-            starts[number[target as usize] as usize + 1] += 1;
+            starts[number[target as usize] as usize] += 1;
         }
     }
-    for vertex in 0..count {
-        starts[vertex + 1] += starts[vertex];
+    for vertex in 1..=count {
+        starts[vertex] += starts[vertex - 1];
     }
-    let mut sources = vec![0u32; starts[count]];
-    let mut free = starts.clone();
-    for (vertex, &node) in node_at.iter().enumerate() {
+    let mut sources = vec![0u32; starts[count] as usize];
+    for (vertex, &node) in node_at.iter().enumerate().rev() {
         for &target in edges.of(node) {
-            let slot = &mut free[number[target as usize] as usize];
-            sources[*slot] = vertex as u32;
-            *slot += 1;
+            let start = &mut starts[number[target as usize] as usize];
+            *start -= 1;
+            sources[*start as usize] = vertex as u32;
         }
     }
-    drop(free);
+    // Freed before the arrays below are made, to keep the peak low.
+    let node_count = edges.node_count();
+    drop(edges);
+    drop(number);
 
     let mut forest = Forest {
         semi: (0..count as u32).collect(),
@@ -246,7 +246,7 @@ fn immediate_dominators_of(
         if vertex.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        for &source in &sources[starts[vertex]..starts[vertex + 1]] {
+        for &source in &sources[starts[vertex] as usize..starts[vertex + 1] as usize] {
             let best = forest.lowest(source);
             forest.semi[vertex] = forest.semi[vertex].min(forest.semi[best as usize]);
         }
@@ -274,7 +274,7 @@ fn immediate_dominators_of(
         }
     }
 
-    let mut result = vec![NONE; edges.node_count()];
+    let mut result = vec![NONE; node_count];
     for vertex in 1..count {
         result[node_at[vertex] as usize] = node_at[dominator[vertex] as usize];
     }
@@ -520,8 +520,9 @@ mod tests {
                 }
                 edges.end_node();
             }
-            let ours = immediate_dominators_of(&edges, &NoopOperationObserver).unwrap();
-            assert_eq!(ours, petgraph_dominators(&edges), "round {round}");
+            let expected = petgraph_dominators(&edges);
+            let ours = immediate_dominators_of(edges, &NoopOperationObserver).unwrap();
+            assert_eq!(ours, expected, "round {round}");
         }
     }
 
@@ -544,7 +545,7 @@ mod tests {
                 }
                 edges.end_node();
             }
-            let found = immediate_dominators_of(&edges, &NoopOperationObserver).unwrap();
+            let found = immediate_dominators_of(edges, &NoopOperationObserver).unwrap();
             let expected = |node: u32| if shape == 2 { 0 } else { node - 1 };
             assert!((1..LENGTH).all(|node| found[node as usize] == expected(node)));
         }

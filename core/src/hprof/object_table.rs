@@ -110,6 +110,7 @@ pub(crate) struct ObjectTable {
     reference_starts: Column<u64>,
     #[serde(skip)]
     reference_counts: Column<u32>,
+    /// Empty, like `data_counts`, if no object has data.
     #[serde(skip)]
     data_starts: Column<u64>,
     #[serde(skip)]
@@ -215,7 +216,8 @@ impl ObjectTable {
             && self.kinds.len() == rows
             && self.ids.windows(2).all(|pair| pair[0] < pair[1])
             && spans(&self.reference_starts, &self.reference_counts, references)
-            && spans(&self.data_starts, &self.data_counts, self.data.len())
+            && (self.data.is_empty() && self.data_starts.is_empty() && self.data_counts.is_empty()
+                || spans(&self.data_starts, &self.data_counts, self.data.len()))
             && self.targets.iter().all(|&target| {
                 if target & MISSING == 0 {
                     (target as usize) < rows
@@ -278,7 +280,10 @@ impl ObjectTable {
                 &[]
             },
             table: Some(self),
-            field_data: span(&self.data, self.data_starts[row], self.data_counts[row]),
+            field_data: match self.data_starts.get(row) {
+                Some(&start) => span(&self.data, start, self.data_counts[row]),
+                None => &[],
+            },
         }
     }
 
@@ -378,9 +383,15 @@ impl ObjectTable {
         self.reference_starts.vec().push(references as u64);
         let added = count(self.references.len() - references);
         self.reference_counts.vec().push(added);
-        self.data_starts.vec().push(data as u64);
-        let added = count(self.data.len() - data);
-        self.data_counts.vec().push(added);
+        if !self.data.is_empty() {
+            // The rows before the first one with data have none.
+            let earlier = self.ids.len() - 1;
+            self.data_starts.vec().resize(earlier, 0);
+            self.data_counts.vec().resize(earlier, 0);
+            self.data_starts.vec().push(data as u64);
+            let added = count(self.data.len() - data);
+            self.data_counts.vec().push(added);
+        }
         self.open = (self.references.len(), self.data.len());
     }
 
@@ -421,8 +432,10 @@ impl ObjectTable {
         gather(&mut self.kinds, order);
         gather(&mut self.reference_starts, order);
         gather(&mut self.reference_counts, order);
-        gather(&mut self.data_starts, order);
-        gather(&mut self.data_counts, order);
+        if !self.data_starts.is_empty() {
+            gather(&mut self.data_starts, order);
+            gather(&mut self.data_counts, order);
+        }
     }
 
     /// Remove the objects at `ids`, which are ascending, and what they held.
@@ -591,6 +604,19 @@ mod tests {
         assert_eq!(first.references().collect::<Vec<_>>(), [30, 99, 30]);
         assert_eq!(table.target_numbers(0).collect::<Vec<_>>(), [1, 1]);
         assert_eq!(table.target_numbers(1).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn data_spans_are_held_only_once_an_object_has_data() {
+        let mut table = ObjectTable::default();
+        table.push(10, 1, 8, ObjectKind::Instance);
+        assert!(table.data_starts.is_empty() && table.is_consistent());
+        add(&mut table, 20, &[]);
+        table.push(30, 1, 8, ObjectKind::Instance);
+        assert!(table.is_consistent());
+        assert_eq!(table.get(&10).unwrap().field_data, [0u8; 0]);
+        assert_eq!(table.get(&20).unwrap().field_data, [20]);
+        assert_eq!(table.get(&30).unwrap().field_data, [0u8; 0]);
     }
 
     #[test]

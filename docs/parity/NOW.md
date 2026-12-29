@@ -9,8 +9,14 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
+- P1-29 verified: fresh parse of the 1 GB dump peaks at 2695 MB (was 3624; MAT 1253). The dominator step frees its edges before the Lengauer-Tarjan arrays, its starts are u32, and data span columns are empty unless data is retained.
+- Next, P1-01: still 1442 MB above MAT. Measured before P1-29: the parsed graph alone was about 1.6 GB resident (27 M objects: ids, class_ids, sizes, kinds, reference_starts at 8 bytes each), so shrink those columns or write them to disk as made (layout B, Q39) before and during the dominator step. Stage probe: print VmRSS from /proc/self/status at each step.
+- Time: `analyze` takes 26 s and `leaks` 19 s on the 1 GB dump (over 10 s; MAT's parse takes 37 s).
+- target/p1-01/mnemosyne-before is now the binary from before P1-29.
+
+## Before P1-29
 - P1-02 verified: the parse cache is a mapped binary index (`core/src/snapshot/index.rs`, `column.rs`). 5 M object dump from the cache: `analyze` 3.2 to 2.0 s, 993 to 466 MB.
-- Next, P1-01: a fresh parse of the 1 GB dump (target/p1-01/big-1g.hprof) peaks at 3623 MB and takes 22 s; MAT 1253 MB, 37 s. The index maps `Column`s, so layout B can write each as it is made. The u64 columns (ids, class_ids, sizes, kinds, starts, children) are why the index is twice the dump.
+- The 1 GB dump is target/p1-01/big-1g.hprof. The index maps `Column`s, so layout B can write each as it is made. The u64 columns (ids, class_ids, sizes, kinds, starts, children) are why the index is twice the dump.
 - tauri/Cargo.lock: add new crates by hand; `cargo --offline` without `--locked` also downgrades others.
 - target/p1-01/mnemosyne-before is now the binary from before P1-02.
 
