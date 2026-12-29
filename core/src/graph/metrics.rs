@@ -1,11 +1,8 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::group_retained_sizes;
-use crate::hprof::{
-    ClassId, ClassStat, GcRoot, GcRootType, HeapSummary, ObjectGraph, ObjectId, RecordStat,
-};
-use petgraph::algo::dominators::simple_fast;
+use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
 use petgraph::algo::kosaraju_scc;
-use petgraph::graph::{DiGraph, Graph};
+use petgraph::graph::DiGraph;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -479,90 +476,6 @@ pub fn build_graph_metrics_from_dominator(
     }
 }
 
-/// Build a lightweight dominator view driven by either the parsed class
-/// histogram or (as a fallback) the raw record tags. This keeps reporting fast
-/// while still reflecting what the parser observed in the heap dump.
-pub fn summarize_graph(summary: &HeapSummary) -> GraphMetrics {
-    let mut graph: Graph<String, ()> = Graph::new();
-    let root = graph.add_node("<heap-root>".into());
-
-    enum Source<'a> {
-        Class(&'a ClassStat),
-        Record(&'a RecordStat),
-    }
-
-    let sources: Vec<Source<'_>> = if summary.classes.is_empty() {
-        summary
-            .record_stats
-            .iter()
-            .take(12)
-            .map(Source::Record)
-            .collect()
-    } else {
-        summary.classes.iter().take(12).map(Source::Class).collect()
-    };
-
-    if sources.is_empty() {
-        return GraphMetrics::default();
-    }
-
-    let mut node_entries = Vec::new();
-    for source in &sources {
-        match source {
-            Source::Class(class) => {
-                let label = format!(
-                    "{} ({:.1}% / {:.2} MB)",
-                    class.name,
-                    class.percentage,
-                    class.total_size_bytes as f64 / (1024.0 * 1024.0)
-                );
-                let node = graph.add_node(label);
-                graph.add_edge(root, node, ());
-                node_entries.push((node, class.name.clone(), class.total_size_bytes as usize));
-            }
-            Source::Record(record) => {
-                let label = format!("{} ({} entries)", record.name, record.count);
-                let node = graph.add_node(label);
-                graph.add_edge(root, node, ());
-                node_entries.push((node, record.name.clone(), record.count as usize));
-            }
-        }
-    }
-
-    for idx in 1..node_entries.len() {
-        let prev = node_entries[idx - 1].0;
-        let current = node_entries[idx].0;
-        graph.add_edge(prev, current, ());
-    }
-
-    let dom_result = simple_fast(&graph, root);
-    let mut dominators = Vec::new();
-    for (node, logical_name, dominates) in node_entries {
-        let immediate = dom_result.immediate_dominator(node).and_then(|idx| {
-            if idx == node {
-                None
-            } else {
-                graph.node_weight(idx).cloned()
-            }
-        });
-        dominators.push(DominatorNode {
-            name: logical_name,
-            class_name: String::new(),
-            object_id: String::new(),
-            dominates,
-            immediate_dominator: immediate,
-            retained_size: 0,
-            shallow_size: 0,
-        });
-    }
-
-    GraphMetrics {
-        node_count: graph.node_count(),
-        edge_count: graph.edge_count(),
-        dominators,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::dominator::build_dominator_tree;
@@ -683,32 +596,6 @@ mod tests {
             Some("com.example.Parent")
         );
         assert_eq!(metrics.dominators[2].shallow_size, 30);
-    }
-
-    #[test]
-    fn summarize_graph_sets_zero_retained_size() {
-        let summary = HeapSummary {
-            heap_path: "test.hprof".into(),
-            total_objects: Some(1),
-            total_size_bytes: 100,
-            classes: vec![ClassStat {
-                name: "com.example.Foo".into(),
-                instances: 1,
-                total_size_bytes: 100,
-                percentage: 100.0,
-            }],
-            generated_at: std::time::SystemTime::UNIX_EPOCH,
-            header: None,
-            total_records: 0,
-            record_stats: Vec::new(),
-        };
-        let metrics = summarize_graph(&summary);
-        for node in &metrics.dominators {
-            assert_eq!(
-                node.retained_size, 0,
-                "summarize_graph nodes must have zero retained_size"
-            );
-        }
     }
 
     #[test]

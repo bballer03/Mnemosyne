@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
 use std::time::{Duration, Instant};
+use tracing::warn;
 
 const MAX_RETAINED_PRIMITIVE_ARRAY_BYTES: u64 = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -124,6 +125,10 @@ struct ParserState {
     previous_array: (ObjectId, u64),
     /// The JVM stored references in 4 bytes although ids take 8.
     compressed_oops: bool,
+    /// Instances read before their class, with their field data.
+    pending_instances: Vec<(ObjectId, Vec<u8>)>,
+    /// Buffer for the field data of one instance.
+    scratch: Vec<u8>,
 }
 
 struct ParserProgress<'a> {
@@ -221,9 +226,12 @@ fn parse_hprof_reader<R: Read>(
         retain_field_data: options.retain_field_data,
         previous_array: (0, 0),
         compressed_oops: false,
+        pending_instances: Vec::new(),
+        scratch: Vec::new(),
     };
 
     // ── Top-level record loop ──────────────────────────────────────
+    let mut first_dump_read = false;
     loop {
         ensure_not_cancelled(observer)?;
         let tag = match reader.read_u8() {
@@ -239,14 +247,28 @@ fn parse_hprof_reader<R: Read>(
             TAG_LOAD_CLASS => read_load_class(reader, &mut state, id_size)?,
             TAG_STACK_FRAME => read_stack_frame(reader, &mut state, id_size, length)?,
             TAG_STACK_TRACE => read_stack_trace(reader, &mut state, id_size, length)?,
+            // A file can hold several heap dumps, taken at different times. Like
+            // MAT we read the first: a HEAP_DUMP record, or segments up to
+            // HEAP_DUMP_END.
+            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT if first_dump_read => {
+                warn!("the file holds more than one heap dump; only the first is read");
+                skip_bytes(reader, length as u64)?;
+            }
             TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
                 read_heap_dump(reader, &mut state, id_size, length, observer)?;
+                first_dump_read = tag == TAG_HEAP_DUMP;
+            }
+            TAG_HEAP_DUMP_END => {
+                first_dump_read = true;
+                skip_bytes(reader, length as u64)?;
             }
             _ => skip_bytes(reader, length as u64)?,
         }
         completed_bytes = completed_bytes.saturating_add(9 + u64::from(length));
         progress.report(completed_bytes, false);
     }
+
+    decode_pending_instances(&mut state);
 
     // ── Post-processing: resolve class names ───────────────────────
     resolve_class_names(&mut state, observer)?;
@@ -490,10 +512,19 @@ fn parse_heap_sub_record<R: Read>(
                 },
             });
         }
-        // Tags 0x09–0x10: miscellaneous roots → Unknown(tag)
-        0x09..=0x10 => {
+        SUB_ROOT_UNKNOWN
+        | SUB_ROOT_INTERNED_STRING
+        | SUB_ROOT_FINALIZING
+        | SUB_ROOT_DEBUGGER
+        | SUB_ROOT_REFERENCE_CLEANUP
+        | SUB_ROOT_VM_INTERNAL
+        | SUB_ROOT_UNREACHABLE
+        | SUB_ROOT_JNI_MONITOR => {
             let object_id = read_id(reader, id_size)?;
-            // Some of these carry extra trailing fields. Mirror gc_path.rs logic.
+            if sub_tag == SUB_ROOT_JNI_MONITOR {
+                // thread serial and stack depth
+                reader.read_u64::<BigEndian>()?;
+            }
             state.graph.gc_roots.push(GcRoot {
                 object_id,
                 root_type: GcRootType::Unknown(sub_tag),
@@ -635,65 +666,24 @@ fn parse_instance_dump<R: Read>(
     let class_id = read_id(reader, id_size)?;
     let data_len = reader.read_u32::<BigEndian>()?;
 
-    // Resolve full field layout, inherited fields included.
-    let layout = resolve_layout(&state.raw_classes, &mut state.layout_cache, class_id);
+    let mut data = std::mem::take(&mut state.scratch);
+    data.clear();
+    data.resize(data_len as usize, 0);
+    reader.read_exact(&mut data)?;
 
+    // The HPROF agent writes many instances before their class dump. Those are
+    // decoded once every record is read.
     let mut references = Vec::new();
+    if layout_is_known(&state.raw_classes, class_id) {
+        references = instance_references(state, class_id, &data);
+    } else {
+        state.pending_instances.push((object_id, data.clone()));
+    }
+
     let field_data = if state.retain_field_data {
-        let mut data = vec![0u8; data_len as usize];
-        reader.read_exact(&mut data)?;
-
-        if let Some(fields) = &layout {
-            let mut offset = 0usize;
-            for field in fields {
-                let width = match field_value_size(field.field_type, id_size) {
-                    Some(w) => w as usize,
-                    None => break,
-                };
-                if offset + width > data.len() {
-                    break;
-                }
-                if field.field_type == field_types::OBJECT {
-                    let ref_id = read_id_from_slice(&data[offset..offset + width]);
-                    if ref_id != 0 {
-                        references.push(ref_id);
-                    }
-                }
-                offset += width;
-            }
-        }
-
         data
     } else {
-        if let Some(fields) = &layout {
-            let mut consumed = 0u32;
-            for field in fields {
-                let width = match field_value_size(field.field_type, id_size) {
-                    Some(w) => u32::from(w),
-                    None => break,
-                };
-                if consumed + width > data_len {
-                    break;
-                }
-
-                if field.field_type == field_types::OBJECT {
-                    let ref_id = read_id(reader, id_size)?;
-                    if ref_id != 0 {
-                        references.push(ref_id);
-                    }
-                } else {
-                    skip_bytes(reader, u64::from(width))?;
-                }
-                consumed += width;
-            }
-
-            if consumed < data_len {
-                skip_bytes(reader, u64::from(data_len - consumed))?;
-            }
-        } else {
-            skip_bytes(reader, u64::from(data_len))?;
-        }
-
+        state.scratch = data;
         Vec::new()
     };
 
@@ -710,6 +700,53 @@ fn parse_instance_dump<R: Read>(
         },
     );
     Ok(())
+}
+
+/// True when the class and all its superclasses have been read.
+fn layout_is_known(raw_classes: &HashMap<ClassId, RawClassInfo>, mut class_id: ClassId) -> bool {
+    while class_id != 0 {
+        match raw_classes.get(&class_id) {
+            Some(raw) => class_id = raw.super_class_id,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The non-null references in an instance's field data.
+fn instance_references(state: &mut ParserState, class_id: ClassId, data: &[u8]) -> Vec<ObjectId> {
+    let id_size = state.graph.identifier_size;
+    let layout = resolve_layout(&state.raw_classes, &mut state.layout_cache, class_id);
+    let mut references = Vec::new();
+    let mut offset = 0usize;
+    for field in layout.iter().flatten() {
+        let Some(width) = field_value_size(field.field_type, id_size) else {
+            break;
+        };
+        let Some(value) = data.get(offset..offset + width as usize) else {
+            break;
+        };
+        if field.field_type == field_types::OBJECT {
+            let ref_id = read_id_from_slice(value);
+            if ref_id != 0 {
+                references.push(ref_id);
+            }
+        }
+        offset += width as usize;
+    }
+    references
+}
+
+fn decode_pending_instances(state: &mut ParserState) {
+    for (object_id, data) in std::mem::take(&mut state.pending_instances) {
+        let Some(class_id) = state.graph.objects.get(&object_id).map(|o| o.class_id) else {
+            continue;
+        };
+        let references = instance_references(state, class_id, &data);
+        if let Some(object) = state.graph.objects.get_mut(&object_id) {
+            object.references = references;
+        }
+    }
 }
 
 fn parse_obj_array_dump<R: Read>(
@@ -1355,6 +1392,83 @@ mod tests {
         assert!(roots.contains(&0x1000) && !roots.contains(&0x2000));
         // No class is marked sticky, so the bootstrap loader's classes are roots.
         assert!(roots.contains(&0x100) && !roots.contains(&0x400));
+    }
+
+    #[test]
+    fn an_unknown_root_is_an_id_only() {
+        let mut builder = HprofBuilder::new(4);
+        let mut heap = vec![0xFF, 0, 0, 0x10, 0];
+        let mut rest = HeapDumpBuilder::new(4);
+        rest.add_prim_array_dump_bytes(0x2000, b"x");
+        heap.extend(rest.build());
+        builder.add_heap_dump(heap);
+
+        let options = ParseOptions {
+            keep_unreachable: true,
+            ..ParseOptions::default()
+        };
+        let graph = parse_hprof_with_options(&builder.build(), options).unwrap();
+
+        assert_eq!(graph.gc_roots[0].object_id, 0x1000);
+        assert!(graph.objects.contains_key(&0x2000));
+    }
+
+    #[test]
+    fn an_instance_before_its_class_dump_keeps_its_references() {
+        let mut builder = HprofBuilder::new(4);
+        let mut heap = HeapDumpBuilder::new(4);
+        heap.add_gc_root_sticky_class(0x1000)
+            .add_instance_dump(0x1000, 0x200, &0x2000u32.to_be_bytes())
+            .add_class_dump(0x200, 0x100, 4, &[])
+            .add_prim_array_dump_bytes(0x2000, b"x")
+            // The field is declared by the superclass, which comes last.
+            .add_class_dump(0x100, 0, 4, &[(1, field_types::OBJECT)]);
+        builder.add_heap_dump(heap.build());
+
+        let graph = parse_hprof(&builder.build()).unwrap();
+
+        assert_eq!(graph.objects[&0x1000].references, vec![0x2000]);
+    }
+
+    #[test]
+    fn only_the_first_heap_dump_of_a_file_is_read() {
+        let dump = |id: u64| {
+            let mut heap = HeapDumpBuilder::new(4);
+            heap.add_gc_root_sticky_class(id)
+                .add_prim_array_dump_bytes(id, b"x");
+            heap.build()
+        };
+        let mut records = HprofBuilder::new(4);
+        records.add_heap_dump(dump(0x1000));
+        records.add_heap_dump(dump(0x2000));
+        let mut segments = HprofBuilder::new(4);
+        segments.add_heap_dump_segment(dump(0x1000));
+        let mut segments = segments.build();
+        // HEAP_DUMP_END, then the segment of a second dump.
+        segments.extend([TAG_HEAP_DUMP_END, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut second = HprofBuilder::new(4);
+        second.add_heap_dump_segment(dump(0x2000));
+        segments.extend(&second.build()[HprofBuilder::new(4).build().len()..]);
+
+        for data in [records.build(), segments] {
+            let graph = parse_hprof(&data).unwrap();
+            assert!(graph.objects.contains_key(&0x1000));
+            assert!(!graph.objects.contains_key(&0x2000));
+        }
+    }
+
+    #[test]
+    fn locals_of_a_thread_without_an_object_are_roots() {
+        let mut builder = HprofBuilder::new(4);
+        let mut heap = HeapDumpBuilder::new(4);
+        heap.add_gc_root_thread_obj(0, 7, 0)
+            .add_gc_root_java_frame(0x2000, 7, 0)
+            .add_prim_array_dump_bytes(0x2000, b"x");
+        builder.add_heap_dump(heap.build());
+
+        let graph = parse_hprof(&builder.build()).unwrap();
+
+        assert!(graph.root_object_ids().contains(&0x2000));
     }
 
     #[test]

@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q12 (2026-12-29) A file with two heap dumps (P0-14)
+**Choice:** every command reads the first heap dump and logs a warning; the
+reports do not say so and there is no option to read the second. **Reason:** it
+is what MAT does with `#1` (see Q7). Before this, two of these files gave no
+graph at all. A report field or a flag can be added later.
+Answer:
+
 ## Q11 (2026-12-29) Removing unreachable objects (P0-12)
 **Choice:** every command now removes them from its results, as MAT does. The
 option to keep them is `analyze --keep-unreachable` and `keep_unreachable` on

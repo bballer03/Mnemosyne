@@ -470,6 +470,7 @@ pub fn parse_hprof_overview<R: Read>(
     let mut class_name_string_ids_by_serial = HashMap::new();
     let mut stack_frames = HashMap::new();
 
+    let mut first_dump_read = false;
     loop {
         let tag = match reader.read_u8() {
             Ok(tag) => tag,
@@ -511,8 +512,14 @@ pub fn parse_hprof_overview<R: Read>(
                 &class_name_string_ids_by_serial,
                 &mut accumulators,
             )?,
-            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
+            // Only the first heap dump, as in the object graph.
+            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT if !first_dump_read => {
                 parse_heap_dump_segment_record(&mut reader, id_size, length, &mut accumulators)?;
+                first_dump_read = tag == TAG_HEAP_DUMP;
+            }
+            TAG_HEAP_DUMP_END => {
+                first_dump_read = true;
+                skip_bytes(&mut reader, u64::from(length))?;
             }
             _ => skip_bytes(&mut reader, u64::from(length))?,
         }

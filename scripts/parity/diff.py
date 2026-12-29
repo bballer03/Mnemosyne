@@ -197,16 +197,20 @@ def parse_gc_path(text):
     ]
 
 
-def mat_tree(dump, command):
+def mat_tree(dump, command, snapshot=None):
     """MAT's CSV export holds only the top row of a tree; its text page has all of it."""
     work = dump.parent
     for old in work.glob("*_Query*"):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
     run([str(MAT), str(dump), *KEEP_MAT, "-data", str(work / "workspace"), f"-command={command}",
-         "-format=txt", "-unzip", "org.eclipse.mat.api:query"], work / "mat.log")
+         "-format=txt", "-unzip",
+         *([f"-snapshot_identifier={snapshot}"] if snapshot else []),
+         "org.eclipse.mat.api:query"], work / "mat.log")
     pages = [p for p in work.glob("*_Query/pages/*") if p.is_file()]
     if len(pages) != 1:
         log = (work / "mat.log").read_text()
+        if snapshot is None and "Multiple heap dump snapshots" in log:
+            return mat_tree(dump, command, FIRST_SNAPSHOT)
         raise ToolError(f"MAT gave no tree for {command!r}:\n{log[-2000:]}")
     return parse_tree(pages[0].read_text())
 
@@ -222,7 +226,9 @@ def diff_paths(dump, classes):
         query = f'oql "SELECT s.@objectAddress FROM {name} s"'
         for row in csv_rows(mat_query(dump, query, limit=PATH_SAMPLE)):
             target = int(row[0])
-            expected = first_branch(mat_tree(dump, f"path2gc {target:#x}"))
+            # gc-path follows every reference. MAT skips soft and weak ones
+            # unless its list of fields to exclude is replaced.
+            expected = first_branch(mat_tree(dump, f"path2gc {target:#x} -excludes none.None:none"))
             out = subprocess.run(
                 [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}"],
                 capture_output=True, text=True)

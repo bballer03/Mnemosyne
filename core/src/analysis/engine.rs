@@ -10,8 +10,8 @@ use crate::{
     errors::{CoreError, CoreResult},
     graph::{
         build_dominator_tree_controlled, build_graph_metrics_from_dominator, build_histogram,
-        summarize_graph, DominatorTree, GraphMetrics, HistogramGroupBy, HistogramResult,
-        UnreachableSet, VIRTUAL_ROOT_ID,
+        DominatorTree, GraphMetrics, HistogramGroupBy, HistogramResult, UnreachableSet,
+        VIRTUAL_ROOT_ID,
     },
     hprof::{
         parse_heap, parse_hprof_file_with_options_controlled, ClassDelta, ClassStat, HeapDiff,
@@ -423,6 +423,7 @@ async fn analyze_heap_internal(
     ensure_not_cancelled(observer)?;
     summary.total_objects = dominator_result
         .as_ref()
+        .ok()
         .map(|(_, dom)| dom.node_count() as u64);
 
     let (
@@ -438,14 +439,12 @@ async fn analyze_heap_internal(
         top_instances,
         referrer_report,
         provenance,
-    ) = if let Some((ref obj_graph, ref dom)) = dominator_result {
-        assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?
-    } else {
-        ensure_not_cancelled(observer)?;
-        let graph = summarize_graph(&summary);
-        ensure_not_cancelled(observer)?;
-        (
-            graph,
+    ) = match dominator_result {
+        Ok((ref obj_graph, ref dom)) => {
+            assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?
+        }
+        Err(ref reason) => (
+            GraphMetrics::default(),
             Vec::new(),
             None,
             None,
@@ -456,8 +455,8 @@ async fn analyze_heap_internal(
             None,
             None,
             None,
-            no_graph_provenance(),
-        )
+            no_graph_provenance(reason),
+        ),
     };
 
     ensure_not_cancelled(observer)?;
@@ -479,12 +478,12 @@ async fn analyze_heap_internal(
     // `analyze_heap_capturing_graph`, preserving their byte-identical
     // output.
     let plugin_results = match (registry, &dominator_result) {
-        (Some(registry), Some((obj_graph, dom))) => registry.run_analyzers(obj_graph, Some(dom)),
+        (Some(registry), Ok((obj_graph, dom))) => registry.run_analyzers(obj_graph, Some(dom)),
         _ => Vec::new(),
     };
     ensure_not_cancelled(observer)?;
 
-    let has_graph = dominator_result.is_some();
+    let has_graph = dominator_result.is_ok();
     let response = AnalyzeResponse {
         mode: AnalysisMode::Deep,
         overview: None,
@@ -518,8 +517,8 @@ async fn analyze_heap_internal(
     };
 
     let (object_graph, dominator_tree) = match dominator_result {
-        Some((graph, dom)) => (Some(graph), Some(dom)),
-        None => (None, None),
+        Ok((graph, dom)) => (Some(graph), Some(dom)),
+        Err(_) => (None, None),
     };
 
     ensure_not_cancelled(observer)?;
@@ -978,6 +977,7 @@ pub(crate) fn try_build_dominator(
         Instant::now(),
     )
     .expect("the no-op observer cannot cancel graph construction")
+    .ok()
 }
 
 fn try_build_dominator_controlled(
@@ -986,7 +986,8 @@ fn try_build_dominator_controlled(
     keep_unreachable: bool,
     observer: &dyn OperationObserver,
     started: Instant,
-) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {
+) -> CoreResult<Result<(ObjectGraph, DominatorTree), String>> {
+    let empty = || Ok(Err("the dump holds no objects".to_string()));
     match parse_hprof_file_with_options_controlled(
         heap_path,
         ParseOptions {
@@ -997,7 +998,7 @@ fn try_build_dominator_controlled(
     ) {
         Ok(graph) => {
             if graph.objects.is_empty() {
-                return Ok(None);
+                return empty();
             }
             ensure_not_cancelled(observer)?;
             report_indeterminate_phase(observer, OperationPhase::BuildingGraph, started);
@@ -1005,15 +1006,15 @@ fn try_build_dominator_controlled(
             report_indeterminate_phase(observer, OperationPhase::ComputingDominators, started);
             let dom = build_dominator_tree_controlled(&graph, observer)?;
             if dom.node_count() == 0 {
-                return Ok(None);
+                return empty();
             }
             ensure_not_cancelled(observer)?;
-            Ok(Some((graph, dom)))
+            Ok(Ok((graph, dom)))
         }
         Err(CoreError::OperationCancelled) => Err(CoreError::OperationCancelled),
         Err(e) => {
-            info!(error = %e, "HPROF object graph parsing failed; falling back to heuristic analysis");
-            Ok(None)
+            info!(error = %e, "HPROF object graph parsing failed");
+            Ok(Err(e.to_string()))
         }
     }
 }
@@ -1204,10 +1205,10 @@ fn class_name_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> String {
 }
 
 /// Provenance for the analysis response of a dump with no object graph.
-fn no_graph_provenance() -> Vec<ProvenanceMarker> {
+fn no_graph_provenance(reason: &str) -> Vec<ProvenanceMarker> {
     vec![ProvenanceMarker::new(
         ProvenanceKind::Partial,
-        "No object graph could be built for this dump: leak suspects are not available, and graph metrics are record statistics.",
+        format!("No object graph could be built for this dump ({reason}): leak suspects, dominators and retained sizes are not available."),
     )]
 }
 
@@ -1701,7 +1702,7 @@ mod tests {
 
     #[test]
     fn no_graph_provenance_is_partial() {
-        let markers = no_graph_provenance();
+        let markers = no_graph_provenance("reason");
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].kind, ProvenanceKind::Partial);
         assert!(markers[0]

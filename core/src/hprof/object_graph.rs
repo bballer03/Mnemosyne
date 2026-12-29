@@ -423,13 +423,15 @@ impl ObjectGraph {
             .collect()
     }
 
-    /// (thread serial, thread object) for each thread object in the dump.
+    /// (thread serial, thread object) for each thread object in the dump. The
+    /// HPROF agent also writes threads without an object, with id 0: their
+    /// locals are roots on their own.
     pub(crate) fn threads(&self) -> impl Iterator<Item = (u32, ObjectId)> + '_ {
         self.gc_roots
             .iter()
             .filter_map(|root| match root.root_type {
                 GcRootType::ThreadObject { thread_serial, .. }
-                    if self.objects.contains_key(&root.object_id) =>
+                    if root.object_id != 0 && self.objects.contains_key(&root.object_id) =>
                 {
                     Some((thread_serial, root.object_id))
                 }
