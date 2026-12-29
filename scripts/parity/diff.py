@@ -65,6 +65,10 @@ FIELD_CHECKS = {
 PATH_CHECKS = ["DumpSet$Value", "DumpSet$Leaf", "DumpSet$Sharer", "java.util.HashMap$Node",
                "java.lang.String", "char[]"]
 PATH_SAMPLE = 2
+# The id of the DumpSet$Node also checked. The newest of the 20000 holds the chain,
+# so this one is about 100 objects from a root. MAT overflows its stack printing a
+# tree thousands of levels deep.
+CHAIN_NODE = 19900
 
 PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double".split()))
 
@@ -265,48 +269,66 @@ def our_oql_path(dump, name, address):
     return frames[0].lower(), len(frames) - 1
 
 
+def deep_target(dump, classes):
+    """(name, address) of one object with a long path. The made-up dumps chain
+    so many nodes that listing every path takes too long, so one of those is
+    taken; elsewhere, the object OQL puts furthest from a root."""
+    if "DumpSet$Node" in classes:
+        query = f'oql "SELECT s.@objectAddress FROM DumpSet$Node s WHERE (s.id = {CHAIN_NODE})"'
+        return "DumpSet$Node", int(csv_rows(mat_query(dump, query))[0][0])
+    query = 'SELECT @objectAddress, @gcRootPath FROM "*"'
+    out = subprocess.run([str(BIN), "query", str(dump), query, *KEEP_OURS],
+                         capture_output=True, text=True, check=True)
+    paths = [line for line in out.stdout.splitlines() if " | GcRoot/" in line]
+    return "deepest", int(max(paths, key=lambda line: line.count(" -> ")).split()[0], 16)
+
+
 def diff_paths(dump, classes):
     """[(instance, MAT, ours)]: the shortest path has MAT's length, and MAT knows
     every reference on ours under the same field name."""
     rows = []
     references = {}
     kinds = mat_root_kinds(dump)
-    for name in PATH_CHECKS:
-        if name not in classes:
+    targets = [(name, int(row[0]))
+               for name in PATH_CHECKS if name in classes
+               for row in mat_sample(dump, f'oql "SELECT s.@objectAddress FROM {name} s"',
+                                     PATH_SAMPLE)]
+    deep = deep_target(dump, classes)
+    for name, target in targets + [deep]:
+        # OQL picks one object by its class, which the deepest one is not named by.
+        oql_class = "*" if name == "deepest" else name
+        # gc-path follows every reference. MAT skips soft and weak ones
+        # unless its list of fields to exclude is replaced.
+        expected = first_branch(
+            parse_tree(mat_page(dump, f"path2gc {target:#x} -excludes none.None:none")))
+        out = subprocess.run(
+            [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}", *KEEP_OURS],
+            capture_output=True, text=True)
+        path = parse_gc_path(out.stdout)
+        what = f"{name} {target:#x}"
+        kind, length = our_oql_path(dump, oql_class, target)
+        if length != len(expected) or (kind not in kinds):
+            rows.append((f"{what} OQL", f"{len(expected)} objects from {sorted(kinds)}",
+                         f"{length} objects from {kind}"))
+        if not expected or len(path) != len(expected):
+            rows.append((what, f"{len(expected)} objects", f"{len(path)} objects"))
             continue
-        query = f'oql "SELECT s.@objectAddress FROM {name} s"'
-        for row in mat_sample(dump, query, PATH_SAMPLE):
-            target = int(row[0])
-            # gc-path follows every reference. MAT skips soft and weak ones
-            # unless its list of fields to exclude is replaced.
-            expected = first_branch(
-                parse_tree(mat_page(dump, f"path2gc {target:#x} -excludes none.None:none")))
-            out = subprocess.run(
-                [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}", *KEEP_OURS],
-                capture_output=True, text=True)
-            path = parse_gc_path(out.stdout)
-            what = f"{name} {target:#x}"
-            kind, length = our_oql_path(dump, name, target)
-            if length != len(expected) or (kind not in kinds):
-                rows.append((f"{what} OQL", f"{len(expected)} objects from {sorted(kinds)}",
-                             f"{length} objects from {kind}"))
-            if not expected or len(path) != len(expected):
-                rows.append((what, f"{len(expected)} objects", f"{len(path)} objects"))
-                continue
-            for (parent, _), (child, field) in zip(path, path[1:]):
-                if parent not in references:
-                    query = f'oql "SELECT OBJECTS outbounds(s) FROM OBJECTS {parent:#x} s"'
-                    references[parent] = {
-                        int(address, 16)
-                        for address in re.findall(r"@ (0x[0-9a-f]+)", mat_query(dump, query))
-                    }
-                if child not in references[parent]:
-                    rows.append((f"{what} {parent:#x} -> {child:#x}", "no reference", field))
-                elif not field.startswith(("(", "<")):
-                    query = f'oql "SELECT s.{field}.@objectAddress FROM OBJECTS {parent:#x} s"'
-                    value = [row[0] for row in csv_rows(mat_query(dump, query))]
-                    if value != [str(child)]:
-                        rows.append((f"{what} {parent:#x}.{field}", value, child))
+        if name == deep[0]:
+            continue  # each reference costs two MAT runs, so only the length is compared
+        for (parent, _), (child, field) in zip(path, path[1:]):
+            if parent not in references:
+                query = f'oql "SELECT OBJECTS outbounds(s) FROM OBJECTS {parent:#x} s"'
+                references[parent] = {
+                    int(address, 16)
+                    for address in re.findall(r"@ (0x[0-9a-f]+)", mat_query(dump, query))
+                }
+            if child not in references[parent]:
+                rows.append((f"{what} {parent:#x} -> {child:#x}", "no reference", field))
+            elif not field.startswith(("(", "<")):
+                query = f'oql "SELECT s.{field}.@objectAddress FROM OBJECTS {parent:#x} s"'
+                value = [row[0] for row in csv_rows(mat_query(dump, query))]
+                if value != [str(child)]:
+                    rows.append((f"{what} {parent:#x}.{field}", value, child))
     return rows + diff_flame_roots(dump, kinds)
 
 

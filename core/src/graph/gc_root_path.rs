@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{hash_map::Entry, HashMap, VecDeque};
 
 use crate::hprof::{GcRootKind, GcRootType, ObjectGraph, ObjectId};
 
@@ -16,78 +16,67 @@ pub fn shortest_gc_root_path(
     GcRootPathIndex::new(graph).shortest_gc_root_path(target, max_depth)
 }
 
+/// One breadth-first pass from all GC roots at once, so that any number of
+/// paths can be read without walking the graph again.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GcRootPathIndex {
-    reverse_edges: HashMap<ObjectId, Vec<ObjectId>>,
+    /// The previous object on a shortest path, for every reachable non-root.
+    parents: HashMap<ObjectId, ObjectId>,
     gc_roots: HashMap<ObjectId, GcRootKind>,
 }
 
 impl GcRootPathIndex {
     pub(crate) fn new(graph: &ObjectGraph) -> Self {
-        Self {
-            reverse_edges: build_reverse_edges(graph),
-            gc_roots: build_gc_root_lookup(graph),
+        let gc_roots = build_gc_root_lookup(graph);
+        let mut parents = HashMap::new();
+        let mut queue: Vec<ObjectId> = gc_roots.keys().copied().collect();
+        // Sorted, so that the choice between equally short paths is stable.
+        queue.sort_unstable();
+        let mut queue = VecDeque::from(queue);
+
+        while let Some(current) = queue.pop_front() {
+            let Some(object) = graph.objects.get(&current) else {
+                continue;
+            };
+            for reference in graph.outgoing(object) {
+                if gc_roots.contains_key(&reference) {
+                    continue;
+                }
+                if let Entry::Vacant(parent) = parents.entry(reference) {
+                    parent.insert(current);
+                    queue.push_back(reference);
+                }
+            }
         }
+
+        Self { parents, gc_roots }
     }
 
+    /// The path from a root to `target`, or `None` when there is no path of at
+    /// most `max_depth` objects.
     pub(crate) fn shortest_gc_root_path(
         &self,
         target: ObjectId,
         max_depth: usize,
     ) -> Option<GcRootPath> {
-        if max_depth == 0 {
-            return None;
-        }
-
-        let mut queue = VecDeque::from([(target, 1usize)]);
-        let mut visited = HashSet::from([target]);
-        let mut next_toward_target = HashMap::<ObjectId, ObjectId>::new();
-
-        while let Some((current, depth)) = queue.pop_front() {
+        let mut frames = vec![target];
+        let mut current = target;
+        loop {
+            if frames.len() > max_depth {
+                return None;
+            }
             if let Some(&root_kind) = self.gc_roots.get(&current) {
-                return Some(GcRootPath {
-                    root_kind,
-                    frames: reconstruct_path(current, target, &next_toward_target),
-                });
+                frames.reverse();
+                return Some(GcRootPath { root_kind, frames });
             }
-
-            if depth >= max_depth {
-                continue;
-            }
-
-            if let Some(referrers) = self.reverse_edges.get(&current) {
-                for &referrer in referrers {
-                    if visited.insert(referrer) {
-                        next_toward_target.insert(referrer, current);
-                        queue.push_back((referrer, depth + 1));
-                    }
-                }
-            }
+            current = *self.parents.get(&current)?;
+            frames.push(current);
         }
-
-        None
     }
 
     pub(crate) fn is_gc_root(&self, object_id: ObjectId) -> bool {
         self.gc_roots.contains_key(&object_id)
     }
-}
-
-fn build_reverse_edges(graph: &ObjectGraph) -> HashMap<ObjectId, Vec<ObjectId>> {
-    let mut reverse_edges: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-
-    for object in graph.objects.values() {
-        for reference in graph.outgoing(object) {
-            reverse_edges.entry(reference).or_default().push(object.id);
-        }
-    }
-
-    for referrers in reverse_edges.values_mut() {
-        referrers.sort_unstable();
-        referrers.dedup();
-    }
-
-    reverse_edges
 }
 
 fn build_gc_root_lookup(graph: &ObjectGraph) -> HashMap<ObjectId, GcRootKind> {
@@ -120,25 +109,6 @@ pub(crate) fn gc_root_kind(root_type: GcRootType) -> GcRootKind {
         GcRootType::Unreachable => GcRootKind::Unreachable,
         GcRootType::Unknown(_) => GcRootKind::Unknown,
     }
-}
-
-fn reconstruct_path(
-    root_id: ObjectId,
-    target: ObjectId,
-    next_toward_target: &HashMap<ObjectId, ObjectId>,
-) -> Vec<ObjectId> {
-    let mut path = vec![root_id];
-    let mut current = root_id;
-
-    while current != target {
-        let Some(next) = next_toward_target.get(&current).copied() else {
-            break;
-        };
-        current = next;
-        path.push(current);
-    }
-
-    path
 }
 
 #[cfg(test)]
@@ -259,5 +229,27 @@ mod tests {
 
         assert_eq!(shortest_gc_root_path(&graph, 3, 2), None);
         assert!(shortest_gc_root_path(&graph, 3, 3).is_some());
+    }
+
+    #[test]
+    fn a_query_reads_paths_longer_than_32_references() {
+        let mut graph = synthetic_graph();
+        graph.objects.get_mut(&3).unwrap().references.push(5000);
+        for id in 5000..5040 {
+            add_object(&mut graph, id, 0x300, 24, &[id + 1]);
+        }
+        add_object(&mut graph, 5040, 0x500, 32, &[]);
+        let dom = crate::graph::build_dominator_tree(&graph);
+        let query = crate::query::parse_query(
+            "SELECT @gcRootPath FROM \"com.example.Unreachable\" WHERE @objectAddress = \"0x000013B0\"",
+        )
+        .unwrap();
+
+        let result = crate::query::execute_query(&query, &graph, Some(&dom)).unwrap();
+
+        let crate::query::CellValue::Str(path) = &result.rows[0][0] else {
+            panic!("no path: {:?}", result.rows);
+        };
+        assert_eq!(path.split(" -> ").count(), 1 + 44);
     }
 }

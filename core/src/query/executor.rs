@@ -6,10 +6,11 @@ use super::types::{
 };
 use crate::{
     analysis::string_analysis::extract_string_value,
-    graph::{gc_root_path::shortest_gc_root_path, DominatorTree, VIRTUAL_ROOT_ID},
+    graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
     hprof::{field_types, read_field, FieldValue, ObjectGraph, ObjectId},
 };
 use regex::Regex;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 /// Bounded-walk-with-cycle-guard depth for `dominators(...)` chain
@@ -32,7 +33,6 @@ const SUBQUERY_NESTING_DEPTH_EXCEEDED_MESSAGE: &str =
 const DOMINATORS_OVERVIEW_HINT: &str =
     "re-run with --mode deep; dominators(...) requires a deep-mode dominator tree.";
 
-const GC_ROOT_PATH_MAX_DEPTH: usize = 32;
 const GC_ROOT_PATH_OVERVIEW_HINT: &str =
     "re-run with --mode deep; @gcRootPath requires deep-mode object graph traversal.";
 const OBJECTS_OVERVIEW_HINT: &str =
@@ -46,12 +46,29 @@ const STRING_PREDICATE_OVERVIEW_HINT: &str =
 const TO_STRING_OVERVIEW_HINT: &str =
     "re-run with --mode deep; @toString requires deep-mode field data.";
 
+/// What a query computes from the graph: the dominator tree, when there is one,
+/// and the GC root paths, built the first time a row asks for one.
+struct Derived<'a> {
+    dominator: Option<&'a DominatorTree>,
+    gc_root_paths: OnceCell<GcRootPathIndex>,
+}
+
+impl<'a> Derived<'a> {
+    fn new(dominator: Option<&'a DominatorTree>) -> Self {
+        Self {
+            dominator,
+            gc_root_paths: OnceCell::new(),
+        }
+    }
+}
+
 pub fn execute_query(
     query: &Query,
     graph: &ObjectGraph,
     dominator: Option<&DominatorTree>,
 ) -> Result<QueryResult, QueryError> {
-    validate_supported_query(query, dominator)?;
+    let derived = &Derived::new(dominator);
+    validate_supported_query(query, derived)?;
 
     // Compile any `=~` regex patterns in the WHERE clause exactly once, here,
     // before either candidate loop below -- not once per candidate object.
@@ -65,14 +82,14 @@ pub fn execute_query(
     };
 
     let columns = projected_columns(&query.select);
-    let mut matched_ids = resolve_matched_ids(query, graph, dominator, &regexes)?;
+    let mut matched_ids = resolve_matched_ids(query, graph, derived, &regexes)?;
     matched_ids.sort_unstable();
 
     finalize_query_result(
         &query.select,
         query.limit,
         graph,
-        dominator,
+        derived,
         matched_ids,
         columns,
     )
@@ -89,7 +106,9 @@ pub fn execute_query_statement(
 ) -> Result<QueryResult, QueryError> {
     match statement {
         QueryStatement::Single(query) => execute_query(query, graph, dominator),
-        QueryStatement::Union(left, right) => execute_union_query(left, right, graph, dominator),
+        QueryStatement::Union(left, right) => {
+            execute_union_query(left, right, graph, &Derived::new(dominator))
+        }
     }
 }
 
@@ -124,13 +143,13 @@ fn execute_union_query(
     left: &Query,
     right: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
 ) -> Result<QueryResult, QueryError> {
     // `resolve_ids_bounded_by_own_limit` validates each side independently
     // (overview-mode feature gates included) before resolving it, so no
     // separate `validate_supported_query` call is needed here.
-    let left_ids = resolve_ids_bounded_by_own_limit(left, graph, dominator, 0)?;
-    let right_ids = resolve_ids_bounded_by_own_limit(right, graph, dominator, 0)?;
+    let left_ids = resolve_ids_bounded_by_own_limit(left, graph, derived, 0)?;
+    let right_ids = resolve_ids_bounded_by_own_limit(right, graph, derived, 0)?;
 
     let mut seen: HashSet<ObjectId> = HashSet::with_capacity(left_ids.len() + right_ids.len());
     let mut merged = Vec::with_capacity(left_ids.len() + right_ids.len());
@@ -142,7 +161,7 @@ fn execute_union_query(
     merged.sort_unstable();
 
     let columns = projected_columns(&left.select);
-    finalize_query_result(&left.select, None, graph, dominator, merged, columns)
+    finalize_query_result(&left.select, None, graph, derived, merged, columns)
 }
 
 /// Resolves `query`'s `FromClause` source to its matched-and-filtered
@@ -156,16 +175,16 @@ fn execute_union_query(
 fn resolve_matched_ids(
     query: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     regexes: &[Option<Regex>],
 ) -> Result<Vec<ObjectId>, QueryError> {
-    resolve_matched_ids_at_depth(query, graph, dominator, regexes, 0)
+    resolve_matched_ids_at_depth(query, graph, derived, regexes, 0)
 }
 
 fn resolve_matched_ids_at_depth(
     query: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     regexes: &[Option<Regex>],
     depth: usize,
 ) -> Result<Vec<ObjectId>, QueryError> {
@@ -175,7 +194,7 @@ fn resolve_matched_ids_at_depth(
             // resolve to an explicit object-id set -- no full-graph class-name
             // scan needed, just filter that set through the ordinary WHERE
             // pipeline exactly like a class-pattern FROM source does.
-            let candidates = resolve_traversal_candidates(*traversal, graph, dominator)?;
+            let candidates = resolve_traversal_candidates(*traversal, graph, derived)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
                 if graph.get_object(object_id).is_none() {
@@ -184,7 +203,7 @@ fn resolve_matched_ids_at_depth(
                     // handling of unresolved targets elsewhere in this module.
                     continue;
                 }
-                if matches_filter(query, graph, dominator, object_id, regexes)? {
+                if matches_filter(query, graph, derived, object_id, regexes)? {
                     ids.push(object_id);
                 }
             }
@@ -196,13 +215,13 @@ fn resolve_matched_ids_at_depth(
                     SUBQUERY_NESTING_DEPTH_EXCEEDED_MESSAGE.into(),
                 ));
             }
-            let candidates = resolve_subquery_candidates(inner, graph, dominator, depth + 1)?;
+            let candidates = resolve_subquery_candidates(inner, graph, derived, depth + 1)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
                 if graph.get_object(object_id).is_none() {
                     continue;
                 }
-                if matches_filter(query, graph, dominator, object_id, regexes)? {
+                if matches_filter(query, graph, derived, object_id, regexes)? {
                     ids.push(object_id);
                 }
             }
@@ -210,7 +229,7 @@ fn resolve_matched_ids_at_depth(
         }
         ClassPattern::Exact(_) | ClassPattern::Glob(_) => resolve_class_pattern_candidates(
             graph,
-            dominator,
+            derived,
             query,
             std::slice::from_ref(&query.from.class_pattern),
             regexes,
@@ -221,7 +240,7 @@ fn resolve_matched_ids_at_depth(
                     "multi-class FROM list exceeds limit of {MAX_MULTI_CLASS_FROM_LIST_SIZE} class patterns"
                 )));
             }
-            resolve_class_pattern_candidates(graph, dominator, query, patterns, regexes)
+            resolve_class_pattern_candidates(graph, derived, query, patterns, regexes)
         }
     }
 }
@@ -237,10 +256,10 @@ fn resolve_matched_ids_at_depth(
 fn resolve_subquery_candidates(
     inner: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     depth: usize,
 ) -> Result<Vec<ObjectId>, QueryError> {
-    resolve_ids_bounded_by_own_limit(inner, graph, dominator, depth)
+    resolve_ids_bounded_by_own_limit(inner, graph, derived, depth)
 }
 
 /// Resolves `query`'s own FROM+WHERE candidate set (via
@@ -255,17 +274,17 @@ fn resolve_subquery_candidates(
 fn resolve_ids_bounded_by_own_limit(
     query: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     depth: usize,
 ) -> Result<Vec<ObjectId>, QueryError> {
-    validate_supported_query(query, dominator)?;
+    validate_supported_query(query, derived)?;
 
     let regexes: Vec<Option<Regex>> = match &query.filter {
         Some(filter) => compile_regex_conditions(filter)?,
         None => Vec::new(),
     };
 
-    let mut ids = resolve_matched_ids_at_depth(query, graph, dominator, &regexes, depth)?;
+    let mut ids = resolve_matched_ids_at_depth(query, graph, derived, &regexes, depth)?;
     ids.sort_unstable();
     if let Some(limit) = query.limit {
         ids.truncate(limit);
@@ -287,7 +306,7 @@ fn finalize_query_result(
     select: &SelectClause,
     limit: Option<usize>,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     mut matched_ids: Vec<ObjectId>,
     columns: Vec<String>,
 ) -> Result<QueryResult, QueryError> {
@@ -308,7 +327,7 @@ fn finalize_query_result(
 
     let mut rows = Vec::with_capacity(matched_ids.len());
     for object_id in matched_ids {
-        rows.push(project_row(select, graph, dominator, object_id));
+        rows.push(project_row(select, graph, derived, object_id));
     }
 
     Ok(QueryResult {
@@ -342,11 +361,8 @@ fn field_label(field: &FieldRef) -> String {
     }
 }
 
-fn validate_supported_query(
-    query: &Query,
-    dominator: Option<&DominatorTree>,
-) -> Result<(), QueryError> {
-    if dominator.is_none() {
+fn validate_supported_query(query: &Query, derived: &Derived) -> Result<(), QueryError> {
+    if derived.dominator.is_none() {
         if query_references_gc_root_path(query) {
             return Err(QueryError::feature_unavailable_in_overview_mode(
                 "@gcRootPath",
@@ -496,7 +512,12 @@ fn execute_objects_projection(
             continue;
         }
 
-        rows.push(project_row(&SelectClause::All, graph, None, target_id));
+        rows.push(project_row(
+            &SelectClause::All,
+            graph,
+            &Derived::new(None),
+            target_id,
+        ));
     }
 
     let total_before_limit = rows.len();
@@ -684,12 +705,12 @@ fn lookup_instance_field_type(
 fn resolve_traversal_candidates(
     traversal: TraversalFunction,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
 ) -> Result<Vec<ObjectId>, QueryError> {
     match traversal {
         TraversalFunction::Outbounds(id) => Ok(graph.get_references(id)),
         TraversalFunction::Inbounds(id) => Ok(graph.get_referrers(id)),
-        TraversalFunction::Dominators(id) => match dominator {
+        TraversalFunction::Dominators(id) => match derived.dominator {
             Some(dom) => Ok(resolve_dominator_chain(dom, id, DOMINATOR_CHAIN_MAX_DEPTH)),
             None => Err(QueryError::feature_unavailable_in_overview_mode(
                 "dominators(...)",
@@ -741,7 +762,7 @@ fn resolve_dominator_chain(
 /// appears once (M22 Slice 22.B).
 fn resolve_class_pattern_candidates(
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     query: &Query,
     patterns: &[ClassPattern],
     regexes: &[Option<Regex>],
@@ -757,7 +778,7 @@ fn resolve_class_pattern_candidates(
             if !matches_class_pattern(graph, object.class_id, pattern, query.from.instanceof) {
                 continue;
             }
-            if !matches_filter(query, graph, dominator, object_id, regexes)? {
+            if !matches_filter(query, graph, derived, object_id, regexes)? {
                 continue;
             }
             seen.insert(object_id);
@@ -853,7 +874,7 @@ fn compile_regex_conditions(filter: &WhereClause) -> Result<Vec<Option<Regex>>, 
 fn matches_filter(
     query: &Query,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     object_id: ObjectId,
     regexes: &[Option<Regex>],
 ) -> Result<bool, QueryError> {
@@ -864,7 +885,7 @@ fn matches_filter(
     let mut result = evaluate_condition(
         &filter.conditions[0],
         graph,
-        dominator,
+        derived,
         object_id,
         regexes.first().and_then(Option::as_ref),
     )?;
@@ -872,7 +893,7 @@ fn matches_filter(
         let next = evaluate_condition(
             &filter.conditions[idx + 1],
             graph,
-            dominator,
+            derived,
             object_id,
             regexes.get(idx + 1).and_then(Option::as_ref),
         )?;
@@ -887,7 +908,7 @@ fn matches_filter(
 fn evaluate_condition(
     condition: &super::types::Condition,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     object_id: ObjectId,
     regex: Option<&Regex>,
 ) -> Result<bool, QueryError> {
@@ -901,23 +922,17 @@ fn evaluate_condition(
     }
 
     if matches!(condition.op, ComparisonOp::IsNull | ComparisonOp::IsNotNull) {
-        return evaluate_null_condition(
-            &condition.field,
-            condition.op,
-            graph,
-            dominator,
-            object_id,
-        );
+        return evaluate_null_condition(&condition.field, condition.op, graph, derived, object_id);
     }
 
-    let left = resolve_field_value(&condition.field, graph, dominator, object_id);
+    let left = resolve_field_value(&condition.field, graph, derived, object_id);
     Ok(compare_values(left, condition.op, &condition.value, regex))
 }
 
 fn resolve_field_value(
     field: &FieldRef,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     object_id: ObjectId,
 ) -> CellValue {
     let Some(object) = graph.get_object(object_id) else {
@@ -934,7 +949,8 @@ fn resolve_field_value(
         ),
         FieldRef::BuiltIn(BuiltInField::ShallowSize) => CellValue::Int(object.shallow_size as i64),
         FieldRef::BuiltIn(BuiltInField::RetainedSize) => {
-            let retained = dominator
+            let retained = derived
+                .dominator
                 .map(|dom| dom.retained_size(object_id))
                 .unwrap_or(0);
             CellValue::Int(retained as i64)
@@ -943,15 +959,22 @@ fn resolve_field_value(
             CellValue::Str(format!("0x{object_id:08X}"))
         }
         FieldRef::BuiltIn(BuiltInField::ToString) => synth_to_string(graph, object_id),
-        FieldRef::BuiltIn(BuiltInField::GcRootPath) => resolve_gc_root_path_value(graph, object_id),
+        FieldRef::BuiltIn(BuiltInField::GcRootPath) => {
+            resolve_gc_root_path_value(graph, derived, object_id)
+        }
         FieldRef::InstanceField(name) => resolve_instance_field_value(object, name, graph),
     }
 }
 
-fn resolve_gc_root_path_value(graph: &ObjectGraph, object_id: ObjectId) -> CellValue {
-    // TODO(m7-4e-perf): consider per-query caching for repeated @gcRootPath lookups if this
-    // becomes a hot path on large result sets. Keep slice E uncached for now.
-    let Some(path) = shortest_gc_root_path(graph, object_id, GC_ROOT_PATH_MAX_DEPTH) else {
+fn resolve_gc_root_path_value(
+    graph: &ObjectGraph,
+    derived: &Derived,
+    object_id: ObjectId,
+) -> CellValue {
+    let paths = derived
+        .gc_root_paths
+        .get_or_init(|| GcRootPathIndex::new(graph));
+    let Some(path) = paths.shortest_gc_root_path(object_id, usize::MAX) else {
         return CellValue::Null;
     };
 
@@ -1008,12 +1031,12 @@ fn evaluate_null_condition(
     field: &FieldRef,
     op: ComparisonOp,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     object_id: ObjectId,
 ) -> Result<bool, QueryError> {
     let matches_null = match field {
         FieldRef::BuiltIn(_) => matches!(
-            resolve_field_value(field, graph, dominator, object_id),
+            resolve_field_value(field, graph, derived, object_id),
             CellValue::Null
         ),
         FieldRef::InstanceField(field_name) => {
@@ -1169,7 +1192,7 @@ fn like_match(pattern: &str, value: &str) -> bool {
 fn project_row(
     select: &SelectClause,
     graph: &ObjectGraph,
-    dominator: Option<&DominatorTree>,
+    derived: &Derived,
     object_id: ObjectId,
 ) -> Vec<CellValue> {
     let fields: Vec<FieldRef> = match select {
@@ -1186,6 +1209,6 @@ fn project_row(
 
     fields
         .iter()
-        .map(|field| resolve_field_value(field, graph, dominator, object_id))
+        .map(|field| resolve_field_value(field, graph, derived, object_id))
         .collect()
 }
