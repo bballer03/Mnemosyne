@@ -333,6 +333,7 @@ pub async fn run_desktop_analysis(
         config,
         leak_options: LeakDetectionOptions::default(),
         enable_ai: false,
+        keep_unreachable: false,
         histogram_group_by: HistogramGroupBy::Class,
         enable_classloaders,
         enable_threads,
@@ -626,6 +627,7 @@ pub async fn run_ci_check(
                 config,
                 leak_options: LeakDetectionOptions::default(),
                 enable_ai: false,
+                keep_unreachable: false,
                 histogram_group_by: HistogramGroupBy::Class,
                 enable_classloaders,
                 enable_threads: false,
@@ -728,6 +730,7 @@ pub async fn generate_desktop_flamegraph(
                 config,
                 leak_options: LeakDetectionOptions::default(),
                 enable_ai: false,
+                keep_unreachable: false,
                 histogram_group_by: HistogramGroupBy::Class,
                 ..AnalyzeRequest::default()
             },
@@ -951,7 +954,7 @@ pub struct HeapQueryResult {
 pub struct ObjectReferenceEntry {
     object_id: String,
     class_name: String,
-    shallow_size: u32,
+    shallow_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
 }
@@ -1366,8 +1369,8 @@ pub async fn regroup_histogram(
     group_by: String,
     state: State<'_, HeapSession>,
 ) -> Result<HistogramResult, String> {
-    let (graph, dominator) = require_loaded_analysis(&state)?;
-    spawn_blocking(move || regroup_histogram_for_session(&graph, &dominator, &group_by))
+    let (graph, _) = require_loaded_analysis(&state)?;
+    spawn_blocking(move || regroup_histogram_for_session(&graph, &group_by))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1478,6 +1481,7 @@ pub async fn explain_leak(
         config: analyze_config.clone(),
         leak_options,
         enable_ai: false,
+        keep_unreachable: false,
         histogram_group_by: HistogramGroupBy::Class,
         ..mnemosyne_core::AnalyzeRequest::default()
     })
@@ -1547,6 +1551,7 @@ pub async fn inspect_object(
                     &heap_path,
                     ParseOptions {
                         retain_field_data: true,
+                        keep_unreachable: false,
                     },
                     core_observer(&background_observer),
                 )
@@ -1986,7 +1991,10 @@ pub async fn save_snapshot(
         ensure_observer_not_cancelled(&background_observer)?;
         let graph = parse_hprof_file_with_options_controlled(
             &heap_path,
-            ParseOptions { retain_field_data },
+            ParseOptions {
+                retain_field_data,
+                keep_unreachable: false,
+            },
             core_observer(&background_observer),
         )
         .map_err(map_native_error)?;
@@ -2079,6 +2087,7 @@ pub async fn open_snapshot(
             config,
             leak_options: LeakDetectionOptions::default(),
             enable_ai: false,
+            keep_unreachable: false,
             histogram_group_by: HistogramGroupBy::Class,
             enable_classloaders: true,
             enable_threads: false,
@@ -2283,8 +2292,9 @@ mod report_export_tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "private/source/path.hprof".into(),
-                total_objects: 1,
-                total_size_bytes: 16,
+                total_objects: Some(1),
+                total_size_bytes: Some(16),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,

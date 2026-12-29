@@ -82,7 +82,7 @@ where
 pub struct ClassInstanceEntry {
     pub object_id: String,
     pub class_name: String,
-    pub shallow_size: u32,
+    pub shallow_size: u64,
     pub retained_size: u64,
 }
 
@@ -101,7 +101,7 @@ pub struct ClassInstancesPage {
 pub struct DominatorChildEntry {
     pub object_id: String,
     pub class_name: String,
-    pub shallow_size: u32,
+    pub shallow_size: u64,
     pub retained_size: u64,
     pub dominated_count: usize,
     pub has_children: bool,
@@ -468,11 +468,10 @@ pub fn parse_histogram_group_by(raw: &str) -> Result<HistogramGroupBy, String> {
 /// without re-running the full analyze pipeline.
 pub fn regroup_histogram_for_session(
     graph: &mnemosyne_core::hprof::ObjectGraph,
-    dominator: &DominatorTree,
     group_by: &str,
 ) -> Result<HistogramResult, String> {
     let group_by = parse_histogram_group_by(group_by)?;
-    Ok(build_histogram(graph, dominator, group_by))
+    Ok(build_histogram(graph, group_by))
 }
 
 /// Resolve a snapshot key (SHA-256 hash) or direct heap file path to the
@@ -1021,8 +1020,14 @@ pub fn save_snapshot_for_session(
     heap_path: &str,
     retain_field_data: bool,
 ) -> Result<SnapshotManifest, String> {
-    let graph = parse_hprof_file_with_options(heap_path, ParseOptions { retain_field_data })
-        .map_err(|error| error.to_string())?;
+    let graph = parse_hprof_file_with_options(
+        heap_path,
+        ParseOptions {
+            retain_field_data,
+            keep_unreachable: false,
+        },
+    )
+    .map_err(|error| error.to_string())?;
     let dominator = build_dominator_tree(&graph);
     store
         .save(heap_path, &graph, &dominator)
@@ -1145,8 +1150,8 @@ mod tests {
     fn add_rooted_big_cache(
         graph: &mut mnemosyne_core::hprof::ObjectGraph,
         object_id: u64,
-        shallow_size: u32,
-        child: Option<(u64, u32)>,
+        shallow_size: u64,
+        child: Option<(u64, u64)>,
     ) {
         let mut object = graph
             .get_object(0x1000)
@@ -1176,6 +1181,14 @@ mod tests {
     #[test]
     fn list_class_instances_matches_dotted_names_and_orders_deterministically() {
         let mut graph = graph_fixture();
+        // Make the fixture's own instance (and its child) the smallest.
+        for id in [0x1000, 0x2000] {
+            graph
+                .objects
+                .get_mut(&id)
+                .expect("fixture object")
+                .shallow_size = 4;
+        }
         add_rooted_big_cache(&mut graph, 0x3000, 16, None);
         add_rooted_big_cache(&mut graph, 0x4000, 8, Some((0x4100, 16)));
         add_rooted_big_cache(&mut graph, 0x5000, 8, Some((0x5100, 16)));
@@ -1389,7 +1402,10 @@ mod tests {
         std::io::Write::write_all(&mut file, bytes).map_err(|error| error.to_string())?;
         parse_hprof_file_with_options(
             file.path().to_str().expect("temp path must be valid UTF-8"),
-            ParseOptions { retain_field_data },
+            ParseOptions {
+                retain_field_data,
+                keep_unreachable: false,
+            },
         )
         .map_err(|error| error.to_string())
     }
@@ -1415,8 +1431,7 @@ mod tests {
     #[test]
     fn regroup_histogram_for_session_returns_superclass_groups() {
         let graph = graph_fixture();
-        let dominator = build_dominator_tree(&graph);
-        let histogram = regroup_histogram_for_session(&graph, &dominator, "superclass")
+        let histogram = regroup_histogram_for_session(&graph, "superclass")
             .expect("superclass regroup must succeed");
         assert_eq!(histogram.group_by, HistogramGroupBy::Superclass);
         assert!(!histogram.entries.is_empty());
@@ -1914,8 +1929,7 @@ mod tests {
             .await
             .expect("snapshot analysis must succeed");
 
-            let hydrate =
-                build_snapshot_workspace_hydrate(&manifest, "source-opaque", analysis);
+            let hydrate = build_snapshot_workspace_hydrate(&manifest, "source-opaque", analysis);
             let expected_display_name = display_name_for_path(&heap_path);
 
             assert_eq!(hydrate.snapshot.key, saved.heap_sha256);
@@ -2600,8 +2614,9 @@ mod tests {
                     top_leaks: Vec::new(),
                     summary: mnemosyne_core::HeapSummary {
                         heap_path: "fixture.hprof".into(),
-                        total_objects: 0,
-                        total_size_bytes: 0,
+                        total_objects: Some(0),
+                        total_size_bytes: Some(0),
+                        file_size_bytes: None,
                         classes: Vec::new(),
                         generated_at: std::time::SystemTime::UNIX_EPOCH,
                         header: None,
