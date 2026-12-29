@@ -2,6 +2,7 @@ use crate::{
     analysis::{AnalysisMode, AnalyzeResponse, DuplicateClassGroup, ProvenanceKind},
     config::OutputFormat,
     errors::{CoreError, CoreResult},
+    graph::GraphMetrics,
     hprof::{GcRootKind, OverviewSummary},
     plugin::PluginRegistry,
     report::cut_note,
@@ -790,6 +791,9 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
     if analysis.graph.dominators.is_empty() {
         push_kv(&mut doc, 2, "status", "empty");
     } else {
+        if let Some(total) = analysis.graph.dominator_root_count {
+            push_kv(&mut doc, 2, "total_top_level_objects", total);
+        }
         for (idx, dom) in analysis.graph.dominators.iter().enumerate() {
             doc.push_str(&format!("  dominator#{idx}\n"));
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
@@ -842,6 +846,14 @@ fn leak_note(analysis: &AnalyzeResponse) -> Option<String> {
         analysis.leaks.len(),
         leaks_cut_from(analysis)?,
         "objects that match the leak filters",
+    )
+}
+
+fn dominators_note(graph: &GraphMetrics) -> Option<String> {
+    cut_note(
+        graph.dominators.len(),
+        graph.dominator_root_count? as u64,
+        "top-level objects",
     )
 }
 
@@ -1050,6 +1062,9 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
 
     if !analysis.graph.dominators.is_empty() {
         body.push_str("\nDominators\n----------\n");
+        if let Some(note) = dominators_note(&analysis.graph) {
+            body.push_str(&format!("{note}\n"));
+        }
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             body.push_str(&format!(
@@ -1239,6 +1254,9 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     if !analysis.graph.dominators.is_empty() {
         doc.push_str("\n## Dominator Highlights\n");
+        if let Some(note) = dominators_note(&analysis.graph) {
+            doc.push_str(&format!("- {note}\n"));
+        }
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             doc.push_str(&format!(
@@ -1931,6 +1949,23 @@ mod tests {
             assert!(text.contains("(immediately dominates 2 objects)"), "{text}");
         }
         assert!(render_toon(&response).contains("immediately_dominates=2\n"));
+    }
+
+    #[test]
+    fn a_cut_dominator_list_says_how_many_objects_there_are() {
+        let mut response = sample_referrer_response();
+        response.graph.dominators = vec![Default::default(); 2];
+
+        response.graph.dominator_root_count = Some(5);
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(text.contains("Showing 2 of 5 top-level objects."), "{text}");
+        }
+        assert!(render_toon(&response).contains("total_top_level_objects=5\n"));
+
+        response.graph.dominator_root_count = Some(2);
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(!text.contains("top-level objects"), "{text}");
+        }
     }
 
     #[test]

@@ -14,6 +14,9 @@ every dump for the last gates; what is left is wording in text reports, which
 phase 1's query registry replaces. To resume, write the answer and set NOW.md's
 first line to `STATE: RUN`.
 **Reason:** a list that looks complete is against the rules of this phase.
+Status: no answer yet, but your note in NOW.md said to fix a failed gate's
+findings first, so P0-44 is fixed and verified. The next step is gate 7, unless
+you answer here that phase 0 passes on its own proof.
 Answer:
 
 ## Q35 (2026-12-29) What the class loader report lists (P0-54)

@@ -1,15 +1,12 @@
 STATE: RUN
-NEXT: BUILD phase=0 HARD
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth (sixth gate: NO-GO, see Q36)
 **Current row:** none
-**Next three rows:** P0-44, then what Q36 says
+**Next three rows:** none in phase 0 (all verified). Gate 7, or what Q36 says if it is answered
 **Blocked:** none
-
-## Fixes from gate 6
-1. P0-44: `analyze` text, Markdown and TOON say "Showing 12 of N" above the dominator list (N is `graph.dominator_root_count`).
 
 ## Gate 6
 - On b112466, clean build, empty cache, fresh MAT: 18 dumps equal (432 sections; 360 with --keep-unreachable). Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.
@@ -19,10 +16,10 @@ NEXT: BUILD phase=0 HARD
 - Smaller findings are P1-18.
 
 ## Last session
-- P0-54 fixed and verified: classes of removed loaders are gone from every report, and the class loader report equals MAT on 20 dumps, default and --keep-unreachable (480 and 400 sections).
-- Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.
-- diff.py now asks for root kinds in parallel: with MAT's answers cached, a full run takes under 2 minutes in each mode.
-- Run the UI suite on its own: next to a diff.py run, QueryConsolePanel tests pass their 5 s limit and the batch fails. Alone it takes 28 s.
+- P0-44 fixed and verified: `analyze` text and Markdown say "Showing 12 of N top-level objects.", TOON has `total_top_level_objects`. The harness checks all three against MAT's dominator tree.
+- 18 reference dumps and the gate 6 dump equal, default and --keep-unreachable (456 and 380 sections). Rust 900, session 58, harness tests, UI, clippy (stable) and fmt pass. Clippy 1.101 was not run.
+- Both diff.py modes can run at the same time with `--jobs 3` each, next to the Rust tests: 7 minutes in all this time.
+- Run the UI suite on its own: next to a diff.py run, QueryConsolePanel tests pass their 5 s limit and the batch fails. Alone it takes 21 s.
 - The drop and gate5 dumps for extra checks are in target/gate5-new.
 
 ## Gate 5
@@ -44,8 +41,3 @@ NEXT: BUILD phase=0 HARD
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.
