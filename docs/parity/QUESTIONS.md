@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q45 (2026-12-30) Smaller object columns split from P1-01 (P1-30)
+**Choice:** P1-30 stores class, shallow size, array length and reference start
+in 4 bytes (done). The parse cache is schema version 3: entries of version 2 are
+parsed again. P1-01 keeps the dominator step, the arrays on disk, the inbound
+arrays and the peak target.
+**Reason:** the rest of P1-01 is still more than one run.
+Answer:
+
 ## Q44 (2026-12-30) The parse cache changed format (P1-02)
 **Choice:** the cache is now `<sha256>.mnidx`, mapped on reopen, in the same
 directory as before. Old `.json` entries are not read, and the next save for the

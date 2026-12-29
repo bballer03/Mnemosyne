@@ -9,16 +9,20 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
-- P1-29 verified: fresh parse of the 1 GB dump peaks at 2695 MB (was 3624; MAT 1253). The dominator step frees its edges before the Lengauer-Tarjan arrays, its starts are u32, and data span columns are empty unless data is retained.
-- Next, P1-01: still 1442 MB above MAT. Measured before P1-29: the parsed graph alone was about 1.6 GB resident (27 M objects: ids, class_ids, sizes, kinds, reference_starts at 8 bytes each), so shrink those columns or write them to disk as made (layout B, Q39) before and during the dominator step. Stage probe: print VmRSS from /proc/self/status at each step.
+- P1-30 verified: class, shallow size, length and reference start of an object take 4 bytes. 1 GB dump peak 2695 to 2335 MB (MAT 1253). Cache schema 3.
+- Next, P1-01: still about 1080 MB above MAT. Stages on the 1 GB dump before P1-30: parsed graph 1283 MB resident (now about 0.9 GB), dominator step 2760 MB at its highest, in the Lengauer-Tarjan arrays. What is left: the dominator tree's own copy of the addresses (216 MB) and `children` as addresses (216 MB), the edge copy `Edges` (284 MB), reference_counts (108 MB, not needed once references are numbered), and layout B: write the columns the dominator step does not read (class, size, kind, length, ids) out and drop them before it (Q39).
+- Probe: print VmRSS and VmHWM from /proc/self/status at each step (target/p1-01/probe.py, probe2.py).
+- `analyze` with --strings --collections and the rest on, 1 GB dump: 5.2 GB and 39 s from the cache. Those analyses have no row for their memory yet; look when P1-01 is done.
 - Time: `analyze` takes 26 s and `leaks` 19 s on the 1 GB dump (over 10 s; MAT's parse takes 37 s).
-- target/p1-01/mnemosyne-before is now the binary from before P1-29.
+- target/p1-01/mnemosyne-before is now the binary from before P1-30.
+
+## P1-29
+- Fresh parse of the 1 GB dump went from 3624 to 2695 MB.
 
 ## Before P1-29
 - P1-02 verified: the parse cache is a mapped binary index (`core/src/snapshot/index.rs`, `column.rs`). 5 M object dump from the cache: `analyze` 3.2 to 2.0 s, 993 to 466 MB.
 - The 1 GB dump is target/p1-01/big-1g.hprof. The index maps `Column`s, so layout B can write each as it is made. The u64 columns (ids, class_ids, sizes, kinds, starts, children) are why the index is twice the dump.
 - tauri/Cargo.lock: add new crates by hand; `cargo --offline` without `--locked` also downgrades others.
-- target/p1-01/mnemosyne-before is now the binary from before P1-02.
 
 ## Before that
 - P1-28 verified: grouped retained sizes walk object numbers. 5 M object dump: `analyze` 15.3 to 5.4 s, from the cache 13.1 to 3.2 s.
