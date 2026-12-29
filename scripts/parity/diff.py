@@ -665,19 +665,53 @@ def diff_leak_records(dump, leaks):
     return rows
 
 
-def mat_retained_sets(dump, arguments):
-    """[{class: (objects, shallow)}]: MAT's retained set of each argument.
+def mat_tables(dump, commands):
+    """[{class: (objects, shallow)}]: the class table each command gives.
     One report asks for all of them, so MAT runs once."""
     report = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<section name="sets" xmlns="http://www.eclipse.org/mat/report.xsd">\n'
         f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>\n'
         + "".join(
-            f'<query name="c{i}_"><command>{escape("show_retained_set " + argument)}'
-            "</command></query>\n" for i, argument in enumerate(arguments))
+            f'<query name="c{i}_"><command>{escape(command)}'
+            "</command></query>\n" for i, command in enumerate(commands))
         + "</section>\n")
-    pages = ask_mat_report(dump, report, len(arguments))
-    return [parse_histogram(pages[i]) for i in range(len(arguments))]
+    pages = ask_mat_report(dump, report, len(commands))
+    return [parse_histogram(pages[i]) for i in range(len(commands))]
+
+
+def mat_retained_sets(dump, arguments):
+    """[{class: (objects, shallow)}]: MAT's retained set of each argument."""
+    return mat_tables(dump, ["show_retained_set " + argument for argument in arguments])
+
+
+def diff_referrers(dump, report):
+    """[(object, MAT, ours)]: the most referenced objects, how many objects
+    reference each and the classes that do so most, as MAT's inbounds give them."""
+    text = mat_query(
+        dump, 'oql "SELECT s.@objectAddress, inbounds(s).@length FROM INSTANCEOF java.lang.Object s"')
+    mat = {int(row[0]): int(row[1]) for row in csv_rows(text)}
+    ranking = report["referrer_report"]
+    entries = ranking["entries"]
+    rows = []
+    if ranking["total_objects_considered"] != len(mat):
+        rows.append(("objects", len(mat), ranking["total_objects_considered"]))
+    # Objects with equal counts may take each other's place, so compare counts.
+    expected = sorted(mat.values(), reverse=True)[:TOP]
+    seen = [entry["referrer_count"] for entry in entries]
+    if expected != seen:
+        rows.append(("largest counts", expected, seen))
+    addresses = [int(entry["object_id"], 16) for entry in entries]
+    tables = mat_tables(dump, [f"histogram SELECT OBJECTS inbounds(s) FROM OBJECTS {a:#x} s"
+                               for a in addresses])
+    for address, entry, table in zip(addresses, entries, tables):
+        classes = sorted(((name, count) for name, (count, _) in table.items()),
+                         key=lambda item: (-item[1], item[0]))[:5]
+        ours = [(name, count) for name, count in entry["top_referrer_classes"]]
+        if (mat.get(address), classes) != (entry["referrer_count"], ours):
+            rows.append((hex(address), (mat.get(address), classes),
+                         (entry["referrer_count"], ours)))
+    return rows
 
 
 def mat_class_sets(dump, classes):
@@ -817,6 +851,7 @@ def compare_dump(source, dump, show):
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
          "--collections", "--min-capacity", "0",
+         "--by-referrer",
          *KEEP_OURS, "--output-file", str(out)], work / "mnemosyne.log")
     report, no_graph = without_graph(json.loads(out.read_text()))
 
@@ -849,6 +884,7 @@ def compare_dump(source, dump, show):
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
+        ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),

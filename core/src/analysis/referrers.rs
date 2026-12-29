@@ -1,16 +1,14 @@
 //! Group-by-referrer analyzer (M8 Slice 8.B).
 //!
 //! Answers "which objects hold the most incoming references, and from
-//! where?" by ranking every object in the graph by its referrer count,
-//! reusing [`ObjectGraph::get_referrers`] — the existing O(1)-per-call
-//! primitive backed by a precomputed reverse-reference index — instead of
-//! building a second reverse index. See
-//! `docs/archive/design/milestone-8-reachability-references.md` §6/§10 (Slice
-//! 8.B) for the design.
+//! where?". The references are the ones of [`ObjectGraph::outgoing`], so an
+//! instance counts for its class object too, and an object that references a
+//! target twice counts once: MAT's inbound references.
 
 use crate::graph::DominatorTree;
-use crate::hprof::{ObjectGraph, ObjectId};
+use crate::hprof::{HeapObject, ObjectGraph, ObjectId};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 /// Up to this many distinct referrer classes are retained per entry,
@@ -35,14 +33,15 @@ pub struct ReferrerReport {
     pub total_objects_considered: usize,
 }
 
-/// Rank every object in `graph` by incoming reference count.
+/// Rank every object in `graph` by the number of objects that reference it.
 ///
-/// Reuses `graph.get_referrers(id)` (O(1) per call, backed by a
-/// precomputed reverse-reference index) — no new reverse index is built
-/// here. Ranking is `referrer_count` descending, tiebreak `retained_size`
+/// Ranking is `referrer_count` descending, tiebreak `retained_size`
 /// descending (objects with no dominator tree available sort as if
 /// `retained_size` were 0), final tiebreak `object_id` ascending for a
 /// deterministic total order.
+///
+/// One pass over the references counts them, and a second one collects the
+/// referrer classes of the `top_n` objects only.
 pub fn analyze_by_referrer(
     graph: &ObjectGraph,
     dominator: Option<&DominatorTree>,
@@ -50,42 +49,52 @@ pub fn analyze_by_referrer(
 ) -> ReferrerReport {
     let id_size = graph.identifier_size as usize;
 
-    let mut entries: Vec<ReferrerEntry> = graph
-        .objects
-        .values()
-        .map(|object| {
-            let referrers = graph.get_referrers(object.id);
-            let top_referrer_classes = top_referrer_classes(graph, &referrers);
+    let mut counts: HashMap<ObjectId, usize> = HashMap::new();
+    for_each_reference(graph, |_, target| *counts.entry(target).or_insert(0) += 1);
 
-            ReferrerEntry {
-                object_id: format_object_id(object.id, id_size),
-                class_name: graph
-                    .class_name(object.class_id)
-                    .unwrap_or("<unknown>")
-                    .to_string(),
-                retained_size: dominator.map(|dom| dom.retained_size(object.id)),
-                referrer_count: referrers.len(),
-                top_referrer_classes,
-            }
+    let mut ranked: Vec<(usize, Option<u64>, ObjectId)> = graph
+        .objects
+        .keys()
+        .map(|&id| {
+            (
+                counts.get(&id).copied().unwrap_or(0),
+                dominator.map(|dom| dom.retained_size(id)),
+                id,
+            )
         })
         .collect();
+    drop(counts);
+    let total_objects_considered = ranked.len();
+    ranked.sort_unstable_by_key(|&(count, retained, id)| {
+        (Reverse(count), Reverse(retained.unwrap_or(0)), id)
+    });
+    ranked.truncate(top_n);
 
-    let total_objects_considered = entries.len();
-
-    entries.sort_by(|left, right| {
-        right
-            .referrer_count
-            .cmp(&left.referrer_count)
-            .then_with(|| {
-                right
-                    .retained_size
-                    .unwrap_or(0)
-                    .cmp(&left.retained_size.unwrap_or(0))
-            })
-            .then_with(|| left.object_id.cmp(&right.object_id))
+    let mut classes: HashMap<ObjectId, HashMap<&str, usize>> = ranked
+        .iter()
+        .map(|&(_, _, id)| (id, HashMap::new()))
+        .collect();
+    for_each_reference(graph, |source, target| {
+        if let Some(by_class) = classes.get_mut(&target) {
+            let name = graph.class_name(source.class_id).unwrap_or("<unknown>");
+            *by_class.entry(name).or_insert(0) += 1;
+        }
     });
 
-    entries.truncate(top_n);
+    let entries = ranked
+        .into_iter()
+        .map(|(referrer_count, retained_size, id)| ReferrerEntry {
+            object_id: format_object_id(id, id_size),
+            class_name: graph
+                .get_object(id)
+                .and_then(|object| graph.class_name(object.class_id))
+                .unwrap_or("<unknown>")
+                .to_string(),
+            retained_size,
+            referrer_count,
+            top_referrer_classes: top_referrer_classes(&classes[&id]),
+        })
+        .collect();
 
     ReferrerReport {
         entries,
@@ -93,21 +102,27 @@ pub fn analyze_by_referrer(
     }
 }
 
-/// Group `referrers` by class name, count occurrences, and keep the top
-/// [`MAX_TOP_REFERRER_CLASSES`] sorted by count desc (alphabetical
-/// tiebreak for determinism).
-fn top_referrer_classes(graph: &ObjectGraph, referrers: &[ObjectId]) -> Vec<(String, usize)> {
-    let mut class_counts: HashMap<String, usize> = HashMap::new();
-    for &referrer_id in referrers {
-        let class_name = graph
-            .get_object(referrer_id)
-            .and_then(|obj| graph.class_name(obj.class_id))
-            .unwrap_or("<unknown>")
-            .to_string();
-        *class_counts.entry(class_name).or_insert(0) += 1;
+/// Call `visit` once for each pair of an object and another object it references.
+fn for_each_reference<'a>(graph: &'a ObjectGraph, mut visit: impl FnMut(&'a HeapObject, ObjectId)) {
+    let mut targets: Vec<ObjectId> = Vec::new();
+    for source in graph.objects.values() {
+        targets.clear();
+        targets.extend(graph.outgoing(source));
+        targets.sort_unstable();
+        targets.dedup();
+        for &target in &targets {
+            visit(source, target);
+        }
     }
+}
 
-    let mut top: Vec<(String, usize)> = class_counts.into_iter().collect();
+/// The [`MAX_TOP_REFERRER_CLASSES`] largest counts, descending, with an
+/// alphabetical tiebreak for determinism.
+fn top_referrer_classes(class_counts: &HashMap<&str, usize>) -> Vec<(String, usize)> {
+    let mut top: Vec<(String, usize)> = class_counts
+        .iter()
+        .map(|(&name, &count)| (name.to_string(), count))
+        .collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top.truncate(MAX_TOP_REFERRER_CLASSES);
     top
@@ -220,6 +235,26 @@ mod tests {
     }
 
     #[test]
+    fn counts_class_references_and_each_referrer_once() {
+        let mut graph = ObjectGraph::new(8);
+        add_class(&mut graph, 9, "java.lang.Class");
+        add_class(&mut graph, 1, "com.example.Leaf");
+        add_object(&mut graph, 1, 9, 16, &[]); // the class object of Leaf
+        add_object(&mut graph, 100, 1, 16, &[1, 200, 200]);
+        add_object(&mut graph, 200, 1, 16, &[]);
+
+        let report = analyze_by_referrer(&graph, None, 10);
+        let entry = |id| {
+            let id = format_object_id(id, 8);
+            report.entries.iter().find(|e| e.object_id == id).unwrap()
+        };
+
+        // 100 references its class twice over (class id and field), counted once.
+        assert_eq!(entry(1).referrer_count, 2);
+        assert_eq!(entry(200).referrer_count, 1);
+    }
+
+    #[test]
     fn ties_on_referrer_count_break_by_retained_size_desc() {
         let mut graph = ObjectGraph::new(8);
         add_class(&mut graph, 1, "com.example.Root");
@@ -270,7 +305,7 @@ mod tests {
     fn no_dominator_tree_yields_none_retained_size() {
         let mut graph = ObjectGraph::new(8);
         add_class(&mut graph, 1, "com.example.Leaf");
-        add_object(&mut graph, 1, 1, 16, &[]);
+        add_object(&mut graph, 10, 1, 16, &[]);
 
         let report = analyze_by_referrer(&graph, None, 10);
 

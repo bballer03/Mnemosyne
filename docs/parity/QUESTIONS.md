@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q25 (2026-12-29) `--by-referrer` counts class references (P0-38)
+**Choice:** the ranking now counts the same references as the dominator tree and
+MAT's inbounds: an instance counts for its class object too. Class objects of
+common classes now lead the list. `inspect` and OQL `inbounds`/`outbounds` still
+leave the class reference out (P1-16). **Reason:** the engine proof is equality
+with MAT. It changes `referrer_report` values in CLI and MCP output; the fields
+are the same.
+Answer:
+
 ## Q24 (2026-12-29) Leak records: `instances` is now `retained_objects` (P0-37)
 **Choice:** removed `instances` from leak records (CLI and MCP JSON, TOON,
 tables) and added `retained_objects` and `object_id`. The first record of a class
