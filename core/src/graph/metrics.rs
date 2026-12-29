@@ -87,29 +87,30 @@ pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> Histo
     let mut total_instances = 0_u64;
     let mut total_shallow_size = 0_u64;
 
-    for (&obj_id, obj) in &graph.objects {
+    // Classes that are still in the heap get a row even with no instances.
+    for &class_id in graph.classes.keys() {
+        if graph.objects.contains_key(&class_id) {
+            let key = resolve_histogram_key(graph, class_id, group_by);
+            if group_by == HistogramGroupBy::Superclass {
+                record_superclass_parent(&mut superclass_parents, graph, &key, class_id);
+            }
+            entries_by_key
+                .entry(key.clone())
+                .or_insert_with(|| empty_histogram_entry(key));
+        }
+    }
+
+    for obj in graph.objects.values() {
         let shallow_size = obj.shallow_size;
-        let key = resolve_histogram_key(graph, obj_id, group_by);
+        let key = resolve_histogram_key(graph, obj.class_id, group_by);
 
         if group_by == HistogramGroupBy::Superclass {
-            let candidate = resolve_superclass_parent_key(graph, obj.class_id);
-            superclass_parents
-                .entry(key.clone())
-                .and_modify(|known| {
-                    if known != &candidate {
-                        *known = None;
-                    }
-                })
-                .or_insert(candidate);
+            record_superclass_parent(&mut superclass_parents, graph, &key, obj.class_id);
         }
 
-        let entry = entries_by_key.entry(key.clone()).or_insert(HistogramEntry {
-            key,
-            parent_key: None,
-            instance_count: 0,
-            shallow_size: 0,
-            retained_size: 0,
-        });
+        let entry = entries_by_key
+            .entry(key.clone())
+            .or_insert_with(|| empty_histogram_entry(key));
         entry.instance_count += 1;
         entry.shallow_size += shallow_size;
 
@@ -125,7 +126,7 @@ pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> Histo
         .collect();
     let retained = group_retained_sizes(graph, entries.len(), |object| {
         group_by_key
-            .get(resolve_histogram_key(graph, object.id, group_by).as_str())
+            .get(resolve_histogram_key(graph, object.class_id, group_by).as_str())
             .copied()
     });
     for (entry, retained_size) in entries.iter_mut().zip(retained) {
@@ -270,31 +271,56 @@ fn summarize_objects(graph: &ObjectGraph, ids: &[ObjectId]) -> UnreachableSet {
     }
 }
 
+/// A superclass bucket keeps a parent only if all its classes agree on it.
+fn record_superclass_parent(
+    parents: &mut HashMap<String, Option<String>>,
+    graph: &ObjectGraph,
+    key: &str,
+    class_id: ClassId,
+) {
+    let candidate = resolve_superclass_parent_key(graph, class_id);
+    parents
+        .entry(key.to_string())
+        .and_modify(|known| {
+            if known != &candidate {
+                *known = None;
+            }
+        })
+        .or_insert(candidate);
+}
+
+fn empty_histogram_entry(key: String) -> HistogramEntry {
+    HistogramEntry {
+        key,
+        parent_key: None,
+        instance_count: 0,
+        shallow_size: 0,
+        retained_size: 0,
+    }
+}
+
+/// The histogram row that instances of `class_id` belong to.
 fn resolve_histogram_key(
     graph: &ObjectGraph,
-    obj_id: ObjectId,
+    class_id: ClassId,
     group_by: HistogramGroupBy,
 ) -> String {
-    let Some(obj) = graph.objects.get(&obj_id) else {
-        return String::from("<unknown>");
-    };
-
     match group_by {
         HistogramGroupBy::Class => graph
-            .class_name(obj.class_id)
+            .class_name(class_id)
             .unwrap_or("<unknown>")
             .to_string(),
         HistogramGroupBy::Package => {
-            extract_package_name(graph.class_name(obj.class_id).unwrap_or("<unknown>"))
+            extract_package_name(graph.class_name(class_id).unwrap_or("<unknown>"))
         }
         HistogramGroupBy::ClassLoader => graph
             .classes
-            .get(&obj.class_id)
+            .get(&class_id)
             .map(|class| resolve_class_loader_name(graph, class.class_loader_id))
             .unwrap_or_else(|| String::from("<unknown>")),
         HistogramGroupBy::Superclass => {
-            if graph.classes.contains_key(&obj.class_id) {
-                resolve_superclass_key(graph, obj.class_id)
+            if graph.classes.contains_key(&class_id) {
+                resolve_superclass_key(graph, class_id)
             } else {
                 String::from("<unknown>")
             }
@@ -644,6 +670,27 @@ mod tests {
             .unwrap();
         assert_eq!(cache_group.instance_count, 2);
         assert_eq!(default_group.instance_count, 1);
+    }
+
+    #[test]
+    fn histogram_lists_classes_without_instances() {
+        let mut graph = make_test_graph(&[(100, 900, 16, &[])], &[100]);
+        add_class(&mut graph, 100, "com.example.Unused", 0);
+        add_class(&mut graph, 200, "com.example.Unloaded", 0);
+        add_class(&mut graph, 900, "java.lang.Class", 0);
+
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
+
+        // 200 has no class object in the heap, so it has no row.
+        let rows: Vec<_> = histogram
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.instance_count, e.shallow_size))
+            .collect();
+        assert_eq!(
+            rows,
+            [("java.lang.Class", 1, 16), ("com.example.Unused", 0, 0)]
+        );
     }
 
     #[test]
