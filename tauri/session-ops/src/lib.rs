@@ -2425,7 +2425,9 @@ mod tests {
             .await
             .expect("chat must succeed");
             assert!(chat.get("summary").and_then(Value::as_str).is_some());
-            assert!(chat.get("model").and_then(Value::as_str).is_some());
+            // Rules answered, so there is no model and no confidence to report.
+            assert_eq!(chat.get("model"), Some(&Value::Null));
+            assert_eq!(chat.get("confidence"), Some(&Value::Null));
             assert!(chat.get("wire").is_none(), "wire body must stay off UI");
 
             let got = get_ai_session_for_session(&store, &session_id).expect("get must succeed");

@@ -244,6 +244,25 @@ describe("InvestigationAssistantPage", () => {
     expect(chatCalls).toBe(1);
   });
 
+  it("shows no provider and no model when the host bridge answers from rules", async () => {
+    const user = userEvent.setup();
+    seedArtifact();
+    window.__MNEMOSYNE_ASSISTANT_BRIDGE__ = {
+      createAiSession: async () => ({ session_id: "mcp-ui-rules" }),
+      chatSession: async () => ({ summary: "Rule-based answer.", model: null, confidence: null }),
+    };
+
+    const view = renderPage();
+    await user.type(view.getByLabelText(/ask a follow-up/i), "What next?");
+    await user.click(view.getByRole("button", { name: /^ask$/i }));
+
+    const answer = await view.findByText(/Rule-based answer/);
+    const turn = answer.closest("li")?.textContent ?? "";
+    expect(turn).toMatch(/provenance:\s*rules/i);
+    expect(turn).not.toMatch(/provider|model/i);
+    expect(view.getByText(/mode:\s*rules/i)).toBeInTheDocument();
+  });
+
   it("falls back to rules with recovery guidance on provider timeout", async () => {
     const user = userEvent.setup();
     seedArtifact();

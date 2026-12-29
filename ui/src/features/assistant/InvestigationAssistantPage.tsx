@@ -174,7 +174,7 @@ export function InvestigationAssistantPage() {
       }
       if (result.notice) {
         setProviderNotice(result.notice);
-      } else if (result.turn.provenance === "provider") {
+      } else if (result.sessionId) {
         setProviderNotice(undefined);
       }
 
@@ -217,7 +217,7 @@ export function InvestigationAssistantPage() {
       return;
     }
     setProviderNotice(
-      "Assistant host bridge detected. Ask uses chatSession with provider provenance; rules mode remains the offline fallback on error.",
+      "Assistant host bridge detected. Ask uses chatSession; each answer says whether a provider or the built-in rules wrote it.",
     );
     if (!outboundNotice) {
       setOutboundNotice(OUTBOUND_METADATA_NOTICE);
@@ -401,8 +401,8 @@ export function InvestigationAssistantPage() {
 
           {history.length === 0 ? (
             <p style={{ margin: 0, color: "#a78bfa" }}>
-              No turns yet. Ask a question to start a bounded session (rules offline, provider when
-              the host bridge is connected).
+              No turns yet. Ask a question to start a bounded session (rules, or a provider when the
+              host bridge has one configured).
             </p>
           ) : (
             <ol style={{ margin: 0, paddingLeft: "1.2rem", display: "grid", gap: "0.75rem" }}>
@@ -411,7 +411,8 @@ export function InvestigationAssistantPage() {
                   <div style={{ color: "#e9d5ff" }}>Q: {turn.question}</div>
                   <div>A: {turn.answerSummary}</div>
                   <div style={{ fontSize: "0.8rem", color: "#c4b5fd" }}>
-                    Provenance: {turn.provenance} · model {turn.model}
+                    Provenance: {turn.provenance}
+                    {turn.model ? ` · model ${turn.model}` : null}
                   </div>
                 </li>
               ))}
