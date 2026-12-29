@@ -4,11 +4,12 @@ NEXT: BUILD phase=0
 # Now
 
 **Phase:** 0 Truth
-**Current row:** P0-19 (OQL and flame graph GC paths use the same roots as the dominator tree)
-**Next three rows:** P0-20, P0-21, P0-22 (then P0-23)
+**Current row:** P0-20 (one used-heap size everywhere)
+**Next three rows:** P0-21, P0-22, P0-23 (then P0-24)
 **Blocked:** none
 
 ## Last session
-- P0-18 verified: thread total and `retained_size` class rules equal MAT on all 18 dumps.
-- `diff.py $(python3 scripts/parity/dumps.py)` takes 30 to 50 minutes; run it in the background with a timeout of at least 60 minutes.
+- P0-19 verified: OQL and flame graph GC paths use the dominator tree's roots; added row P0-24.
+- `diff.py $(python3 scripts/parity/dumps.py)` takes over 30 minutes; run it in the background with timeout 7200000.
+- Do not run `@gcRootPath` over many objects (P0-24): narrow with `WHERE @objectAddress = "0x..."`.
 - gdb cannot attach to a running process here (ptrace_scope); start the program under gdb instead.

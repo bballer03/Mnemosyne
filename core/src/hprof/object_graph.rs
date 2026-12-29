@@ -410,17 +410,18 @@ impl ObjectGraph {
     /// entries are not among them: the thread object references them, so it
     /// dominates them. `gc_roots` still lists every record of the dump.
     pub fn root_object_ids(&self) -> HashSet<ObjectId> {
+        self.root_records().map(|root| root.object_id).collect()
+    }
+
+    /// The records behind [`Self::root_object_ids`].
+    pub(crate) fn root_records(&self) -> impl Iterator<Item = &GcRoot> + '_ {
         let threads: HashSet<u32> = self.threads().map(|(serial, _)| serial).collect();
-        self.gc_roots
-            .iter()
-            .filter(|root| {
-                root.root_type
-                    .thread_context()
-                    .is_none_or(|serial| !threads.contains(&serial))
-            })
-            .map(|root| root.object_id)
-            .filter(|id| self.objects.contains_key(id))
-            .collect()
+        self.gc_roots.iter().filter(move |root| {
+            root.root_type
+                .thread_context()
+                .is_none_or(|serial| !threads.contains(&serial))
+                && self.objects.contains_key(&root.object_id)
+        })
     }
 
     /// (thread serial, thread object) for each thread object in the dump. The

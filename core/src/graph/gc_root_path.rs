@@ -92,7 +92,7 @@ fn build_reverse_edges(graph: &ObjectGraph) -> HashMap<ObjectId, Vec<ObjectId>> 
 
 fn build_gc_root_lookup(graph: &ObjectGraph) -> HashMap<ObjectId, GcRootKind> {
     let mut lookup = HashMap::new();
-    for root in &graph.gc_roots {
+    for root in graph.root_records() {
         lookup
             .entry(root.object_id)
             .or_insert_with(|| gc_root_kind(root.root_type.clone()));
@@ -224,6 +224,32 @@ mod tests {
         let graph = synthetic_graph();
 
         assert_eq!(shortest_gc_root_path(&graph, 99, 8), None);
+    }
+
+    #[test]
+    fn a_thread_local_is_reached_through_its_thread() {
+        let mut graph = synthetic_graph();
+        graph.objects.get_mut(&1).unwrap().references.push(3);
+        add_root(
+            &mut graph,
+            3,
+            GcRootType::JavaFrame {
+                thread_serial: 7,
+                frame: 0,
+            },
+        );
+        add_root(
+            &mut graph,
+            1,
+            GcRootType::ThreadObject {
+                thread_serial: 7,
+                stack_trace_serial: 0,
+            },
+        );
+
+        let path = shortest_gc_root_path(&graph, 3, 8).expect("path should exist");
+
+        assert_eq!(path.frames, vec![1, 3]);
     }
 
     #[test]

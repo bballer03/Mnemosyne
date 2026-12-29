@@ -215,11 +215,51 @@ def mat_tree(dump, command, snapshot=None):
     return parse_tree(pages[0].read_text())
 
 
+# MAT's names for the types of GC root, as ours with the underscores removed.
+MAT_ROOT_KINDS = {
+    "System Class": "stickyclass", "JNI Global": "jniglobal", "JNI Local": "jnilocal",
+    "Java Local": "javaframe", "Thread": "threadobject", "Busy Monitor": "monitorused",
+    "Thread Block": "threadblock", "Native Stack": "nativestack", "Unknown": "unknown",
+}
+
+
+def mat_root_kinds(dump):
+    """The types of root MAT lists, which leave out what a thread's stack holds."""
+    work = dump.parent
+    mat_tree(dump, "gc_roots")
+    page = next(p for p in work.glob("*_Query/pages/*") if p.is_file()).read_text()
+    names = [n.strip() for n in re.findall(r"^([A-Za-z][^|]*?)\s*\|\s*[\d,]+ \|", page, re.M)]
+    return {MAT_ROOT_KINDS.get(n, n) for n in names if not n.startswith("Total")}
+
+
+def diff_flame_roots(dump, kinds):
+    """Every flame graph stack starts at a type of root that MAT has."""
+    folded = dump.parent / "flame.folded"
+    run([str(BIN), "flamegraph", str(dump), "--root", "gc-root-path", "--format",
+         "folded-stack", "--mode", "deep", "-o", str(folded)], dump.parent / "flame.log")
+    found = re.findall(r"^<gc-root:(\w+)>", folded.read_text(), re.M)
+    extra = sorted({k for k in found if k.replace("_", "") not in kinds})
+    return [(f"<gc-root:{k}>", "no such root", f"{found.count(k)} stacks") for k in extra]
+
+
+def our_oql_path(dump, name, address):
+    """(root kind, objects on the path) from OQL's @gcRootPath, for one object:
+    every path in a result costs a pass over the whole graph."""
+    query = f'SELECT @gcRootPath FROM "{name}" WHERE @objectAddress = "0x{address:08X}"'
+    out = subprocess.run([str(BIN), "query", str(dump), query], capture_output=True, text=True)
+    found = re.search(r"^GcRoot/(.*)$", out.stdout, re.M)
+    if not found:
+        return "no path", 0
+    frames = found[1].split(" -> ")
+    return frames[0].lower(), len(frames) - 1
+
+
 def diff_paths(dump, classes):
     """[(instance, MAT, ours)]: the shortest path has MAT's length, and MAT knows
     every reference on ours under the same field name."""
     rows = []
     references = {}
+    kinds = mat_root_kinds(dump)
     for name in PATH_CHECKS:
         if name not in classes:
             continue
@@ -234,6 +274,10 @@ def diff_paths(dump, classes):
                 capture_output=True, text=True)
             path = parse_gc_path(out.stdout)
             what = f"{name} {target:#x}"
+            kind, length = our_oql_path(dump, name, target)
+            if length != len(expected) or (kind not in kinds):
+                rows.append((f"{what} OQL", f"{len(expected)} objects from {sorted(kinds)}",
+                             f"{length} objects from {kind}"))
             if not expected or len(path) != len(expected):
                 rows.append((what, f"{len(expected)} objects", f"{len(path)} objects"))
                 continue
@@ -251,7 +295,7 @@ def diff_paths(dump, classes):
                     value = [row[0] for row in csv_rows(mat_query(dump, query))]
                     if value != [str(child)]:
                         rows.append((f"{what} {parent:#x}.{field}", value, child))
-    return rows
+    return rows + diff_flame_roots(dump, kinds)
 
 
 def without_graph(report):
