@@ -29,6 +29,7 @@
 //! - `thread_local_review` calls [`crate::analysis::inspect_threads`] as-is.
 //! - `top_retainers` calls [`crate::graph::DominatorTree::top_retained`] as-is.
 
+use crate::snapshot::Snapshot;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
@@ -144,7 +145,7 @@ fn run_root_kind_breakdown(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let mut roots: BTreeMap<GcRootKind, (usize, HashSet<u64>)> = BTreeMap::new();
-    for root in &graph.gc_roots {
+    for root in graph.gc_roots() {
         let kind = gc_root_kind(root.root_type.clone());
         let entry = roots.entry(kind).or_default();
         entry.0 += 1;
@@ -175,7 +176,7 @@ fn run_root_kind_breakdown(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let output = json!({
         "root_kinds": root_kinds,
-        "total_roots": graph.gc_roots.len(),
+        "total_roots": graph.gc_roots().len(),
     });
 
     state.context["root_kind_breakdown"] = output.clone();
@@ -214,15 +215,15 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
-    let id_size = graph.identifier_size as usize;
+    let id_size = graph.identifier_size() as usize;
 
     let top_retainers: Vec<Value> = dominator
         .top_retained(top_n)
         .into_iter()
         .map(|(object_id, retained_bytes)| {
             let class_name = graph
-                .get_object(object_id)
-                .and_then(|obj| graph.class_name(obj.class_id))
+                .object(object_id)
+                .and_then(|obj| graph.class_name(obj.class_id()))
                 .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let width = id_size * 2;

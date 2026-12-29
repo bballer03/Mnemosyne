@@ -6,7 +6,8 @@ pub use class_hierarchy::collapse_class_hierarchy;
 pub use dominator::collapse_dominator;
 pub use gc_root_path::collapse_gc_root_path;
 
-use crate::{graph::DominatorTree, hprof::ObjectGraph, report::flamegraph::FlameRoot};
+use crate::snapshot::Snapshot;
+use crate::{graph::DominatorTree, report::flamegraph::FlameRoot};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CollapseOptions {
@@ -25,7 +26,7 @@ impl Default for CollapseOptions {
 
 pub fn collapse(
     strategy: FlameRoot,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> crate::report::flamegraph::FoldedStacks {

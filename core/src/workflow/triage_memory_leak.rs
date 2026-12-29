@@ -285,7 +285,7 @@ fn run_investigate_suspect(state: &mut WorkflowState, input: &Value) -> CoreResu
     // See module doc comment: analyze_by_referrer ranks the whole graph, so
     // request every object and filter to the suspect's class afterward
     // rather than trusting a small top_n to happen to include it.
-    let referrer_top_n = graph.objects.len().max(1);
+    let referrer_top_n = graph.object_count().max(1);
     let referrer_report = analyze_by_referrer(&graph, Some(&dominator), referrer_top_n);
     let referrer_entries: Vec<_> = referrer_report
         .entries

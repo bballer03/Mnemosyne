@@ -1,9 +1,10 @@
+use crate::snapshot::Snapshot;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{CoreError, CoreResult};
-use crate::hprof::{ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
 use crate::operation::{NoopOperationObserver, OperationObserver};
 
 /// Virtual super-root ID that doesn't collide with real HPROF object IDs.
@@ -50,19 +51,19 @@ pub struct DominatorTree {
 /// 2. Numbers the objects and lists their references in flat arrays.
 /// 3. Runs Lengauer-Tarjan from the virtual root.
 /// 4. Computes retained sizes via post-order traversal.
-pub fn build_dominator_tree(graph: &ObjectGraph) -> DominatorTree {
+pub fn build_dominator_tree(graph: &impl Snapshot) -> DominatorTree {
     build_dominator_tree_controlled(graph, &NoopOperationObserver)
         .expect("the no-op observer cannot cancel dominator construction")
 }
 
 /// Build a dominator tree with bounded cooperative cancellation checkpoints.
 pub fn build_dominator_tree_controlled(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     observer: &dyn OperationObserver,
 ) -> CoreResult<DominatorTree> {
     ensure_not_cancelled(observer)?;
     // -- 1. Number the objects ----------------------------------------------
-    let mut ids: Vec<ObjectId> = graph.objects.keys().copied().collect();
+    let mut ids: Vec<ObjectId> = graph.objects().map(|object| object.id()).collect();
     ids.sort_unstable();
     let node_count = u32::try_from(ids.len() + 1).expect("fewer than 2^32 objects");
     let node_of: HashMap<ObjectId, u32> = ids.iter().copied().zip(1..node_count).collect();
@@ -71,13 +72,14 @@ pub fn build_dominator_tree_controlled(
     let mut edges = Edges::with_capacity(ids.len() + 1);
     edges
         .targets
-        .extend(graph.root_object_ids().iter().map(|id| node_of[id]));
+        .extend(graph.root_object_ids().map(|id| node_of[&id]));
     edges.end_node();
     for (index, id) in ids.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        let references = graph.outgoing(&graph.objects[id]);
+        let object = graph.object(*id).expect("numbered above");
+        let references = graph.outgoing(object);
         edges
             .targets
             .extend(references.filter_map(|target| node_of.get(&target).copied()));
@@ -130,7 +132,10 @@ pub fn build_dominator_tree_controlled(
             ensure_not_cancelled(observer)?;
         }
         let node = node as usize;
-        retained_sizes[node] += graph.objects[&ids[node - 1]].shallow_size;
+        retained_sizes[node] += graph
+            .object(ids[node - 1])
+            .expect("numbered above")
+            .shallow_size();
         let size = retained_sizes[node];
         retained_sizes[dominators[node] as usize] += size;
     }
@@ -394,6 +399,7 @@ impl DominatorTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hprof::ObjectGraph;
     use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectKind};
     use crate::{OperationObserver, OperationProgressSnapshot};
     use std::sync::atomic::{AtomicUsize, Ordering};

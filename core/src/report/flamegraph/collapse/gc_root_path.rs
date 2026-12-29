@@ -1,6 +1,7 @@
+use crate::snapshot::Snapshot;
 use crate::{
     graph::{gc_root_path::GcRootPathIndex, DominatorTree},
-    hprof::{GcRootKind, ObjectGraph, ObjectId},
+    hprof::{GcRootKind, ObjectId},
     report::flamegraph::{apply_budget, CollapseOptions, FlameRoot, FoldedStack, FoldedStacks},
 };
 
@@ -8,7 +9,7 @@ const MAX_TOTAL_PATH_FRAMES: usize = 32;
 const MAX_OBJECT_PATH_FRAMES: usize = MAX_TOTAL_PATH_FRAMES - 1;
 
 pub fn collapse_gc_root_path(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> FoldedStacks {
@@ -40,7 +41,7 @@ pub fn collapse_gc_root_path(
 }
 
 fn select_seed_objects(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     gc_root_paths: &GcRootPathIndex,
     max_frames: usize,
@@ -55,7 +56,7 @@ fn select_seed_objects(
         .take(seed_limit)
         .collect()
 }
-fn build_frames(graph: &ObjectGraph, root_kind: GcRootKind, path: &[ObjectId]) -> Vec<String> {
+fn build_frames(graph: &impl Snapshot, root_kind: GcRootKind, path: &[ObjectId]) -> Vec<String> {
     let mut frames = Vec::with_capacity(path.len() + 1);
     frames.push(format!("<gc-root:{}>", gc_root_kind_name(root_kind)));
 
@@ -88,15 +89,15 @@ fn cap_object_frames(object_frames: Vec<String>) -> Vec<String> {
     capped
 }
 
-fn class_name_for_object(graph: &ObjectGraph, object_id: ObjectId) -> String {
-    let Some(object) = graph.objects.get(&object_id) else {
+fn class_name_for_object(graph: &impl Snapshot, object_id: ObjectId) -> String {
+    let Some(object) = graph.object(object_id) else {
         return format!("<unknown object id={object_id}>");
     };
 
     graph
-        .class_name(object.class_id)
+        .class_name(object.class_id())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("<unknown class id={}>", object.class_id))
+        .unwrap_or_else(|| format!("<unknown class id={}>", object.class_id()))
 }
 
 fn gc_root_kind_name(root_kind: GcRootKind) -> &'static str {

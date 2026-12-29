@@ -13,6 +13,7 @@
 //! - `explain` composes a deterministic, offline summary from prior step
 //!   context (no live AI provider).
 
+use crate::snapshot::Snapshot;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -339,7 +340,7 @@ fn run_inspect_retention(state: &mut WorkflowState, input: &Value) -> CoreResult
             ))
         })?;
 
-    let id_width = usize::from(graph.identifier_size) * 2;
+    let id_width = usize::from(graph.identifier_size()) * 2;
     let object_id_hex = format!("0x{loader_object_id:0id_width$X}");
     let gc_paths = find_all_gc_paths(&AllPathsRequest {
         heap_path: state.heap_path.clone(),

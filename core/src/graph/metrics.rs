@@ -86,15 +86,15 @@ fn format_graph_object_id(object_id: ObjectId, id_size: u8) -> String {
     format!("0x{object_id:0width$X}")
 }
 
-pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> HistogramResult {
+pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> HistogramResult {
     let mut entries_by_key: HashMap<String, HistogramEntry> = HashMap::new();
     let mut superclass_parents: HashMap<String, Option<String>> = HashMap::new();
     let mut total_instances = 0_u64;
     let mut total_shallow_size = 0_u64;
 
     // Classes that are still in the heap get a row even with no instances.
-    for &class_id in graph.classes.keys() {
-        if graph.objects.contains_key(&class_id) {
+    for class_id in graph.classes().map(|class| class.class_obj_id) {
+        if graph.object(class_id).is_some() {
             let key = resolve_histogram_key(graph, class_id, group_by);
             if group_by == HistogramGroupBy::Superclass {
                 record_superclass_parent(&mut superclass_parents, graph, &key, class_id);
@@ -105,12 +105,12 @@ pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> Histo
         }
     }
 
-    for obj in graph.objects.values() {
-        let shallow_size = obj.shallow_size;
-        let key = resolve_histogram_key(graph, obj.class_id, group_by);
+    for obj in graph.objects() {
+        let shallow_size = obj.shallow_size();
+        let key = resolve_histogram_key(graph, obj.class_id(), group_by);
 
         if group_by == HistogramGroupBy::Superclass {
-            record_superclass_parent(&mut superclass_parents, graph, &key, obj.class_id);
+            record_superclass_parent(&mut superclass_parents, graph, &key, obj.class_id());
         }
 
         let entry = entries_by_key
@@ -204,15 +204,15 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
 }
 
 fn mark(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     from: impl IntoIterator<Item = ObjectId>,
     reached: &mut HashSet<ObjectId>,
 ) {
     let mut queue: Vec<ObjectId> = from.into_iter().filter(|&id| reached.insert(id)).collect();
     while let Some(id) = queue.pop() {
-        if let Some(object) = graph.objects.get(&id) {
+        if let Some(object) = graph.object(id) {
             for reference in graph.outgoing(object) {
-                if graph.objects.contains_key(&reference) && reached.insert(reference) {
+                if graph.object(reference).is_some() && reached.insert(reference) {
                     queue.push(reference);
                 }
             }
@@ -222,11 +222,11 @@ fn mark(
 
 /// One object of each strongly connected component of `ids`, referrers before
 /// what they reference, so that a root is only needed where nothing leads.
-fn entry_points(graph: &ObjectGraph, ids: &[ObjectId]) -> Vec<ObjectId> {
+fn entry_points(graph: &impl Snapshot, ids: &[ObjectId]) -> Vec<ObjectId> {
     let mut edges = DiGraph::<ObjectId, ()>::new();
     let nodes: HashMap<ObjectId, _> = ids.iter().map(|&id| (id, edges.add_node(id))).collect();
     for (&id, &node) in &nodes {
-        for reference in graph.outgoing(&graph.objects[&id]) {
+        for reference in graph.outgoing(graph.object(id).expect("listed by the caller")) {
             if let Some(&target) = nodes.get(&reference) {
                 edges.add_edge(node, target, ());
             }
@@ -241,14 +241,14 @@ fn entry_points(graph: &ObjectGraph, ids: &[ObjectId]) -> Vec<ObjectId> {
     entries
 }
 
-fn summarize_objects(graph: &ObjectGraph, ids: &[ObjectId]) -> UnreachableSet {
+fn summarize_objects(graph: &impl Snapshot, ids: &[ObjectId]) -> UnreachableSet {
     let mut grouped: HashMap<String, UnreachableClassEntry> = HashMap::new();
     let mut total_shallow_size = 0_u64;
 
     for id in ids {
-        let obj = &graph.objects[id];
+        let obj = graph.object(*id).expect("listed by the caller");
         let class_name = graph
-            .class_name(obj.class_id)
+            .class_name(obj.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         let entry = grouped
@@ -259,8 +259,8 @@ fn summarize_objects(graph: &ObjectGraph, ids: &[ObjectId]) -> UnreachableSet {
                 shallow_size: 0,
             });
         entry.count += 1;
-        entry.shallow_size += obj.shallow_size;
-        total_shallow_size += obj.shallow_size;
+        entry.shallow_size += obj.shallow_size();
+        total_shallow_size += obj.shallow_size();
     }
 
     let mut by_class: Vec<UnreachableClassEntry> = grouped.into_values().collect();
@@ -281,7 +281,7 @@ fn summarize_objects(graph: &ObjectGraph, ids: &[ObjectId]) -> UnreachableSet {
 /// A superclass bucket keeps a parent only if all its classes agree on it.
 fn record_superclass_parent(
     parents: &mut HashMap<String, Option<String>>,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     key: &str,
     class_id: ClassId,
 ) {
@@ -308,7 +308,7 @@ fn empty_histogram_entry(key: String) -> HistogramEntry {
 
 /// The histogram row that instances of `class_id` belong to.
 fn resolve_histogram_key(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     class_id: ClassId,
     group_by: HistogramGroupBy,
 ) -> String {
@@ -321,12 +321,11 @@ fn resolve_histogram_key(
             extract_package_name(graph.class_name(class_id).unwrap_or("<unknown>"))
         }
         HistogramGroupBy::ClassLoader => graph
-            .classes
-            .get(&class_id)
+            .class(class_id)
             .map(|class| resolve_class_loader_name(graph, class.class_loader_id))
             .unwrap_or_else(|| String::from("<unknown>")),
         HistogramGroupBy::Superclass => {
-            if graph.classes.contains_key(&class_id) {
+            if graph.class(class_id).is_some() {
                 resolve_superclass_key(graph, class_id)
             } else {
                 String::from("<unknown>")
@@ -352,7 +351,7 @@ const MAX_SUPERCLASS_CHAIN_DEPTH: usize = 32;
 /// `classloader::resolve_loader_chain` (M13), applied to `super_class_id`
 /// instead of a classloader's `parent` field.
 fn resolve_superclass_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     class_id: ClassId,
     max_depth: usize,
 ) -> Vec<ClassId> {
@@ -362,7 +361,7 @@ fn resolve_superclass_chain(
 
     let mut current = class_id;
     while chain.len() < max_depth {
-        let Some(super_id) = graph.classes.get(&current).map(|c| c.super_class_id) else {
+        let Some(super_id) = graph.class(current).map(|c| c.super_class_id) else {
             break;
         };
         if super_id == 0 {
@@ -396,7 +395,7 @@ fn resolve_superclass_chain(
 /// `super_class_id` chain in adversarial/malformed HPROF data can never
 /// hang this lookup, and so a future deeper grouping mode (e.g. root
 /// superclass) can reuse the same walk.
-fn resolve_superclass_key(graph: &ObjectGraph, class_id: ClassId) -> String {
+fn resolve_superclass_key(graph: &impl Snapshot, class_id: ClassId) -> String {
     let chain = resolve_superclass_chain(graph, class_id, MAX_SUPERCLASS_CHAIN_DEPTH);
     match chain.first() {
         Some(&super_id) => graph
@@ -407,13 +406,13 @@ fn resolve_superclass_key(graph: &ObjectGraph, class_id: ClassId) -> String {
     }
 }
 
-fn resolve_superclass_parent_key(graph: &ObjectGraph, class_id: ClassId) -> Option<String> {
+fn resolve_superclass_parent_key(graph: &impl Snapshot, class_id: ClassId) -> Option<String> {
     let super_id = resolve_superclass_chain(graph, class_id, MAX_SUPERCLASS_CHAIN_DEPTH)
         .first()
         .copied()?;
     graph
-        .classes
-        .contains_key(&super_id)
+        .class(super_id)
+        .is_some()
         .then(|| resolve_superclass_key(graph, super_id))
 }
 
@@ -472,25 +471,25 @@ pub(crate) fn resolve_class_loader_name(
 /// is nested inside another and none has an immediate dominator.
 pub fn build_graph_metrics_from_dominator(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
 ) -> GraphMetrics {
     let top = dom.top_level(12);
     let mut dominators = Vec::with_capacity(top.len());
 
     for &(obj_id, retained) in &top {
-        let object = graph.objects.get(&obj_id);
+        let object = graph.object(obj_id);
         let class_name = object
-            .and_then(|obj| graph.class_name(obj.class_id))
+            .and_then(|obj| graph.class_name(obj.class_id()))
             .unwrap_or("<unknown>")
             .to_string();
-        let shallow_size = object.map(|obj| obj.shallow_size).unwrap_or(0);
+        let shallow_size = object.map(|obj| obj.shallow_size()).unwrap_or(0);
 
         let dominates = dom.dominated_by(obj_id).len();
 
         dominators.push(DominatorNode {
             name: class_name.clone(),
             class_name,
-            object_id: format_graph_object_id(obj_id, graph.identifier_size),
+            object_id: format_graph_object_id(obj_id, graph.identifier_size()),
             dominates,
             immediate_dominator: None,
             retained_size: retained,
@@ -498,7 +497,7 @@ pub fn build_graph_metrics_from_dominator(
         });
     }
 
-    let edge_count: usize = graph.objects.values().map(|o| o.references.len()).sum();
+    let edge_count: usize = graph.objects().map(|o| o.references().count()).sum();
 
     GraphMetrics {
         node_count: dom.node_count(),

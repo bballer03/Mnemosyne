@@ -1,8 +1,9 @@
+use crate::snapshot::Snapshot;
 use std::{cmp::Reverse, collections::HashMap};
 
 use crate::{
     graph::{DominatorTree, VIRTUAL_ROOT_ID},
-    hprof::{ClassId, ObjectGraph, ObjectId},
+    hprof::{ClassId, ObjectId},
     report::flamegraph::{CollapseOptions, FlameRoot, FoldedStack, FoldedStacks},
 };
 
@@ -17,7 +18,7 @@ struct Node {
 /// One stack per path of classes, weighing the shallow size of the objects at
 /// its end, so that a frame is as wide as its objects' retained size.
 pub fn collapse_dominator(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> FoldedStacks {
@@ -55,7 +56,7 @@ pub fn collapse_dominator(
 }
 
 /// The dominator tree with siblings of one class merged. Entry 0 is the root.
-fn merge_by_class_path(graph: &ObjectGraph, dom: &DominatorTree) -> Vec<Node> {
+fn merge_by_class_path(graph: &impl Snapshot, dom: &DominatorTree) -> Vec<Node> {
     let mut nodes = vec![Node {
         parent: 0,
         object_id: VIRTUAL_ROOT_ID,
@@ -67,19 +68,21 @@ fn merge_by_class_path(graph: &ObjectGraph, dom: &DominatorTree) -> Vec<Node> {
 
     while let Some((parent_id, parent)) = pending.pop() {
         for &object_id in dom.dominated_by(parent_id) {
-            let Some(object) = graph.objects.get(&object_id) else {
+            let Some(object) = graph.object(object_id) else {
                 continue;
             };
-            let index = *merged.entry((parent, object.class_id)).or_insert_with(|| {
-                nodes.push(Node {
-                    parent,
-                    object_id,
-                    depth: nodes[parent].depth + 1,
-                    shallow: 0,
+            let index = *merged
+                .entry((parent, object.class_id()))
+                .or_insert_with(|| {
+                    nodes.push(Node {
+                        parent,
+                        object_id,
+                        depth: nodes[parent].depth + 1,
+                        shallow: 0,
+                    });
+                    nodes.len() - 1
                 });
-                nodes.len() - 1
-            });
-            nodes[index].shallow += object.shallow_size;
+            nodes[index].shallow += object.shallow_size();
             pending.push((object_id, index));
         }
     }
@@ -87,7 +90,7 @@ fn merge_by_class_path(graph: &ObjectGraph, dom: &DominatorTree) -> Vec<Node> {
     nodes
 }
 
-fn build_frames(graph: &ObjectGraph, nodes: &[Node], mut index: usize) -> Vec<String> {
+fn build_frames(graph: &impl Snapshot, nodes: &[Node], mut index: usize) -> Vec<String> {
     let mut frames = Vec::with_capacity(nodes[index].depth);
     while index != 0 {
         frames.push(frame_name_for_object(graph, nodes[index].object_id));
@@ -98,15 +101,15 @@ fn build_frames(graph: &ObjectGraph, nodes: &[Node], mut index: usize) -> Vec<St
     frames
 }
 
-fn frame_name_for_object(graph: &ObjectGraph, object_id: u64) -> String {
-    let Some(object) = graph.objects.get(&object_id) else {
+fn frame_name_for_object(graph: &impl Snapshot, object_id: u64) -> String {
+    let Some(object) = graph.object(object_id) else {
         return format!("<unknown object id={object_id}>");
     };
 
     graph
-        .class_name(object.class_id)
+        .class_name(object.class_id())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("<unknown class id={}>", object.class_id))
+        .unwrap_or_else(|| format!("<unknown class id={}>", object.class_id()))
 }
 
 #[cfg(test)]
