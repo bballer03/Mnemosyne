@@ -2527,6 +2527,8 @@ mod tests {
         .unwrap()
     }
 
+    /// A test that needs `snapshot_env_lock()` too takes this one first; the
+    /// other order can deadlock the test binary.
     async fn mode_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
         crate::analysis::mode::test_mode_env_lock().lock().await
     }
@@ -5608,8 +5610,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_object_growth_with_baseline_snapshot_evaluates() {
-        let _lock = snapshot_env_lock().await;
         let _guard = mode_test_guard().await;
+        let _lock = snapshot_env_lock().await;
         let snapshot_dir = tempfile::tempdir().unwrap();
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
@@ -5663,8 +5665,8 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_snapshot_with_resolved_overview_returns_feature_unavailable() {
-        let _lock = snapshot_env_lock().await;
         let _guard = mode_test_guard().await;
+        let _lock = snapshot_env_lock().await;
         let snapshot_dir = tempfile::tempdir().unwrap();
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
