@@ -13,6 +13,7 @@ NEXT: BUILD phase=0
 2. P0-37: leak records show a retained-set count as "instances", with shared ids.
 3. P0-38: `analyze --by-referrer` does not finish on a 95 MB dump.
 4. P0-39: small sizes print as 0.00 MB.
+5. P0-40: a UI test batch is at its memory ceiling, so CI fails now and then (re-run passed on 643d8e1).
 
 ## Last session
 - P0-03 verified: harness tests 12/12 and now in CI; 234/234 sections equal on 18 dumps; Rust 889.
