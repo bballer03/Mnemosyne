@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q32 (2026-12-29) Fourth phase 0 gate: NO-GO, the loop is waiting
+**Question:** the compared numbers match MAT on 18 reference dumps, but the gate
+found a failing desktop test with red CI (P0-46, P0-25), a quadratic leak
+report (P0-50), ordinary objects shown as strings (P0-51) and a wrong
+"descendants" label (P0-52). Fix these and gate again, or pass phase 0 and move
+some to later phases?
+**Choice:** stopped with STATE: WAITING, because phase 0 has failed its gate
+more than three times. My recommendation: fix all four (each is small), then
+gate once more. To resume, write the answer and set NOW.md's first line to
+`STATE: RUN`. **Reason:** red CI, a command that does not finish and invented
+text are all against the rules of this phase.
+Answer:
+
 ## Q31 (2026-12-29) How a cut list gives its full length (P0-44, P0-48)
 **Choice:** only additive JSON fields: `suspects_total` on each leak record
 (so the bare arrays of `leaks` and MCP `detect_leaks` keep their shape),

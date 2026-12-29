@@ -1,28 +1,31 @@
-STATE: RUN
-NEXT: GATE phase=0
+STATE: WAITING
+NEXT: BUILD phase=0
 
 # Now
 
-**Phase:** 0 Truth (third gate: NO-GO; its fixes are made, see Q26, Q27 and Q31)
+**Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
 **Current row:** none
-**Next three rows:** none left in phase 0; GATE (the fourth; a third NO-GO already happened, so see Q26)
+**Next three rows:** P0-46 (with P0-25), P0-50, P0-51 (then P0-52, then GATE)
 **Blocked:** none
 
+## Fixes from the failed gate
+1. P0-46 / P0-25: the desktop session chat test fails and CI is red; the UI calls a rule-based chat answer "provider".
+2. P0-50: analyze and leaks at low severity are quadratic in chain length (over 400 s on a 22 MB dump).
+3. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
+4. P0-52: direct dominator children are called "descendants".
+
 ## Last session
-- P0-49 verified: full set equal, Rust 895, clippy (stable and 1.101), fmt pass. UI suite not run (no ui/, tauri/ or format change).
-- P0-44, P0-48 verified (Q31). Full set: 18 dumps equal, Rust 893, UI 511, clippy (stable), fmt pass. New P0-49 (broken pipe panic).
-- diff.py has a new section, "totals of cut lists". Rebuild target/release before running it.
-- The owner's note (retry blocked rows) is applied: no row was blocked.
-- P0-45, P0-46, P0-47 verified (Q29, Q30). After P0-46: 18 dumps equal, Rust 892, UI, clippy (stable), fmt pass. P0-47 changed one test only; 600 loops, 0 failures.
-- diff.py has a new section, "diff changed classes".
-- target/ledger_row.py (not committed) sets a ledger row: `python3 -I target/ledger_row.py <id> <status> <evidence> <note>`.
-- Before that, gate 3 on ead3bda: clean build, empty cache, fresh MAT: 18 dumps equal (and with --keep-unreachable). Rust 891, session 58, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
-- New JDK 17 dump (Serial GC, class loaders with equal class names) equals MAT in every section. analyze 0.3 s / 130 MB, MAT 1.6 s / 241 MB.
-- NO-GO is on values outside the harness (rows above). Large-dump memory stays with P1-01.
+- Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.
+- New JDK 21 dump (Parallel GC, no compressed class pointers, virtual threads, Unicode class names, 400-link list): 2 field values differ (P0-51), all else equal. Source: target/gate4-new/Gate4.java; the 60000-link dump for P0-50 is target/gate4-new/gate4-longchain.hprof.
+- MAT's own parse crashed on the 4000 and 60000 link variants (stack overflow in its text output), so chain dumps cannot be compared at length.
+- Time and peak memory: 522 MB dump 1.1 s / 522 MB, MAT 1.7 s / 228 MB (memory is P1-01). New dump 0.2 s / 83 MB, MAT 1.8 s / 286 MB.
+- No MAT package names in the product code.
+- A change to any output must run `cargo test --manifest-path tauri/Cargo.toml --locked -p mnemosyne-desktop-session --features test-fixtures`: the workspace tests skip it.
+- A full --fresh-mat run of both modes takes about 50 minutes.
+- Gate tools are in target/gate4-log/gate.sh (not committed) and target/gate-new/measure.py.
 - To run CI's Clippy here: `RUSTUP_HOME=$PWD/target/rustup-ci cargo +1.101 clippy --workspace --all-targets --keep-going -- -D warnings` with its own CARGO_TARGET_DIR. Installing it also self-updated ~/.cargo/bin/rustup to 1.29.4; add `--no-self-update` next time.
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
 - `ObjectGraph.reference_size` holds 4 under compressed oops.
-- Gate tools are in target/gate3-log (gate.sh, not committed), target/gate3-new (Gate3.java) and target/gate-new (Gate2.java, measure.py).
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).
