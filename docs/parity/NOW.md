@@ -11,4 +11,4 @@ NEXT: BUILD phase=0
 ## Last session
 - P0-15 verified: the class histogram equals MAT on all 18 dumps. Only top dominators (P0-17) still differs.
 - `cargo test --workspace` and `-p mnemosyne-core` can both deadlock (P0-16). Run `timeout 590 cargo test -p mnemosyne-core --features test-fixtures -- --test-threads=1`, then `cargo test --workspace --exclude mnemosyne-core`.
-- `diff.py $(dumps.py)` takes about 30 minutes; run it in the background with a timeout of at least 40 minutes.
+- `diff.py $(dumps.py)` takes 30 to 50 minutes; run it in the background with a timeout of at least 60 minutes.
