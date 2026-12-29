@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn a_thread_local_is_reached_through_its_thread() {
         let mut graph = synthetic_graph();
-        graph.objects.get_mut(&1).unwrap().references.push(3);
+        graph.change_object(1, |object| object.references.push(3));
         add_root(
             &mut graph,
             3,
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn a_query_reads_paths_longer_than_32_references() {
         let mut graph = synthetic_graph();
-        graph.objects.get_mut(&3).unwrap().references.push(5000);
+        graph.change_object(3, |object| object.references.push(5000));
         for id in 5000..5040 {
             add_object(&mut graph, id, 0x300, 24, &[id + 1]);
         }

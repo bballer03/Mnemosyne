@@ -576,11 +576,7 @@ mod tests {
     #[test]
     fn inspect_threads_falls_back_to_serial_when_name_is_missing() {
         let mut graph = make_graph();
-        graph
-            .objects
-            .get_mut(&20)
-            .expect("string object")
-            .field_data = Vec::new();
+        graph.change_object(20, |object| object.field_data = Vec::new());
 
         let report = inspect_threads(&graph, None, 5);
 

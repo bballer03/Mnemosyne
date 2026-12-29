@@ -184,8 +184,8 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     graph.unreachable = summarize_objects(graph, &unreachable);
 
     if !keep {
+        graph.objects.remove_all(&unreachable);
         for id in &unreachable {
-            graph.objects.remove(id);
             // Nothing left needs it: an object keeps its class and superclasses.
             graph.classes.remove(id);
         }

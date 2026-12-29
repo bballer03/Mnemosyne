@@ -227,7 +227,7 @@ fn engine_does_not_add_up_nested_retained_sizes() {
     let mut after = before.clone();
     add_class(&mut after, 101, "com.example.Node");
     add_class(&mut after, 102, "com.example.Value");
-    after.object_mut(&1).unwrap().references = vec![2];
+    after.change_object(1, |object| object.references = vec![2]);
     add_object(&mut after, 2, 101, 10, &[3]);
     add_object(&mut after, 3, 101, 10, &[4, 5]);
     add_object(&mut after, 4, 101, 10, &[5]);

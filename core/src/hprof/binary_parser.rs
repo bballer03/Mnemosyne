@@ -5,7 +5,7 @@
 
 use super::object_graph::{
     field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, GcRoot, GcRootType,
-    HeapObject, LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
+    LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
 };
 use super::tags::*;
 use crate::errors::{CoreError, CoreResult};
@@ -267,6 +267,7 @@ fn parse_hprof_reader<R: Read>(
         progress.report(completed_bytes, false);
     }
 
+    state.graph.objects.sort();
     decode_pending_instances(&mut state);
 
     // ── Post-processing: resolve class names ───────────────────────
@@ -678,31 +679,25 @@ fn parse_instance_dump<R: Read>(
 
     // The HPROF agent writes many instances before their class dump. Those are
     // decoded once every record is read.
-    let mut references = Vec::new();
     if layout_is_known(&state.raw_classes, class_id) {
-        references = instance_references(state, class_id, &data);
+        for target in instance_references(state, class_id, &data) {
+            state.graph.objects.push_reference(target);
+        }
     } else {
         state.pending_instances.push((object_id, data.clone()));
     }
 
-    let field_data = if state.retain_field_data {
-        data
-    } else {
-        state.scratch = data;
-        Vec::new()
-    };
+    if state.retain_field_data {
+        state.graph.objects.push_data(&data);
+    }
+    state.scratch = data;
 
-    state.graph.objects.insert(
+    state.graph.objects.push(
         object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            // Instance data length until set_shallow_sizes() runs.
-            shallow_size: u64::from(data_len),
-            references,
-            field_data,
-            kind: ObjectKind::Instance,
-        },
+        class_id,
+        // Instance data length until set_shallow_sizes() runs.
+        u64::from(data_len),
+        ObjectKind::Instance,
     );
     Ok(())
 }
@@ -744,13 +739,16 @@ fn instance_references(state: &mut ParserState, class_id: ClassId, data: &[u8]) 
 
 fn decode_pending_instances(state: &mut ParserState) {
     for (object_id, data) in std::mem::take(&mut state.pending_instances) {
-        let Some(class_id) = state.graph.objects.get(&object_id).map(|o| o.class_id) else {
+        let Some(row) = state.graph.objects.number_of(object_id) else {
             continue;
         };
-        let references = instance_references(state, class_id, &data);
-        if let Some(object) = state.graph.objects.get_mut(&object_id) {
-            object.references = references;
+        let object = state.graph.objects.get(&object_id).expect("numbered above");
+        // A later record of the address may have brought its own references.
+        if !object.references.is_empty() {
+            continue;
         }
+        let references = instance_references(state, object.class_id, &data);
+        state.graph.objects.extend_references(row, references);
     }
 }
 
@@ -764,11 +762,10 @@ fn parse_obj_array_dump<R: Read>(
     let num_elements = reader.read_u32::<BigEndian>()?;
     let array_class_id = read_id(reader, id_size)?;
 
-    let mut references = Vec::new();
     for _ in 0..num_elements {
         let elem = read_id(reader, id_size)?;
         if elem != 0 {
-            references.push(elem);
+            state.graph.objects.push_reference(elem);
         }
     }
 
@@ -783,17 +780,12 @@ fn parse_obj_array_dump<R: Read>(
         array_id.saturating_add(16 + u64::from(num_elements) * 8),
     );
 
-    state.graph.objects.insert(
+    state.graph.objects.push(
         array_id,
-        HeapObject {
-            id: array_id,
-            class_id: array_class_id,
-            shallow_size: 0,
-            references,
-            field_data: Vec::new(),
-            kind: ObjectKind::ObjectArray {
-                length: num_elements,
-            },
+        array_class_id,
+        0,
+        ObjectKind::ObjectArray {
+            length: num_elements,
         },
     );
     Ok(())
@@ -813,27 +805,24 @@ fn parse_prim_array_dump<R: Read>(
     let total_data = num_elements as u64 * elem_width;
     let retain_data =
         state.retain_field_data && matches!(element_type, field_types::BYTE | field_types::CHAR);
-    let field_data = if retain_data {
-        let mut data = vec![0u8; total_data as usize];
+    if retain_data {
+        let mut data = std::mem::take(&mut state.scratch);
+        data.clear();
+        data.resize(total_data as usize, 0);
         reader.read_exact(&mut data)?;
-        data
+        state.graph.objects.push_data(&data);
+        state.scratch = data;
     } else {
         skip_bytes(reader, total_data)?;
-        Vec::new()
-    };
+    }
 
-    state.graph.objects.insert(
+    state.graph.objects.push(
         array_id,
-        HeapObject {
-            id: array_id,
-            class_id: 0,
-            shallow_size: 0,
-            references: Vec::new(),
-            field_data,
-            kind: ObjectKind::PrimitiveArray {
-                element_type,
-                length: num_elements,
-            },
+        0,
+        0,
+        ObjectKind::PrimitiveArray {
+            element_type,
+            length: num_elements,
         },
     );
     Ok(())
@@ -884,8 +873,8 @@ fn classify_primitive_arrays(graph: &mut ObjectGraph) {
         .values()
         .filter_map(|class| Some((class.name.as_deref()?, class.class_obj_id)))
         .collect();
-    for object in graph.objects.values_mut() {
-        let ObjectKind::PrimitiveArray { element_type, .. } = object.kind else {
+    for row in 0..graph.objects.len() {
+        let ObjectKind::PrimitiveArray { element_type, .. } = graph.objects.kind(row) else {
             continue;
         };
         let name = match element_type {
@@ -899,7 +888,8 @@ fn classify_primitive_arrays(graph: &mut ObjectGraph) {
             field_types::LONG => "long[]",
             _ => continue,
         };
-        object.class_id = classes.get(name).copied().unwrap_or(0);
+        let class_id = classes.get(name).copied().unwrap_or(0);
+        graph.objects.set_class(row, class_id);
     }
 }
 
@@ -918,41 +908,38 @@ fn add_class_objects(graph: &mut ObjectGraph) {
         return;
     };
 
-    // The bootstrap loader has id 0 and no record of its own.
-    if let Some(loader_class) = find(graph, "java.lang.ClassLoader") {
-        graph.objects.entry(0).or_insert_with(|| HeapObject {
-            id: 0,
-            class_id: loader_class,
-            shallow_size: 0,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        });
+    // A class without an INSTANCE_DUMP of its own gets an object. So does the
+    // bootstrap loader, which has id 0 and no record.
+    let loader = find(graph, "java.lang.ClassLoader")
+        .filter(|_| !graph.objects.contains_key(&0))
+        .map(|loader_class| (0, loader_class));
+    let missing: Vec<(ObjectId, ClassId)> = graph
+        .classes
+        .keys()
+        .filter(|id| !graph.objects.contains_key(id))
+        .map(|&id| (id, class_class))
+        .chain(loader)
+        .collect();
+    for (id, class_id) in missing {
+        graph.objects.push(id, class_id, 0, ObjectKind::Instance);
     }
+    graph.objects.sort();
 
     for class in graph.classes.values() {
-        let mut references = Vec::with_capacity(class.static_references.len() + 2);
-        if class.super_class_id != 0 {
-            references.push(class.super_class_id);
-        }
-        references.push(class.class_loader_id);
-        references.extend_from_slice(&class.static_references);
-
-        // Some dumps also hold an INSTANCE_DUMP for a class object: keep its
-        // field references.
-        graph
+        let row = graph
             .objects
-            .entry(class.class_obj_id)
-            .or_insert_with(|| HeapObject {
-                id: class.class_obj_id,
-                class_id: class_class,
-                shallow_size: 0,
-                references: Vec::new(),
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            })
-            .references
-            .extend(references);
+            .number_of(class.class_obj_id)
+            .expect("added above");
+        let superclass = (class.super_class_id != 0).then_some(class.super_class_id);
+        // Some dumps also hold an INSTANCE_DUMP for a class object: its field
+        // references stay.
+        graph.objects.extend_references(
+            row,
+            superclass
+                .into_iter()
+                .chain([class.class_loader_id])
+                .chain(class.static_references.iter().copied()),
+        );
     }
 
     // Older dumps mark no class as a root: take those of the bootstrap loader.
@@ -1013,14 +1000,23 @@ fn set_shallow_sizes(state: &mut ParserState) {
         instance_sizes.insert(class_id, size.next_multiple_of(align));
     }
 
-    for object in state.graph.objects.values_mut() {
+    for row in 0..state.graph.objects.len() {
+        let id = state.graph.objects.id(row);
         // A class object's size is that of its static fields.
-        if let Some(raw) = state.raw_classes.get(&object.id) {
+        if let Some(raw) = state.raw_classes.get(&id) {
             let statics = raw.static_ref_count * reference + raw.static_primitive_bytes;
-            object.shallow_size = statics.next_multiple_of(align);
+            state
+                .graph
+                .objects
+                .set_shallow_size(row, statics.next_multiple_of(align));
             continue;
         }
-        object.shallow_size = match object.kind {
+        let object = state
+            .graph
+            .objects
+            .get(&id)
+            .expect("an object of the table");
+        let size = match object.kind {
             // An instance of a class the dump does not describe: all that is
             // known is the length of its data.
             ObjectKind::Instance => instance_sizes
@@ -1041,6 +1037,7 @@ fn set_shallow_sizes(state: &mut ParserState) {
                 + u64::from(length) * width(element_type))
             .next_multiple_of(align),
         };
+        state.graph.objects.set_shallow_size(row, size);
     }
 }
 
@@ -1077,8 +1074,8 @@ fn link_thread_locals(graph: &mut ObjectGraph) {
         })
         .collect();
     for (thread, local) in locals {
-        if let Some(object) = graph.objects.get_mut(&thread) {
-            object.references.push(local);
+        if let Some(row) = graph.objects.number_of(thread) {
+            graph.objects.extend_references(row, [local]);
         }
     }
 }
@@ -1387,12 +1384,12 @@ mod tests {
 
         let graph = parse_hprof(&builder.build()).unwrap();
 
-        let class = &graph.objects[&0x400];
+        let class = &graph.objects.get(&0x400).unwrap();
         assert_eq!(class.class_id, 0x200);
         assert_eq!(class.references, vec![0x100, 0]);
-        assert_eq!(graph.objects[&0].class_id, 0x300);
-        assert_eq!(graph.objects[&0x2000].class_id, 0x400);
-        assert_eq!(graph.objects[&0x1000].references, vec![0x2000]);
+        assert_eq!(graph.objects.get(&0).unwrap().class_id, 0x300);
+        assert_eq!(graph.objects.get(&0x2000).unwrap().class_id, 0x400);
+        assert_eq!(graph.objects.get(&0x1000).unwrap().references, vec![0x2000]);
         let roots = graph.root_object_ids();
         assert!(roots.contains(&0x1000) && !roots.contains(&0x2000));
         // No class is marked sticky, so the bootstrap loader's classes are roots.
@@ -1432,7 +1429,7 @@ mod tests {
 
         let graph = parse_hprof(&builder.build()).unwrap();
 
-        assert_eq!(graph.objects[&0x1000].references, vec![0x2000]);
+        assert_eq!(graph.objects.get(&0x1000).unwrap().references, vec![0x2000]);
     }
 
     #[test]
@@ -1534,15 +1531,15 @@ mod tests {
             },
         )
         .expect("parse should succeed");
-        let object = &graph.objects[&0x2001];
+        let object = &graph.objects.get(&0x2001).unwrap();
 
         assert_eq!(object.references, vec![0x2002]);
         assert_eq!(
-            read_field(object, &graph.classes, "next", 8),
+            read_field(*object, &graph.classes, "next", 8),
             Some(FieldValue::ObjectRef(Some(0x2002)))
         );
         assert_eq!(
-            read_field(object, &graph.classes, "count", 8),
+            read_field(*object, &graph.classes, "count", 8),
             Some(FieldValue::Int(42))
         );
     }

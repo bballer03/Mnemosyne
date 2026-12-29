@@ -1,5 +1,6 @@
 pub mod binary_parser;
 pub mod object_graph;
+mod object_table;
 pub mod overview;
 pub mod parser;
 pub mod tags;
@@ -9,6 +10,8 @@ pub mod test_fixtures;
 
 pub use binary_parser::*;
 pub use object_graph::*;
+pub use object_table::Object;
+pub(crate) use object_table::ObjectTable;
 pub use overview::{
     parse_hprof_overview, parse_hprof_overview_file, GcRootKind, OverviewClassStat,
     OverviewClassStats, OverviewInstanceStat, OverviewOptions, OverviewSummary,

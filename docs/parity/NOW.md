@@ -5,16 +5,16 @@ NEXT: BUILD phase=1 HARD
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-26, P1-01 (the rest of it), P1-02
+**Next three rows:** P1-01 (the rest of it), P1-02, P1-03
 **Blocked:** none
 
 ## Last session
-- P1-25 verified: the cache write streams from borrowed data. 5 M object dump: 3764 to 1241 MB.
-- P1-01 is split again (Q41): P1-25, P1-26 (object table as arrays), then the rest.
-- For P1-26: outside hprof/ and snapshot/, features read objects only through `Snapshot`; `Object` wraps `&HeapObject`. Building peaks at 1.2 GB (0.8 to 2 s of parse, then 1.1 GB in the dominator step); a reopen peaks at 2.1 GB in JSON reading, which is P1-02.
-- Peak and time: `python3 -I target/p1-01/peak.py CMD...`. Full proof: target/p1-01/proof.sh, then cache.sh.
+- P1-26 verified: objects are columns by object number (`core/src/hprof/object_table.rs`), in address order. 5 M object dump: building 1273 to 748 MB, from the cache 2058 to 901 MB, both faster.
+- For the rest of P1-01: references are still u64 addresses in one array; `graph.objects.number_of` is a binary search, and the dominator step still builds its own address-to-number map. Columns are all in memory (layout B writes them out, Q39). `class_ids` and the two span columns can shrink.
+- Peak and time: `python3 -I target/p1-01/peak.py CMD...`. Full proof: target/p1-01/proof.sh, then cache.sh and `python3 -I ../canoncache.py` in cache-out; the old binary is target/p1-01/mnemosyne-before (copy it before changing code).
+- The parse cache of another build is not read, so alternate old and new binaries with care when timing a reopen.
 
-## Session before
+## Earlier sessions
 - P1-05 verified: `ObjectGraph` fields and reading methods are private to core; CLI, desktop and tests use `Snapshot` (Q40). 18 dumps equal in both modes, outputs unchanged, Rust 899, session 58, UI, clippy (stable and 1.101) and fmt pass.
 - For P1-01: `Object` wraps `&HeapObject`, and `ObjectId` is an address. Both sit behind `core/src/snapshot/api.rs`. Core code outside hprof/ can still reach the fields, so search before changing them; graph/metrics.rs handle_unreachable is part of the parse and does.
 - Tests build graphs with `insert_object`, `insert_class`, `insert_gc_root` (feature `test-fixtures`).

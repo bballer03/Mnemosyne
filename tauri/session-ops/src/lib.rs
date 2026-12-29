@@ -1152,9 +1152,7 @@ mod tests {
         child: Option<(u64, u64)>,
     ) {
         let mut object = graph
-            .object_mut(&0x1000)
-            .expect("fixture BigCache object")
-            .clone();
+            .copy_object(0x1000);
         object.id = object_id;
         object.shallow_size = shallow_size;
         object.references = child.iter().map(|(id, _)| *id).collect();
@@ -1162,9 +1160,7 @@ mod tests {
 
         if let Some((child_id, child_size)) = child {
             let mut child_object = graph
-                .object_mut(&0x2000)
-                .expect("fixture Object child")
-                .clone();
+                .copy_object(0x2000);
             child_object.id = child_id;
             child_object.shallow_size = child_size;
             child_object.references.clear();
@@ -1181,7 +1177,7 @@ mod tests {
         let mut graph = graph_fixture();
         // Make the fixture's own instance (and its child) the smallest.
         for id in [0x1000, 0x2000] {
-            graph.object_mut(&id).expect("fixture object").shallow_size = 4;
+            graph.change_object(id, |object| object.shallow_size = 4);
         }
         add_rooted_big_cache(&mut graph, 0x3000, 16, None);
         add_rooted_big_cache(&mut graph, 0x4000, 8, Some((0x4100, 16)));
@@ -1322,17 +1318,12 @@ mod tests {
         let mut graph = graph_fixture();
         add_rooted_big_cache(&mut graph, 0x3000, 16, Some((0x3100, 32)));
         let mut grandchild = graph
-            .object_mut(&0x2000)
-            .expect("fixture Object child")
-            .clone();
+            .copy_object(0x2000);
         grandchild.id = 0x3200;
         grandchild.shallow_size = 8;
         grandchild.references.clear();
         graph.insert_object(grandchild);
-        graph
-            .object_mut(&0x3100)
-            .expect("child must exist")
-            .references = vec![0x3200];
+        graph.change_object(0x3100, |child| child.references = vec![0x3200]);
         let dominator = build_dominator_tree(&graph);
 
         let roots = dominator_children_for_session(

@@ -4,42 +4,11 @@
 //! so they can change without it. See docs/parity/specs/P1-05-snapshot-api.md.
 
 use crate::graph::UnreachableSet;
+pub use crate::hprof::Object;
 use crate::hprof::{
-    read_all_fields, read_field, ClassId, ClassInfo, FieldValue, GcRoot, HeapObject, ObjectGraph,
-    ObjectId, ObjectKind, StackFrame, StackTrace,
+    read_all_fields, read_field, ClassId, ClassInfo, FieldValue, GcRoot, ObjectGraph, ObjectId,
+    StackFrame, StackTrace,
 };
-
-/// One object of a snapshot.
-#[derive(Clone, Copy)]
-pub struct Object<'a>(&'a HeapObject);
-
-impl<'a> Object<'a> {
-    pub fn id(self) -> ObjectId {
-        self.0.id
-    }
-
-    pub fn class_id(self) -> ClassId {
-        self.0.class_id
-    }
-
-    pub fn shallow_size(self) -> u64 {
-        self.0.shallow_size
-    }
-
-    pub fn kind(self) -> ObjectKind {
-        self.0.kind
-    }
-
-    /// Fields or array elements. Not the class: see [`Snapshot::outgoing`].
-    pub fn references(self) -> impl Iterator<Item = ObjectId> + 'a {
-        self.0.references.iter().copied()
-    }
-
-    /// Field values or primitive array content. Empty if it was not retained.
-    pub fn field_data(self) -> &'a [u8] {
-        &self.0.field_data
-    }
-}
 
 /// Read access to a parsed heap.
 pub trait Snapshot {
@@ -51,7 +20,7 @@ pub trait Snapshot {
 
     fn object_count(&self) -> usize;
     fn total_shallow_size(&self) -> u64;
-    /// Every object, in no particular order.
+    /// Every object, in address order.
     fn objects(&self) -> impl Iterator<Item = Object<'_>>;
     fn object(&self, id: ObjectId) -> Option<Object<'_>>;
 
@@ -106,11 +75,11 @@ impl Snapshot for ObjectGraph {
     }
 
     fn objects(&self) -> impl Iterator<Item = Object<'_>> {
-        self.objects.values().map(Object)
+        self.objects.values()
     }
 
     fn object(&self, id: ObjectId) -> Option<Object<'_>> {
-        self.objects.get(&id).map(Object)
+        self.objects.get(&id)
     }
 
     fn class_count(&self) -> usize {
@@ -130,7 +99,7 @@ impl Snapshot for ObjectGraph {
     }
 
     fn outgoing<'a>(&'a self, object: Object<'a>) -> impl Iterator<Item = ObjectId> + 'a {
-        ObjectGraph::outgoing(self, object.0)
+        ObjectGraph::outgoing(self, object)
     }
 
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -138,11 +107,11 @@ impl Snapshot for ObjectGraph {
     }
 
     fn field(&self, object: Object<'_>, name: &str) -> Option<FieldValue> {
-        read_field(object.0, &self.classes, name, self.identifier_size)
+        read_field(object, &self.classes, name, self.identifier_size)
     }
 
     fn fields(&self, object: Object<'_>) -> Vec<(String, FieldValue)> {
-        read_all_fields(object.0, &self.classes, self.identifier_size)
+        read_all_fields(object, &self.classes, self.identifier_size)
     }
 
     fn gc_roots(&self) -> &[GcRoot] {

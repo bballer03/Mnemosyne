@@ -406,14 +406,10 @@ fn build_multi_hop_objects_graph() -> ObjectGraph {
 
 fn build_multi_hop_cycle_graph() -> ObjectGraph {
     let mut graph = build_multi_hop_objects_graph();
-    graph
-        .object_mut(&0x2100)
-        .expect("parent fixture")
-        .field_data = object_ref_bytes(0x2100);
-    graph
-        .object_mut(&0x2100)
-        .expect("parent fixture")
-        .references = vec![0x2100];
+    graph.change_object(0x2100, |parent| {
+        parent.field_data = object_ref_bytes(0x2100);
+        parent.references = vec![0x2100];
+    });
     graph
 }
 

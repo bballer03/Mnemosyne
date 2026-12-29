@@ -1345,9 +1345,10 @@ fn objects_projection_preserves_single_hop_self_reference() {
 
     // Node.parent -> self is a valid single-hop self-reference projection.
     let node_id = 0x4100u64;
-    let node = graph.object_mut(&node_id).expect("node fixture");
-    node.field_data = node_projection_field_bytes(node_id, 4, 1, 0x6100);
-    node.references = vec![node_id, 0x6100];
+    graph.change_object(node_id, |node| {
+        node.field_data = node_projection_field_bytes(node_id, 4, 1, 0x6100);
+        node.references = vec![node_id, 0x6100];
+    });
 
     let query =
         parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE @objectId = 16640"#)
@@ -1370,14 +1371,10 @@ fn objects_projection_omits_rows_when_multi_hop_cycle_blocks_further_hops() {
     let dominator = build_dominator_tree(&graph);
 
     // ParentNode.link -> self: hop2 revisits before the final hop, so omit.
-    graph
-        .object_mut(&0x2100)
-        .expect("parent fixture")
-        .field_data = object_ref_bytes(0x2100);
-    graph
-        .object_mut(&0x2100)
-        .expect("parent fixture")
-        .references = vec![0x2100];
+    graph.change_object(0x2100, |parent| {
+        parent.field_data = object_ref_bytes(0x2100);
+        parent.references = vec![0x2100];
+    });
 
     let query = parse_query(
         r#"SELECT OBJECTS n.parent.link.target FROM "com.example.Node" WHERE count = 1"#,

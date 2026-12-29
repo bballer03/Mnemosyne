@@ -1,3 +1,4 @@
+use super::{Object, ObjectTable};
 use crate::graph::UnreachableSet;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,8 @@ pub type ClassId = u64;
 /// retained size computation, and all graph-backed analysis depend on.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectGraph {
-    /// All heap objects indexed by their object ID.
-    pub(crate) objects: HashMap<ObjectId, HeapObject>,
+    /// All heap objects, found by their object ID.
+    pub(crate) objects: ObjectTable,
 
     /// Class metadata indexed by class object ID.
     pub(crate) classes: HashMap<ClassId, ClassInfo>,
@@ -55,7 +56,9 @@ pub struct ObjectGraph {
     pub(crate) utf16_big_endian: bool,
 }
 
-/// A single heap object (instance, object array, or primitive array).
+/// A heap object to put into a graph built by hand in a test. The graph itself
+/// holds objects as arrays; read them as [`Object`].
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeapObject {
     /// The object's unique ID in the heap.
@@ -261,10 +264,10 @@ pub fn field_value_size(field_type: u8, identifier_size: u8) -> Option<u8> {
     }
 }
 
-/// Read a single named field from a HeapObject's field_data.
+/// Read a single named field from an object's field data.
 /// Returns None if the field is not found or field_data is empty.
 pub fn read_field(
-    object: &HeapObject,
+    object: Object<'_>,
     classes: &HashMap<ClassId, ClassInfo>,
     field_name: &str,
     id_size: u8,
@@ -294,9 +297,9 @@ pub fn read_field(
     None
 }
 
-/// Read all fields from a HeapObject.
+/// Read all fields of an object.
 pub fn read_all_fields(
-    object: &HeapObject,
+    object: Object<'_>,
     classes: &HashMap<ClassId, ClassInfo>,
     id_size: u8,
 ) -> Vec<(String, FieldValue)> {
@@ -388,7 +391,7 @@ impl ObjectGraph {
     /// Create an empty object graph.
     pub fn new(identifier_size: u8) -> Self {
         Self {
-            objects: HashMap::new(),
+            objects: ObjectTable::default(),
             classes: HashMap::new(),
             gc_roots: Vec::new(),
             strings: HashMap::new(),
@@ -414,10 +417,26 @@ impl ObjectGraph {
         self.classes.insert(class.class_obj_id, class);
     }
 
+    /// A copy of an object, to change in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn copy_object(&self, id: ObjectId) -> HeapObject {
+        let object = self.objects.get(&id).expect("an object to copy");
+        HeapObject {
+            id,
+            class_id: object.class_id,
+            shallow_size: object.shallow_size,
+            references: object.references.to_vec(),
+            field_data: object.field_data.to_vec(),
+            kind: object.kind,
+        }
+    }
+
     /// Change an object, in a test.
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn object_mut(&mut self, id: &ObjectId) -> Option<&mut HeapObject> {
-        self.objects.get_mut(id)
+    pub fn change_object(&mut self, id: ObjectId, change: impl FnOnce(&mut HeapObject)) {
+        let mut object = self.copy_object(id);
+        change(&mut object);
+        self.objects.insert(id, object);
     }
 
     /// Add a stack trace, in a test.
@@ -445,10 +464,7 @@ impl ObjectGraph {
 
     /// Everything that keeps alive from `object`: its class, then its fields,
     /// elements or (for a class object) superclass, loader and statics.
-    pub(crate) fn outgoing<'a>(
-        &self,
-        object: &'a HeapObject,
-    ) -> impl Iterator<Item = ObjectId> + 'a {
+    pub(crate) fn outgoing<'a>(&self, object: Object<'a>) -> impl Iterator<Item = ObjectId> + 'a {
         // Class id 0 means unknown; object 0 is the system class loader.
         (object.class_id != 0)
             .then_some(object.class_id)
@@ -495,9 +511,9 @@ impl ObjectGraph {
     /// an inverted index should be built separately.
     pub(crate) fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
         self.objects
-            .iter()
-            .filter(|(_, obj)| obj.references.contains(&target))
-            .map(|(id, _)| *id)
+            .values()
+            .filter(|object| object.references.contains(&target))
+            .map(|object| object.id)
             .collect()
     }
 
@@ -583,18 +599,21 @@ mod tests {
         };
 
         assert_eq!(
-            read_field(&object, &graph.classes, "count", 8),
+            read_field(Object::from(&object), &graph.classes, "count", 8),
             Some(FieldValue::Int(42))
         );
         assert_eq!(
-            read_field(&object, &graph.classes, "next", 8),
+            read_field(Object::from(&object), &graph.classes, "next", 8),
             Some(FieldValue::ObjectRef(Some(0x99)))
         );
         assert_eq!(
-            read_field(&object, &graph.classes, "active", 8),
+            read_field(Object::from(&object), &graph.classes, "active", 8),
             Some(FieldValue::Boolean(true))
         );
-        assert_eq!(read_field(&object, &graph.classes, "missing", 8), None);
+        assert_eq!(
+            read_field(Object::from(&object), &graph.classes, "missing", 8),
+            None
+        );
     }
 
     #[test]
@@ -634,7 +653,7 @@ mod tests {
             kind: ObjectKind::Instance,
         };
 
-        let fields = read_all_fields(&object, &graph.classes, 8);
+        let fields = read_all_fields(Object::from(&object), &graph.classes, 8);
         assert_eq!(fields.len(), 3);
         assert_eq!(
             fields[0],
