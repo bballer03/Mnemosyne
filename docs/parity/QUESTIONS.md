@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q36 (2026-12-30) Sixth phase 0 gate: NO-GO, the loop is waiting
+**Question:** every other check passed, but `analyze` lists 12 of 5604 top-level
+dominators in text, Markdown and TOON without saying the list is cut (P0-44 is
+back to built). Fix it and pass phase 0 on its own proof, or fix it and run a
+seventh gate?
+**Choice:** stopped with STATE: WAITING, as the rule for a repeatedly failed
+gate says. My recommendation: fix it (one line in three writers, with a test)
+and pass phase 0 without another gate. The compared numbers have matched MAT on
+every dump for the last gates; what is left is wording in text reports, which
+phase 1's query registry replaces. To resume, write the answer and set NOW.md's
+first line to `STATE: RUN`.
+**Reason:** a list that looks complete is against the rules of this phase.
+Answer:
+
 ## Q35 (2026-12-29) What the class loader report lists (P0-54)
 **Choice:** every live loader, now also `<bootstrap>` (object id 0) and loaders
 that defined no class. Neither can be a "potential leak". A name that one loader

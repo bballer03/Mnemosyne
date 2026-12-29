@@ -1,12 +1,22 @@
-STATE: RUN
-NEXT: GATE phase=0 HARD
+STATE: WAITING
+NEXT: BUILD phase=0
 
 # Now
 
-**Phase:** 0 Truth (every row verified; sixth gate is next, see Q34 and Q35)
+**Phase:** 0 Truth (sixth gate: NO-GO, see Q36)
 **Current row:** none
-**Next three rows:** none in phase 0; phase 1 starts with specs
+**Next three rows:** P0-44, then what Q36 says
 **Blocked:** none
+
+## Fixes from gate 6
+1. P0-44: `analyze` text, Markdown and TOON say "Showing 12 of N" above the dominator list (N is `graph.dominator_root_count`).
+
+## Gate 6
+- On b112466, clean build, empty cache, fresh MAT: 18 dumps equal (432 sections; 360 with --keep-unreachable). Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.
+- New JDK 21 dump (Shenandoah, hidden classes, proxies, child loader, parked threads; target/gate6-new/Gate6.java): all sections equal, default and --keep-unreachable.
+- No MAT code or text found in the branch's added lines.
+- Time and peak memory, 522 MB dump: 1.7 s / 523 MB, MAT 3.1 s / 249 MB (memory is P1-01). New dump 0.1 s / 59 MB, MAT 2.9 s / 284 MB.
+- Smaller findings are P1-18.
 
 ## Last session
 - P0-54 fixed and verified: classes of removed loaders are gone from every report, and the class loader report equals MAT on 20 dumps, default and --keep-unreachable (480 and 400 sections).
