@@ -294,7 +294,7 @@ fn dominated_descendants(
 ) -> (usize, u64) {
     let mut count = 0usize;
     let mut bytes = 0u64;
-    let mut stack = dominator.dominated_by(root_id).to_vec();
+    let mut stack = dominator.dominated_by(root_id).collect::<Vec<_>>();
 
     while let Some(object_id) = stack.pop() {
         count += 1;
@@ -302,7 +302,7 @@ fn dominated_descendants(
             .object(object_id)
             .map(|object| object.shallow_size())
             .unwrap_or(0);
-        stack.extend_from_slice(dominator.dominated_by(object_id));
+        stack.extend(dominator.dominated_by(object_id));
     }
 
     (count, bytes)

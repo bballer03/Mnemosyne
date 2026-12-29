@@ -8,6 +8,7 @@ use crate::snapshot::column::{Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// One object of the heap.
 #[derive(Clone, Copy)]
@@ -121,6 +122,8 @@ pub(crate) struct ObjectTable {
     lengths: Column<u32>,
     #[serde(skip)]
     reference_starts: Column<u32>,
+    /// Empty once numbered: the spans then follow each other, so each ends
+    /// where the next one starts.
     #[serde(skip)]
     reference_counts: Column<u32>,
     /// Empty, like `data_counts`, if no object has data.
@@ -147,6 +150,9 @@ pub(crate) struct ObjectTable {
     /// The place of each class in `class_ids`, while the table is built.
     #[serde(skip)]
     class_places: HashMap<ClassId, u32>,
+    /// The object number of each class in `class_ids`, once asked for.
+    #[serde(skip)]
+    class_objects: OnceLock<Vec<Option<u32>>>,
 }
 
 /// A kind and its array length.
@@ -247,7 +253,19 @@ impl ObjectTable {
                 .iter()
                 .all(|&size| size < LARGE || ((size ^ LARGE) as usize) < self.large_sizes.len())
             && self.ids.windows(2).all(|pair| pair[0] < pair[1])
-            && spans(&self.reference_starts, &self.reference_counts, references)
+            && if self.numbered {
+                self.reference_counts.is_empty()
+                    && self
+                        .reference_starts
+                        .windows(2)
+                        .all(|pair| pair[0] <= pair[1])
+                    && self
+                        .reference_starts
+                        .last()
+                        .is_none_or(|&start| start as usize <= references)
+            } else {
+                spans(&self.reference_starts, &self.reference_counts, references)
+            }
             && (self.data.is_empty() && self.data_starts.is_empty() && self.data_counts.is_empty()
                 || self.data_starts.len() == rows
                     && spans(&self.data_starts, &self.data_counts, self.data.len()))
@@ -265,8 +283,57 @@ impl ObjectTable {
         &self.ids
     }
 
+    /// The addresses, for another holder of them. It copies nothing after
+    /// [`Self::share_ids`].
+    pub(crate) fn id_column(&self) -> Column<ObjectId> {
+        self.ids.clone()
+    }
+
+    /// Call when no object is added or removed from here on.
+    pub(crate) fn share_ids(&mut self) {
+        self.ids.share();
+    }
+
+    /// The `at`-th reference of row `row`: `None` past the last one,
+    /// `Some(None)` if its address has no object.
+    pub(crate) fn target(&self, row: usize, at: usize) -> Option<Option<u32>> {
+        if self.numbered {
+            let target = *self.span_of(&self.targets, row).get(at)?;
+            Some((target & MISSING == 0).then_some(target))
+        } else {
+            let id = *self.span_of(&self.references, row).get(at)?;
+            Some(self.number_of(id).map(|number| number as u32))
+        }
+    }
+
+    fn reference_count(&self, row: usize) -> u32 {
+        if !self.numbered {
+            return self.reference_counts[row];
+        }
+        let end = match self.reference_starts.get(row + 1) {
+            Some(&next) => next,
+            None => place(self.targets.len()),
+        };
+        end - self.reference_starts[row]
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// The number of the class object of row `row`, if its class is known and
+    /// has one. Looked up once per class, not once per object.
+    pub(crate) fn class_object(&self, row: usize) -> Option<u32> {
+        let classes = self.class_objects.get_or_init(|| {
+            let number = |&id| {
+                // Class id 0 means unknown; object 0 is the system class loader.
+                (id != 0)
+                    .then(|| self.number_of(id).map(|number| number as u32))
+                    .flatten()
+            };
+            self.class_ids.iter().map(number).collect()
+        });
+        classes[self.class_numbers[row] as usize]
     }
 
     #[cfg(test)]
@@ -324,7 +391,7 @@ impl ObjectTable {
         span(
             items,
             self.reference_starts[row] as usize,
-            self.reference_counts[row],
+            self.reference_count(row),
         )
     }
 
@@ -373,12 +440,17 @@ impl ObjectTable {
         self.targets = targets.into();
         self.missing = missing.into();
         self.references = Column::default();
+        self.reference_counts = Column::default();
         self.numbered = true;
     }
 
     /// Back to addresses, to change a numbered table in a test.
     #[cfg(any(test, feature = "test-fixtures"))]
     fn unnumber_references(&mut self) {
+        let counts: Vec<u32> = (0..self.len())
+            .map(|row| self.reference_count(row))
+            .collect();
+        self.reference_counts = counts.into();
         let targets = std::mem::take(&mut self.targets);
         self.references = targets
             .iter()
@@ -409,6 +481,7 @@ impl ObjectTable {
         kind: ObjectKind,
     ) {
         let (references, data) = self.open;
+        self.class_objects.take();
         self.ids.vec().push(id);
         let class = self.class_number(class_id);
         self.class_numbers.vec().push(class);
@@ -493,6 +566,7 @@ impl ObjectTable {
 
     /// Keep the rows listed, in that order.
     fn select(&mut self, order: &[u32]) {
+        self.class_objects.take();
         fn gather<T: Pod>(column: &mut Column<T>, order: &[u32]) {
             let gathered: Vec<T> = order.iter().map(|&row| column[row as usize]).collect();
             *column = gathered.into();
@@ -503,7 +577,9 @@ impl ObjectTable {
         gather(&mut self.kinds, order);
         gather(&mut self.lengths, order);
         gather(&mut self.reference_starts, order);
-        gather(&mut self.reference_counts, order);
+        if !self.numbered {
+            gather(&mut self.reference_counts, order);
+        }
         if !self.data_starts.is_empty() {
             gather(&mut self.data_starts, order);
             gather(&mut self.data_counts, order);
@@ -531,12 +607,22 @@ impl ObjectTable {
                 new_numbers[old as usize] = new as u32;
             }
         }
+        // Read before the rows move, as a numbered span ends where the next
+        // row's starts.
+        let kept_counts: Vec<u32> = if self.numbered {
+            order
+                .iter()
+                .map(|&row| self.reference_count(row as usize))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.select(&order);
         if self.numbered {
             compact(
                 self.targets.vec(),
                 self.reference_starts.vec(),
-                &self.reference_counts,
+                &kept_counts,
             );
             for target in self.targets.vec().iter_mut().filter(|t| **t & MISSING == 0) {
                 *target = new_numbers[*target as usize];

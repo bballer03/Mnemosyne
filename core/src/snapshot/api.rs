@@ -9,6 +9,10 @@ use crate::hprof::{
     read_all_fields, read_field, ClassId, ClassInfo, FieldValue, GcRoot, ObjectGraph, ObjectId,
     StackFrame, StackTrace,
 };
+use crate::snapshot::column::Column;
+
+/// The addresses of a snapshot's objects, as [`Snapshot::object_ids`] gives them.
+pub struct ObjectIds(pub(crate) Column<ObjectId>);
 
 /// Read access to a parsed heap.
 pub trait Snapshot {
@@ -37,6 +41,12 @@ pub trait Snapshot {
     /// [`Self::outgoing`] of the object with this number, as numbers. Leaves
     /// out references to addresses that have no object.
     fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_;
+    /// The `at`-th of [`Self::outgoing_numbers`], to stop and resume a walk
+    /// without a copy of the references. Places without an object count:
+    /// `None` is past the last one, `Some(None)` one to pass over.
+    fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>>;
+    /// Every object's address, ascending. Shares the snapshot's array if it can.
+    fn object_ids(&self) -> ObjectIds;
     /// The objects whose fields or elements hold `id`. Scans every object.
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId>;
     /// The value of one instance field, `None` if it cannot be read.
@@ -113,6 +123,14 @@ impl Snapshot for ObjectGraph {
 
     fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
         ObjectGraph::outgoing_numbers(self, number)
+    }
+
+    fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {
+        ObjectGraph::outgoing_slot(self, number, at)
+    }
+
+    fn object_ids(&self) -> ObjectIds {
+        ObjectIds(self.objects.id_column())
     }
 
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId> {

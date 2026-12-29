@@ -475,13 +475,19 @@ impl ObjectGraph {
     /// [`Self::outgoing`] by object number, without the references that have
     /// no object.
     pub(crate) fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
-        let class_id = self.objects.row(number as usize).class_id;
-        (class_id != 0)
-            .then(|| self.objects.number_of(class_id))
-            .flatten()
-            .map(|class| class as u32)
+        self.objects
+            .class_object(number as usize)
             .into_iter()
             .chain(self.objects.target_numbers(number as usize))
+    }
+
+    /// The `at`-th place of [`Self::outgoing_numbers`], counting those that
+    /// have no object: `None` past the last one. The first is the class.
+    pub(crate) fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {
+        match at.checked_sub(1) {
+            None => Some(self.objects.class_object(number as usize)),
+            Some(reference) => self.objects.target(number as usize, reference as usize),
+        }
     }
 
     /// The roots that reachability starts from. A thread's locals and stack

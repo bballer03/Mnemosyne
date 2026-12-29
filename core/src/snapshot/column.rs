@@ -9,6 +9,8 @@ use memmap2::Mmap;
 #[derive(Debug, Clone)]
 pub(crate) enum Column<T> {
     Built(Vec<T>),
+    /// Built, and held by more than one owner.
+    Shared(Arc<Vec<T>>),
     Mapped {
         map: Arc<Mmap>,
         start: usize,
@@ -34,6 +36,7 @@ impl<T: Pod> Deref for Column<T> {
     fn deref(&self) -> &[T] {
         match self {
             Self::Built(items) => items,
+            Self::Shared(items) => items,
             Self::Mapped { map, start, length } => {
                 bytemuck::cast_slice(&map[*start..*start + *length * size_of::<T>()])
             }
@@ -44,12 +47,19 @@ impl<T: Pod> Deref for Column<T> {
 impl<T: Pod> Column<T> {
     /// The array as one that can change, copied out of the file if it is there.
     pub(crate) fn vec(&mut self) -> &mut Vec<T> {
-        if let Self::Mapped { .. } = self {
+        if !matches!(self, Self::Built(_)) {
             *self = Self::Built(self.to_vec());
         }
         match self {
             Self::Built(items) => items,
-            Self::Mapped { .. } => unreachable!("copied out above"),
+            _ => unreachable!("copied out above"),
+        }
+    }
+
+    /// Let clones from now on share the array instead of copying it.
+    pub(crate) fn share(&mut self) {
+        if let Self::Built(items) = self {
+            *self = Self::Shared(Arc::new(std::mem::take(items)));
         }
     }
 }

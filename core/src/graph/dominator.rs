@@ -25,7 +25,7 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 #[derive(Debug, Clone, Default)]
 pub struct DominatorTree {
     /// The objects of the graph, ascending. Node 0 is the virtual super-root
-    /// and node `i + 1` is `ids[i]`.
+    /// and node `i + 1` is `ids[i]`. The graph's own array where it can be.
     ids: Column<ObjectId>,
 
     /// Immediate dominator of each node, [`NONE`] for node 0 and for objects
@@ -35,7 +35,7 @@ pub struct DominatorTree {
     /// What node `i` immediately dominates is
     /// `children[starts[i]..starts[i + 1]]`.
     starts: Column<u32>,
-    children: Column<ObjectId>,
+    children: Column<u32>,
 
     /// Retained size of each node: its shallow size and that of all it
     /// dominates. Node 0 holds the total.
@@ -62,23 +62,16 @@ pub fn build_dominator_tree_controlled(
     ensure_not_cancelled(observer)?;
     // -- 1. Number the objects ----------------------------------------------
     // In address order, so node `number + 1` is the object with that number.
-    let ids: Vec<ObjectId> = graph.objects().map(|object| object.id()).collect();
+    let ids = graph.object_ids().0;
     let node_of = |id| graph.number_of(id).expect("a root is an object") + 1;
 
-    // -- 2. Edges: the roots, then the references of each object ------------
-    let mut edges = Edges::with_capacity(ids.len() + 1);
-    edges.targets.extend(graph.root_object_ids().map(node_of));
-    edges.end_node();
-    for index in 0..ids.len() {
-        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
-            ensure_not_cancelled(observer)?;
-        }
-        let references = graph.outgoing_numbers(index as u32);
-        edges.targets.extend(references.map(|number| number + 1));
-        edges.end_node();
-    }
-    // -- 3. Run dominators --------------------------------------------------
-    let dominators = immediate_dominators_of(edges, observer)?;
+    // -- 2. Run dominators, over the roots and the graph's own references ---
+    let heap = HeapEdges {
+        heap: graph,
+        roots: graph.root_object_ids().map(node_of).collect(),
+        nodes: ids.len() + 1,
+    };
+    let dominators = immediate_dominators_of(heap, observer)?;
 
     // -- 4. The tree, from each node to what it dominates -------------------
     // Counted first, so that `starts[i]` is where node `i`'s list ends, then
@@ -128,49 +121,52 @@ pub fn build_dominator_tree_controlled(
         retained_sizes[dominators[node] as usize] += size;
     }
     drop(order);
-    let children: Vec<_> = tree.iter().map(|&node| ids[node as usize - 1]).collect();
 
     Ok(DominatorTree {
-        ids: ids.into(),
+        ids,
         dominators: dominators.into(),
         starts: starts.into(),
-        children: children.into(),
+        children: tree.into(),
         retained_sizes: retained_sizes.into(),
     })
 }
 
 const NONE: u32 = u32::MAX;
 
-/// Outgoing edges of nodes `0..n` in two flat arrays.
-struct Edges {
-    /// The edges of node `i` are `targets[starts[i]..starts[i + 1]]`.
-    starts: Vec<u32>,
-    targets: Vec<u32>,
+/// The graph whose dominators are wanted: nodes `0..node_count()`.
+trait Edges {
+    fn node_count(&self) -> usize;
+
+    /// The `at`-th place in `node`'s list of targets: `None` past the last
+    /// one, `Some(None)` for a place that holds no edge.
+    fn slot(&self, node: u32, at: u32) -> Option<Option<u32>>;
+
+    fn of(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
+        (0..).map_while(move |at| self.slot(node, at)).flatten()
+    }
 }
 
-impl Edges {
-    fn with_capacity(nodes: usize) -> Self {
-        let mut starts = Vec::with_capacity(nodes + 1);
-        starts.push(0);
-        Self {
-            starts,
-            targets: Vec::new(),
-        }
-    }
+/// A heap under a virtual super-root: node 0 leads to the roots, and node
+/// `number + 1` to what that object references.
+struct HeapEdges<'a, S> {
+    heap: &'a S,
+    roots: Vec<u32>,
+    nodes: usize,
+}
 
-    /// The targets pushed since the last call belong to the next node.
-    fn end_node(&mut self) {
-        let end = u32::try_from(self.targets.len()).expect("fewer than 2^32 references");
-        self.starts.push(end);
-    }
-
+impl<S: Snapshot> Edges for HeapEdges<'_, S> {
     fn node_count(&self) -> usize {
-        self.starts.len() - 1
+        self.nodes
     }
 
-    fn of(&self, node: u32) -> &[u32] {
-        let start = self.starts[node as usize] as usize;
-        &self.targets[start..self.starts[node as usize + 1] as usize]
+    fn slot(&self, node: u32, at: u32) -> Option<Option<u32>> {
+        match node.checked_sub(1) {
+            None => self.roots.get(at as usize).map(|&root| Some(root)),
+            Some(number) => {
+                let target = self.heap.outgoing_slot(number, at)?;
+                Some(target.map(|number| number + 1))
+            }
+        }
     }
 }
 
@@ -181,7 +177,10 @@ impl Edges {
 /// Dominators in a Flowgraph" (1979): O(m log n) for every graph shape. Heaps
 /// hold chains of millions of objects, so nothing here recurses, and iterative
 /// methods that walk up the tree for each node are not an option.
-fn immediate_dominators_of(edges: Edges, observer: &dyn OperationObserver) -> CoreResult<Vec<u32>> {
+fn immediate_dominators_of(
+    edges: impl Edges,
+    observer: &dyn OperationObserver,
+) -> CoreResult<Vec<u32>> {
     // Depth-first numbering. From here on a vertex is its number, so an
     // ancestor is always smaller than its descendants.
     let mut number = vec![NONE; edges.node_count()];
@@ -190,11 +189,14 @@ fn immediate_dominators_of(edges: Edges, observer: &dyn OperationObserver) -> Co
     let mut stack = vec![(0u32, 0u32)];
     number[0] = 0;
     while let Some((node, next)) = stack.last_mut() {
-        let Some(&target) = edges.of(*node).get(*next as usize) else {
+        let Some(slot) = edges.slot(*node, *next) else {
             stack.pop();
             continue;
         };
         *next += 1;
+        let Some(target) = slot else {
+            continue;
+        };
         if number[target as usize] == NONE {
             if node_at.len().is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 ensure_not_cancelled(observer)?;
@@ -211,7 +213,7 @@ fn immediate_dominators_of(edges: Edges, observer: &dyn OperationObserver) -> Co
     // `starts[v]` is where the list of `v` ends, then filled from the back.
     let mut starts = vec![0u32; count + 1];
     for &node in &node_at {
-        for &target in edges.of(node) {
+        for target in edges.of(node) {
             starts[number[target as usize] as usize] += 1;
         }
     }
@@ -220,7 +222,7 @@ fn immediate_dominators_of(edges: Edges, observer: &dyn OperationObserver) -> Co
     }
     let mut sources = vec![0u32; starts[count] as usize];
     for (vertex, &node) in node_at.iter().enumerate().rev() {
-        for &target in edges.of(node) {
+        for target in edges.of(node) {
             let start = &mut starts[number[target as usize] as usize];
             *start -= 1;
             sources[*start as usize] = vertex as u32;
@@ -353,6 +355,10 @@ impl DominatorTree {
                 .dominators
                 .iter()
                 .all(|&node| node == NONE || (node as usize) < nodes)
+            && self
+                .children
+                .iter()
+                .all(|&node| node != 0 && (node as usize) < nodes)
     }
 
     fn node(&self, id: ObjectId) -> Option<usize> {
@@ -373,10 +379,14 @@ impl DominatorTree {
     }
 
     /// Returns the list of objects immediately dominated by the given object.
-    pub fn dominated_by(&self, id: ObjectId) -> &[ObjectId] {
-        self.node(id).map_or(&[], |node| {
+    pub fn dominated_by(
+        &self,
+        id: ObjectId,
+    ) -> impl DoubleEndedIterator<Item = ObjectId> + ExactSizeIterator + '_ {
+        let nodes: &[u32] = self.node(id).map_or(&[], |node| {
             &self.children[self.starts[node] as usize..self.starts[node + 1] as usize]
-        })
+        });
+        nodes.iter().map(|&node| self.ids[node as usize - 1])
     }
 
     /// Returns the retained size of the given object (sum of shallow sizes
@@ -396,8 +406,7 @@ impl DominatorTree {
     pub fn top_level(&self, n: usize) -> Vec<(ObjectId, u64)> {
         let mut entries: Vec<(ObjectId, u64)> = self
             .dominated_by(VIRTUAL_ROOT_ID)
-            .iter()
-            .map(|&id| (id, self.retained_size(id)))
+            .map(|id| (id, self.retained_size(id)))
             .collect();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         entries.truncate(n);
@@ -471,15 +480,50 @@ mod tests {
         graph
     }
 
+    /// Outgoing edges of nodes `0..n` in two flat arrays.
+    struct Flat {
+        /// The edges of node `i` are `targets[starts[i]..starts[i + 1]]`.
+        starts: Vec<u32>,
+        targets: Vec<u32>,
+    }
+
+    impl Flat {
+        fn with_capacity(nodes: usize) -> Self {
+            let mut starts = Vec::with_capacity(nodes + 1);
+            starts.push(0);
+            Self {
+                starts,
+                targets: Vec::new(),
+            }
+        }
+
+        /// The targets pushed since the last call belong to the next node.
+        fn end_node(&mut self) {
+            self.starts.push(self.targets.len() as u32);
+        }
+    }
+
+    impl Edges for Flat {
+        fn node_count(&self) -> usize {
+            self.starts.len() - 1
+        }
+
+        fn slot(&self, node: u32, at: u32) -> Option<Option<u32>> {
+            let start = self.starts[node as usize] as usize;
+            let targets = &self.targets[start..self.starts[node as usize + 1] as usize];
+            targets.get(at as usize).map(|&target| Some(target))
+        }
+    }
+
     /// The same answer from an independent implementation.
-    fn petgraph_dominators(edges: &Edges) -> Vec<u32> {
+    fn petgraph_dominators(edges: &Flat) -> Vec<u32> {
         use petgraph::graph::{DiGraph, NodeIndex};
         let mut graph: DiGraph<(), ()> = DiGraph::new();
         for _ in 0..edges.node_count() {
             graph.add_node(());
         }
         for node in 0..edges.node_count() as u32 {
-            for &target in edges.of(node) {
+            for target in edges.of(node) {
                 graph.add_edge(NodeIndex::from(node), NodeIndex::from(target), ());
             }
         }
@@ -508,7 +552,7 @@ mod tests {
             let density = 1 + random(4);
             // Mostly short forward edges give deep trees, the rest gives cycles.
             let near = random(2) == 0;
-            let mut edges = Edges::with_capacity(nodes as usize);
+            let mut edges = Flat::with_capacity(nodes as usize);
             for node in 0..nodes {
                 for _ in 0..random(density + 1) {
                     let target = if near && random(8) != 0 {
@@ -532,7 +576,7 @@ mod tests {
         const LENGTH: u32 = 300_000;
         // Singly linked, doubly linked, and doubly linked with a tail pointer.
         for shape in 0..3 {
-            let mut edges = Edges::with_capacity(LENGTH as usize);
+            let mut edges = Flat::with_capacity(LENGTH as usize);
             for node in 0..LENGTH {
                 if node + 1 < LENGTH {
                     edges.targets.push(node + 1);
@@ -647,9 +691,9 @@ mod tests {
 
         assert_eq!(tree.immediate_dominator(4), Some(1));
         // D is dominated by A, not B or C.
-        assert!(tree.dominated_by(2).is_empty() || !tree.dominated_by(2).contains(&4));
-        assert!(tree.dominated_by(3).is_empty() || !tree.dominated_by(3).contains(&4));
-        assert!(tree.dominated_by(1).contains(&4));
+        assert!(tree.dominated_by(2).len() == 0 || !tree.dominated_by(2).any(|id| id == 4));
+        assert!(tree.dominated_by(3).len() == 0 || !tree.dominated_by(3).any(|id| id == 4));
+        assert!(tree.dominated_by(1).any(|id| id == 4));
     }
 
     // -- test_gc_root_not_in_objects ----------------------------------------

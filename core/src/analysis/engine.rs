@@ -1223,12 +1223,12 @@ fn fill_dominated_counts(dom: &DominatorTree, suspects: &mut [LeakSuspect], thre
 
     for suspect in order {
         let mut count = 0_u64;
-        let mut stack = dom.dominated_by(suspect.object_id).to_vec();
+        let mut stack = dom.dominated_by(suspect.object_id).collect::<Vec<_>>();
         while let Some(obj_id) = stack.pop() {
             count += 1;
             match counted.get(&obj_id) {
                 Some(below) => count += below,
-                None => stack.extend_from_slice(dom.dominated_by(obj_id)),
+                None => stack.extend(dom.dominated_by(obj_id)),
             }
         }
         counted.insert(suspect.object_id, count);

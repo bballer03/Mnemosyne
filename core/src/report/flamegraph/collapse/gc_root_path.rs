@@ -51,7 +51,7 @@ fn select_seed_objects(
     dom.top_retained(graph.object_count())
         .into_iter()
         .map(|(object_id, _)| object_id)
-        .filter(|object_id| dom.dominated_by(*object_id).is_empty())
+        .filter(|object_id| dom.dominated_by(*object_id).len() == 0)
         .filter(|object_id| !gc_root_paths.is_gc_root(*object_id))
         .take(seed_limit)
         .collect()

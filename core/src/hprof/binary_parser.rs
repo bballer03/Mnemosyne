@@ -282,6 +282,8 @@ fn parse_hprof_reader<R: Read>(
     ensure_not_cancelled(observer)?;
     // Needs every edge and shallow size, so it comes last.
     handle_unreachable(&mut state.graph, options.keep_unreachable);
+    // The dominator tree has the same addresses.
+    state.graph.objects.share_ids();
     progress.report(total_bytes, true);
 
     Ok(state.graph)

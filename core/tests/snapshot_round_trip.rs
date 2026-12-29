@@ -135,8 +135,8 @@ fn assert_identical_query_results(
             "immediate_dominator mismatch for id {id}"
         );
         assert_eq!(
-            original_dom.dominated_by(id),
-            loaded_dom.dominated_by(id),
+            original_dom.dominated_by(id).collect::<Vec<_>>(),
+            loaded_dom.dominated_by(id).collect::<Vec<_>>(),
             "dominated_by mismatch for id {id}"
         );
         assert_eq!(

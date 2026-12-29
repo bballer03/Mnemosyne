@@ -110,7 +110,7 @@ pub fn inspect_object(
                 .filter(|&parent_id| parent_id != VIRTUAL_ROOT_ID)
                 .map(|parent_id| object_ref(graph, id_size, parent_id));
 
-            let mut children_ids = dom.dominated_by(object_id).to_vec();
+            let mut children_ids = dom.dominated_by(object_id).collect::<Vec<_>>();
             children_ids.sort_unstable();
             let children = children_ids
                 .into_iter()

@@ -217,8 +217,6 @@ pub fn dominator_children_for_session(
 
     let mut child_ids = dominator
         .dominated_by(parent_id)
-        .iter()
-        .copied()
         .filter(|object_id| graph.object(*object_id).is_some())
         .filter(|object_id| dominator.retained_size(*object_id) >= min_retained_bytes)
         .collect::<Vec<_>>();
@@ -236,7 +234,7 @@ pub fn dominator_children_for_session(
         .take(limit)
         .filter_map(|object_id| {
             graph.object(object_id).map(|object| {
-                let has_children = !dominator.dominated_by(object_id).is_empty();
+                let has_children = dominator.dominated_by(object_id).len() > 0;
                 let dominated_count = dominated_descendant_count(dominator, object_id);
                 DominatorChildEntry {
                     object_id: format!(
@@ -269,10 +267,10 @@ pub fn dominator_children_for_session(
 
 fn dominated_descendant_count(dominator: &DominatorTree, root_id: u64) -> usize {
     let mut count = 0;
-    let mut stack = dominator.dominated_by(root_id).to_vec();
+    let mut stack = dominator.dominated_by(root_id).collect::<Vec<_>>();
     while let Some(object_id) = stack.pop() {
         count += 1;
-        stack.extend_from_slice(dominator.dominated_by(object_id));
+        stack.extend(dominator.dominated_by(object_id));
     }
     count
 }

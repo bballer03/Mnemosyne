@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q46 (2026-12-30) The dominator step split from P1-01 (P1-31)
+**Choice:** P1-31 removes the second copies the dominator step held (done);
+P1-01 keeps the arrays on disk, the inbound arrays and the peak target. This
+changes library code: `DominatorTree::dominated_by` returns an iterator, not a
+slice, and `Snapshot` gained `outgoing_slot` and `object_ids`. CLI, MCP and
+desktop output is the same. The parse cache is schema version 4, so older
+entries are parsed again.
+**Reason:** the rest of P1-01 is still more than one run.
+Answer:
+
 ## Q45 (2026-12-30) Smaller object columns split from P1-01 (P1-30)
 **Choice:** P1-30 stores class, shallow size, array length and reference start
 in 4 bytes (done). The parse cache is schema version 3: entries of version 2 are

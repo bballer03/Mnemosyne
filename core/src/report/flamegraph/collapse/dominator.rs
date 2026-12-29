@@ -67,7 +67,7 @@ fn merge_by_class_path(graph: &impl Snapshot, dom: &DominatorTree) -> Vec<Node> 
     let mut pending = vec![(VIRTUAL_ROOT_ID, 0)];
 
     while let Some((parent_id, parent)) = pending.pop() {
-        for &object_id in dom.dominated_by(parent_id) {
+        for object_id in dom.dominated_by(parent_id) {
             let Some(object) = graph.object(object_id) else {
                 continue;
             };
