@@ -349,7 +349,7 @@ fn set_shared_retained_sizes(
         .filter_map(|(id, fingerprint)| Some((*id, *group_of_fingerprint.get(fingerprint)?)))
         .collect();
     let retained = group_retained_sizes(graph, group_of_fingerprint.len(), |object| {
-        group_of_object.get(&object.id).copied()
+        group_of_object.get(&object.id()).copied()
     });
     for (fingerprint, group) in group_of_fingerprint {
         if let Some(aggregate) = fingerprints.get_mut(&fingerprint) {

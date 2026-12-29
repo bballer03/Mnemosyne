@@ -21,6 +21,7 @@ use crate::{
         NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
     },
     plugin::{AnalyzerResult, PluginRegistry},
+    snapshot::Snapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -718,22 +719,22 @@ pub async fn analyze_heap_from_graph(
 /// The object count and used heap, which only an object graph can give.
 pub(crate) fn set_graph_totals(
     summary: &mut HeapSummary,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
 ) {
     summary.total_objects = Some(dom.node_count() as u64);
     summary.total_size_bytes = Some(graph.total_shallow_size());
 }
 
-fn derive_snapshot_summary(heap_path: &str, graph: &ObjectGraph) -> HeapSummary {
+fn derive_snapshot_summary(heap_path: &str, graph: &impl Snapshot) -> HeapSummary {
     let mut classes_by_name: HashMap<String, (u64, u64)> = HashMap::new();
     let mut total_size_bytes = 0_u64;
 
-    for object in graph.objects.values() {
-        let shallow_size = object.shallow_size;
+    for object in graph.objects() {
+        let shallow_size = object.shallow_size();
         total_size_bytes = total_size_bytes.saturating_add(shallow_size);
         let class_name = graph
-            .class_name(object.class_id)
+            .class_name(object.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         let entry = classes_by_name.entry(class_name).or_insert((0, 0));
@@ -918,7 +919,7 @@ pub async fn detect_leaks(
 
 /// Leak detection on an already loaded graph (snapshot cache).
 pub fn detect_leaks_from_graph(
-    obj_graph: &ObjectGraph,
+    obj_graph: &impl Snapshot,
     dom: &DominatorTree,
     options: &LeakDetectionOptions,
 ) -> Vec<LeakInsight> {
@@ -1081,7 +1082,7 @@ fn report_indeterminate_phase(
 /// Produce leak insights from the dominator tree's top retained objects.
 fn graph_backed_leaks(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     options: &LeakDetectionOptions,
 ) -> Vec<LeakInsight> {
     let (suspects, total) = build_leak_suspects(dom, graph, options);
@@ -1108,14 +1109,15 @@ fn number_repeated_ids(leaks: &mut [LeakInsight]) {
 
 fn build_leak_suspects(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     options: &LeakDetectionOptions,
 ) -> (Vec<LeakSuspect>, u64) {
     let mut suspects = Vec::new();
 
-    for (&obj_id, obj) in &graph.objects {
+    for obj in graph.objects() {
+        let obj_id = obj.id();
         let class_name = graph
-            .class_name(obj.class_id)
+            .class_name(obj.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         if !matches_package_filters(&class_name, &options.package_filters) {
@@ -1128,7 +1130,7 @@ fn build_leak_suspects(
         }
 
         let retained_size = dom.retained_size(obj_id);
-        let shallow_size = obj.shallow_size;
+        let shallow_size = obj.shallow_size();
         let ratio = retained_size as f64 / shallow_size.max(1) as f64;
         let severity = severity_from_size(retained_size);
         if severity < options.min_severity {
@@ -1238,7 +1240,7 @@ fn fill_dominated_counts(dom: &DominatorTree, suspects: &mut [LeakSuspect], thre
 
 fn build_reference_chain(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     obj_id: ObjectId,
 ) -> Vec<String> {
     let mut chain = vec![class_name_for_object(graph, obj_id)];
@@ -1262,11 +1264,10 @@ fn build_reference_chain(
     chain
 }
 
-fn class_name_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> String {
+fn class_name_for_object(graph: &impl Snapshot, obj_id: ObjectId) -> String {
     graph
-        .objects
-        .get(&obj_id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(obj_id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .unwrap_or("<unknown>")
         .to_string()
 }

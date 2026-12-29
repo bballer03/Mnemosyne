@@ -7,7 +7,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::hprof::{HeapObject, ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
+use crate::snapshot::{Object, Snapshot};
 
 /// Retained size of each of `group_count` disjoint groups. `group_of` names the
 /// group (`0..group_count`) of an object, or `None` if it is in no group.
@@ -16,9 +17,9 @@ use crate::hprof::{HeapObject, ObjectGraph, ObjectId};
 /// groups that every path from the roots passes through (its own included);
 /// the object is in the retained set of exactly those groups.
 pub fn group_retained_sizes(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     group_count: usize,
-    group_of: impl Fn(&HeapObject) -> Option<usize>,
+    group_of: impl Fn(Object<'_>) -> Option<usize>,
 ) -> Vec<u64> {
     // Sets are shared: most objects have one of a few.
     let mut sets = SetPool::default();
@@ -27,15 +28,18 @@ pub fn group_retained_sizes(
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
 
     for id in graph.root_object_ids() {
-        let set = sets.intern(group_of(&graph.objects[&id]).into_iter().collect());
+        let set = sets.intern(graph.object(id).and_then(&group_of).into_iter().collect());
         set_of.insert(id, set);
         queue.push_back(id);
     }
 
     while let Some(id) = queue.pop_front() {
         let from = set_of[&id];
-        for next in graph.outgoing(&graph.objects[&id]) {
-            let Some(object) = graph.objects.get(&next) else {
+        let Some(source) = graph.object(id) else {
+            continue;
+        };
+        for next in graph.outgoing(source) {
+            let Some(object) = graph.object(next) else {
                 continue;
             };
             let through = sets.with(from, group_of(object));
@@ -51,7 +55,7 @@ pub fn group_retained_sizes(
     let mut retained = vec![0; group_count];
     for (id, set) in set_of {
         for &group in &sets.sets[set] {
-            retained[group] += graph.objects[&id].shallow_size;
+            retained[group] += graph.object(id).map_or(0, Object::shallow_size);
         }
     }
     retained
@@ -112,7 +116,8 @@ impl SetPool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hprof::{GcRoot, GcRootType, ObjectKind};
+    use crate::hprof::ObjectGraph;
+    use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectKind};
 
     /// Objects as (id, class, references), each 10 bytes, root object 1.
     fn graph(objects: &[(ObjectId, u64, &[ObjectId])]) -> ObjectGraph {
@@ -138,7 +143,7 @@ mod tests {
     }
 
     fn by_class(graph: &ObjectGraph) -> Vec<u64> {
-        group_retained_sizes(graph, 3, |object| Some(object.class_id as usize - 100))
+        group_retained_sizes(graph, 3, |object| Some(object.class_id() as usize - 100))
     }
 
     #[test]

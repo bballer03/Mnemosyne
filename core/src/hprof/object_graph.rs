@@ -101,7 +101,7 @@ pub struct StackFrame {
 }
 
 /// Discriminant for the type of heap object.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ObjectKind {
     /// A class instance (INSTANCE_DUMP).
     Instance,

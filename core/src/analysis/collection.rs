@@ -1,5 +1,6 @@
 use crate::graph::{group_retained_sizes, DominatorTree};
-use crate::hprof::{read_field, FieldValue, HeapObject, ObjectGraph, ObjectId, ObjectKind};
+use crate::hprof::{FieldValue, ObjectId, ObjectKind};
+use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +39,7 @@ pub struct CollectionReport {
 }
 
 pub fn inspect_collections(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     min_capacity: usize,
 ) -> CollectionReport {
@@ -46,14 +47,14 @@ pub fn inspect_collections(
     let mut collections = Vec::new();
     let mut unread_collections = 0;
 
-    for object in graph.objects.values() {
-        let Some(class_name) = graph.class_name(object.class_id) else {
+    for object in graph.objects() {
+        let Some(class_name) = graph.class_name(object.class_id()) else {
             continue;
         };
         let normalized = class_name.to_string();
 
         let sizes = match normalized.as_str() {
-            "java.util.HashMap" if !hashset_backing_maps.contains(&object.id) => {
+            "java.util.HashMap" if !hashset_backing_maps.contains(&object.id()) => {
                 size_and_capacity(graph, object, "size", "table")
             }
             "java.util.ArrayList" => size_and_capacity(graph, object, "size", "elementData"),
@@ -127,7 +128,7 @@ pub fn inspect_collections(
             })
             .collect();
         let retained = group_retained_sizes(graph, types.len(), |object| {
-            type_of.get(&object.id).copied()
+            type_of.get(&object.id()).copied()
         });
         let totals: Vec<(String, u64)> = types.into_iter().cloned().zip(retained).collect();
         for (name, total) in totals {
@@ -156,17 +157,16 @@ pub fn inspect_collections(
     }
 }
 
-fn collect_hashset_backing_maps(graph: &ObjectGraph) -> HashSet<ObjectId> {
+fn collect_hashset_backing_maps(graph: &impl Snapshot) -> HashSet<ObjectId> {
     graph
-        .objects
-        .values()
+        .objects()
         .filter_map(|object| {
-            let class_name = graph.class_name(object.class_id)?;
+            let class_name = graph.class_name(object.class_id())?;
             if class_name != "java.util.HashSet" {
                 return None;
             }
 
-            match read_field(object, &graph.classes, "map", graph.identifier_size) {
+            match graph.field(object, "map") {
                 Some(FieldValue::ObjectRef(Some(map_id))) => Some(map_id),
                 _ => None,
             }
@@ -177,8 +177,8 @@ fn collect_hashset_backing_maps(graph: &ObjectGraph) -> HashSet<ObjectId> {
 /// The size field, and the length of the backing array: 0 for one not yet
 /// allocated.
 fn size_and_capacity(
-    graph: &ObjectGraph,
-    object: &HeapObject,
+    graph: &impl Snapshot,
+    object: Object<'_>,
     size_field: &str,
     array_field: &str,
 ) -> Option<(usize, usize)> {
@@ -186,10 +186,10 @@ fn size_and_capacity(
     Some((size, array_field_length(graph, object, array_field)?))
 }
 
-fn hash_set_sizes(graph: &ObjectGraph, object: &HeapObject) -> Option<(usize, usize)> {
+fn hash_set_sizes(graph: &impl Snapshot, object: Object<'_>) -> Option<(usize, usize)> {
     match field(graph, object, "map")? {
         FieldValue::ObjectRef(Some(map_id)) => {
-            size_and_capacity(graph, graph.objects.get(&map_id)?, "size", "table")
+            size_and_capacity(graph, graph.object(map_id)?, "size", "table")
         }
         _ => None,
     }
@@ -197,12 +197,12 @@ fn hash_set_sizes(graph: &ObjectGraph, object: &HeapObject) -> Option<(usize, us
 
 /// What `size()` returns is `baseCount` plus the `counterCells`, which take the
 /// updates of contending threads. Before Java 8 the map is split into segments.
-fn concurrent_hash_map_sizes(graph: &ObjectGraph, object: &HeapObject) -> Option<(usize, usize)> {
+fn concurrent_hash_map_sizes(graph: &impl Snapshot, object: Object<'_>) -> Option<(usize, usize)> {
     // Java 8 and later keep the field for serialization, and leave it null.
     if let Some(FieldValue::ObjectRef(Some(segments))) = field(graph, object, "segments") {
         let mut totals = (0, 0);
-        for id in &graph.objects.get(&segments)?.references {
-            let segment = graph.objects.get(id)?;
+        for id in graph.object(segments)?.references() {
+            let segment = graph.object(id)?;
             let (size, capacity) = size_and_capacity(graph, segment, "count", "table")?;
             totals = (totals.0 + size, totals.1 + capacity);
         }
@@ -213,8 +213,8 @@ fn concurrent_hash_map_sizes(graph: &ObjectGraph, object: &HeapObject) -> Option
         return None;
     };
     if let FieldValue::ObjectRef(Some(cells)) = field(graph, object, "counterCells")? {
-        for id in &graph.objects.get(&cells)?.references {
-            let FieldValue::Long(value) = field(graph, graph.objects.get(id)?, "value")? else {
+        for id in graph.object(cells)?.references() {
+            let FieldValue::Long(value) = field(graph, graph.object(id)?, "value")? else {
                 return None;
             };
             size = size.wrapping_add(value);
@@ -226,32 +226,32 @@ fn concurrent_hash_map_sizes(graph: &ObjectGraph, object: &HeapObject) -> Option
 }
 
 fn build_collection_info(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
-    object: &HeapObject,
+    object: Object<'_>,
     collection_type: String,
     size: usize,
     capacity: usize,
 ) -> CollectionInfo {
     let waste_slots = capacity.saturating_sub(size) as u64;
     CollectionInfo {
-        object_id: object.id,
+        object_id: object.id(),
         collection_type,
         size,
         capacity: Some(capacity),
         // No array, so there is no fill ratio to speak of.
         fill_ratio: (capacity > 0).then_some(size as f64 / capacity as f64),
-        shallow_bytes: object.shallow_size,
-        retained_bytes: dominator.map(|dom| dom.retained_size(object.id)),
-        waste_bytes: waste_slots * u64::from(graph.reference_size),
+        shallow_bytes: object.shallow_size(),
+        retained_bytes: dominator.map(|dom| dom.retained_size(object.id())),
+        waste_bytes: waste_slots * u64::from(graph.reference_size()),
     }
 }
 
-fn field(graph: &ObjectGraph, object: &HeapObject, name: &str) -> Option<FieldValue> {
-    read_field(object, &graph.classes, name, graph.identifier_size)
+fn field(graph: &impl Snapshot, object: Object<'_>, name: &str) -> Option<FieldValue> {
+    graph.field(object, name)
 }
 
-fn array_field_length(graph: &ObjectGraph, object: &HeapObject, name: &str) -> Option<usize> {
+fn array_field_length(graph: &impl Snapshot, object: Object<'_>, name: &str) -> Option<usize> {
     match field(graph, object, name)? {
         FieldValue::ObjectRef(Some(array_id)) => array_length(graph, array_id),
         FieldValue::ObjectRef(None) => Some(0),
@@ -259,9 +259,9 @@ fn array_field_length(graph: &ObjectGraph, object: &HeapObject, name: &str) -> O
     }
 }
 
-fn array_length(graph: &ObjectGraph, array_id: ObjectId) -> Option<usize> {
-    let array_object = graph.objects.get(&array_id)?;
-    match array_object.kind {
+fn array_length(graph: &impl Snapshot, array_id: ObjectId) -> Option<usize> {
+    let array_object = graph.object(array_id)?;
+    match array_object.kind() {
         ObjectKind::ObjectArray { length } | ObjectKind::PrimitiveArray { length, .. } => {
             usize::try_from(length).ok()
         }

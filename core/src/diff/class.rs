@@ -125,7 +125,7 @@ fn collect_class_level_stats(graph: &ObjectGraph) -> HashMap<String, ClassLevelS
         .map(|(group, name)| (name.as_str(), group))
         .collect();
     let retained = group_retained_sizes(graph, names.len(), |object| {
-        let name = graph.class_name(object.class_id).unwrap_or("<unknown>");
+        let name = graph.class_name(object.class_id()).unwrap_or("<unknown>");
         group_by_name.get(name).copied()
     });
     for (name, retained_bytes) in names.iter().zip(retained) {

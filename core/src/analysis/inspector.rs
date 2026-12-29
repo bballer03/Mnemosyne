@@ -13,7 +13,8 @@
 
 use crate::analysis::string_analysis::extract_string_value;
 use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
-use crate::hprof::{read_all_fields, FieldValue, ObjectGraph, ObjectId};
+use crate::hprof::{FieldValue, ObjectId};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 
 /// A single typed instance field, rendered to a display string.
@@ -75,27 +76,27 @@ pub struct ObjectInspection {
 /// no-dominator-tree convention already used by
 /// `analysis::referrers::analyze_by_referrer`.
 pub fn inspect_object(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     object_id: ObjectId,
     retain_field_data: bool,
 ) -> Option<ObjectInspection> {
-    let object = graph.get_object(object_id)?;
-    let id_size = graph.identifier_size as usize;
+    let object = graph.object(object_id)?;
+    let id_size = graph.identifier_size() as usize;
 
     let class_name = graph
-        .class_name(object.class_id)
+        .class_name(object.class_id())
         .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
-    let mut references_out_ids = graph.get_references(object_id);
+    let mut references_out_ids = object.references().collect::<Vec<_>>();
     references_out_ids.sort_unstable();
     let references_out = references_out_ids
         .into_iter()
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
-    let mut referrers_in_ids = graph.get_referrers(object_id);
+    let mut referrers_in_ids = graph.referrers(object_id);
     referrers_in_ids.sort_unstable();
     let referrers_in = referrers_in_ids
         .into_iter()
@@ -121,8 +122,9 @@ pub fn inspect_object(
         None => (None, Vec::new(), None),
     };
 
-    let fields = (retain_field_data && !object.field_data.is_empty()).then(|| {
-        read_all_fields(object, &graph.classes, graph.identifier_size)
+    let fields = (retain_field_data && !object.field_data().is_empty()).then(|| {
+        graph
+            .fields(object)
             .into_iter()
             .map(|(name, value)| {
                 let (type_name, rendered_value) = render_field_value(graph, id_size, &value);
@@ -138,7 +140,7 @@ pub fn inspect_object(
     Some(ObjectInspection {
         object_id: format_object_id(object_id, id_size),
         class_name,
-        shallow_size: object.shallow_size,
+        shallow_size: object.shallow_size(),
         retained_size,
         fields,
         references_out,
@@ -156,7 +158,11 @@ pub fn inspect_object(
 /// calls — to render `java.lang.String` contents as a quoted literal;
 /// anything else renders as its hex object id, same convention as
 /// [`format_object_id`].
-fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -> (String, String) {
+fn render_field_value(
+    graph: &impl Snapshot,
+    id_size: usize,
+    value: &FieldValue,
+) -> (String, String) {
     match value {
         FieldValue::Boolean(v) => ("boolean".to_string(), v.to_string()),
         FieldValue::Byte(v) => ("byte".to_string(), v.to_string()),
@@ -173,8 +179,8 @@ fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -
         FieldValue::Double(v) => ("double".to_string(), v.to_string()),
         FieldValue::ObjectRef(Some(ref_id)) => {
             let type_name = graph
-                .get_object(*ref_id)
-                .and_then(|obj| graph.class_name(obj.class_id))
+                .object(*ref_id)
+                .and_then(|obj| graph.class_name(obj.class_id()))
                 .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let rendered = extract_string_value(graph, *ref_id)
@@ -188,10 +194,10 @@ fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -
 
 /// Build a structured [`ObjectRef`], resolving the class name by looking
 /// the id up in `graph`.
-fn object_ref(graph: &ObjectGraph, id_size: usize, id: ObjectId) -> ObjectRef {
+fn object_ref(graph: &impl Snapshot, id_size: usize, id: ObjectId) -> ObjectRef {
     let class_name = graph
-        .get_object(id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
     ObjectRef {

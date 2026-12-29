@@ -1,5 +1,6 @@
 use crate::graph::{metrics::resolve_class_loader_name, DominatorTree};
-use crate::hprof::{read_field, FieldValue, ObjectGraph, ObjectId};
+use crate::hprof::{FieldValue, ObjectId};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -92,36 +93,35 @@ struct LoaderAggregate {
 
 /// Every class loader in the graph, also those that defined no class.
 pub fn analyze_classloaders(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
 ) -> ClassLoaderReport {
     let mut by_loader: HashMap<ObjectId, LoaderAggregate> = HashMap::new();
 
-    for class_info in graph.classes.values() {
+    for class_info in graph.classes() {
         by_loader
             .entry(class_info.class_loader_id)
             .or_default()
             .loaded_class_count += 1;
     }
 
-    for object in graph.objects.values() {
-        let Some(class_info) = graph.classes.get(&object.class_id) else {
+    for object in graph.objects() {
+        let Some(class_info) = graph.class(object.class_id()) else {
             continue;
         };
         let aggregate = by_loader.entry(class_info.class_loader_id).or_default();
         aggregate.instance_count += 1;
-        aggregate.total_shallow_bytes += object.shallow_size;
+        aggregate.total_shallow_bytes += object.shallow_size();
     }
 
     let loader_classes: HashSet<ObjectId> = graph
-        .classes
-        .keys()
-        .copied()
+        .classes()
+        .map(|class| class.class_obj_id)
         .filter(|&class_id| is_loader_class(graph, class_id))
         .collect();
-    for object in graph.objects.values() {
-        if loader_classes.contains(&object.class_id) {
-            by_loader.entry(object.id).or_default();
+    for object in graph.objects() {
+        if loader_classes.contains(&object.class_id()) {
+            by_loader.entry(object.id()).or_default();
         }
     }
 
@@ -164,17 +164,17 @@ pub fn analyze_classloaders(
 /// by normalized class name and keeps only groups where the set of distinct
 /// `class_loader_id` values has size >= 2 -- a class loaded twice by the
 /// exact same loader id is not a duplicate in this sense.
-pub fn detect_duplicate_classes(graph: &ObjectGraph) -> Vec<DuplicateClassGroup> {
+pub fn detect_duplicate_classes(graph: &impl Snapshot) -> Vec<DuplicateClassGroup> {
     build_duplicate_groups(group_classes_by_normalized_name(graph)).0
 }
 
 /// Groups `graph.classes` by normalized class name, collecting the distinct
 /// `class_loader_id` values (sorted ascending) that declare a class object
 /// under that name.
-fn group_classes_by_normalized_name(graph: &ObjectGraph) -> Vec<DuplicateClassGroup> {
+fn group_classes_by_normalized_name(graph: &impl Snapshot) -> Vec<DuplicateClassGroup> {
     let mut grouping: HashMap<String, (BTreeSet<ObjectId>, usize)> = HashMap::new();
 
-    for class_info in graph.classes.values() {
+    for class_info in graph.classes() {
         let Some(name) = class_info.name.as_deref() else {
             continue;
         };
@@ -226,11 +226,11 @@ fn build_duplicate_groups(
         .partition(|group| group.loader_count >= 2)
 }
 
-fn is_loader_class(graph: &ObjectGraph, class_id: ObjectId) -> bool {
+fn is_loader_class(graph: &impl Snapshot, class_id: ObjectId) -> bool {
     let mut current = class_id;
     // Bounded, because a broken dump can hold a superclass cycle.
-    for _ in 0..graph.classes.len() {
-        let Some(class) = graph.classes.get(&current) else {
+    for _ in 0..graph.class_count() {
+        let Some(class) = graph.class(current) else {
             return false;
         };
         if class.name.as_deref() == Some("java.lang.ClassLoader") {
@@ -242,7 +242,7 @@ fn is_loader_class(graph: &ObjectGraph, class_id: ObjectId) -> bool {
 }
 
 fn build_loader_info(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     loader_id: ObjectId,
     aggregate: LoaderAggregate,
@@ -268,14 +268,9 @@ fn build_loader_info(
 /// Resolves a single loader's `parent` field to its parent classloader's
 /// object ID, if any. This is the single-edge resolution that
 /// `resolve_loader_chain` repeats to walk a full ancestor chain.
-fn resolve_parent_loader(graph: &ObjectGraph, loader_id: ObjectId) -> Option<ObjectId> {
-    let loader_object = graph.objects.get(&loader_id)?;
-    match read_field(
-        loader_object,
-        &graph.classes,
-        "parent",
-        graph.identifier_size,
-    ) {
+fn resolve_parent_loader(graph: &impl Snapshot, loader_id: ObjectId) -> Option<ObjectId> {
+    let loader_object = graph.object(loader_id)?;
+    match graph.field(loader_object, "parent") {
         Some(FieldValue::ObjectRef(Some(parent_id))) => Some(parent_id),
         _ => None,
     }
@@ -288,7 +283,7 @@ fn resolve_parent_loader(graph: &ObjectGraph, loader_id: ObjectId) -> Option<Obj
 /// alone is not the only guard; the visited-set check terminates on a cycle
 /// well before `max_depth` would ever be reached. See M13 design doc R2.
 pub fn resolve_loader_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     loader_id: ObjectId,
     max_depth: usize,
 ) -> Vec<ObjectId> {
@@ -341,6 +336,7 @@ fn build_leak_candidate(loader: &ClassLoaderInfo) -> Option<ClassLoaderLeakCandi
 mod tests {
     use super::*;
     use crate::graph::build_dominator_tree;
+    use crate::hprof::ObjectGraph;
     use crate::hprof::{
         field_types, ClassInfo, FieldDescriptor, GcRoot, GcRootType, HeapObject, ObjectKind,
     };

@@ -1,6 +1,7 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::group_retained_sizes;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
+use crate::snapshot::Snapshot;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::DiGraph;
 use serde::{Deserialize, Serialize};
@@ -130,7 +131,7 @@ pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> Histo
         .collect();
     let retained = group_retained_sizes(graph, entries.len(), |object| {
         group_by_key
-            .get(resolve_histogram_key(graph, object.class_id, group_by).as_str())
+            .get(resolve_histogram_key(graph, object.class_id(), group_by).as_str())
             .copied()
     });
     for (entry, retained_size) in entries.iter_mut().zip(retained) {
@@ -450,15 +451,17 @@ fn extract_package_name(class_name: &str) -> String {
         .unwrap_or_else(|| String::from("<default>"))
 }
 
-pub(crate) fn resolve_class_loader_name(graph: &ObjectGraph, class_loader_id: ObjectId) -> String {
+pub(crate) fn resolve_class_loader_name(
+    graph: &impl Snapshot,
+    class_loader_id: ObjectId,
+) -> String {
     if class_loader_id == 0 {
         return String::from("<bootstrap>");
     }
 
     graph
-        .objects
-        .get(&class_loader_id)
-        .and_then(|loader| graph.class_name(loader.class_id))
+        .object(class_loader_id)
+        .and_then(|loader| graph.class_name(loader.class_id()))
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("<loader:{class_loader_id}>"))
 }

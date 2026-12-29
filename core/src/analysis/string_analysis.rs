@@ -1,7 +1,6 @@
 use crate::graph::DominatorTree;
-use crate::hprof::{
-    field_types, read_field, FieldValue, HeapObject, ObjectGraph, ObjectId, ObjectKind,
-};
+use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
+use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -31,15 +30,15 @@ pub struct StringReport {
 }
 
 pub fn analyze_strings(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     top_n: usize,
     min_duplicate_count: usize,
 ) -> StringReport {
     let mut strings = Vec::new();
 
-    for object in graph.objects.values() {
-        let Some(class_name) = graph.class_name(object.class_id) else {
+    for object in graph.objects() {
+        let Some(class_name) = graph.class_name(object.class_id()) else {
             continue;
         };
         if class_name != "java.lang.String" {
@@ -51,10 +50,10 @@ pub fn analyze_strings(
         };
 
         strings.push(StringInfo {
-            object_id: object.id,
+            object_id: object.id(),
             value,
             byte_length,
-            retained_bytes: dominator.map(|dom| dom.retained_size(object.id)),
+            retained_bytes: dominator.map(|dom| dom.retained_size(object.id())),
         });
     }
 
@@ -127,51 +126,51 @@ pub(crate) const TEXT_CLASSES: [&str; 3] = [
 
 /// The text of a `char[]`. As in MAT, it is empty where the first 1024
 /// characters are all zero.
-pub(crate) fn char_array_text(graph: &ObjectGraph, array_id: ObjectId) -> Option<String> {
-    let object = graph.objects.get(&array_id)?;
+pub(crate) fn char_array_text(graph: &impl Snapshot, array_id: ObjectId) -> Option<String> {
+    let object = graph.object(array_id)?;
     let ObjectKind::PrimitiveArray {
         element_type: field_types::CHAR,
         length,
-    } = object.kind
+    } = object.kind()
     else {
         return None;
     };
     // No data for an array that has elements means it was not retained.
-    if object.field_data.is_empty() && length != 0 {
+    if object.field_data().is_empty() && length != 0 {
         return None;
     }
-    let units = utf16_units(&object.field_data, true);
+    let units = utf16_units(object.field_data(), true);
     if units.iter().take(1024).all(|&unit| unit == 0) {
         return Some(String::new());
     }
     Some(String::from_utf16_lossy(&units))
 }
 
-pub(crate) fn extract_string_value(graph: &ObjectGraph, string_id: ObjectId) -> Option<String> {
-    let object = graph.objects.get(&string_id)?;
+pub(crate) fn extract_string_value(graph: &impl Snapshot, string_id: ObjectId) -> Option<String> {
+    let object = graph.object(string_id)?;
     let (value, _) = decode_string_object(graph, object)?;
     Some(value)
 }
 
-fn decode_string_object(graph: &ObjectGraph, object: &HeapObject) -> Option<(String, u64)> {
-    if !TEXT_CLASSES.contains(&graph.class_name(object.class_id)?) {
+fn decode_string_object(graph: &impl Snapshot, object: Object<'_>) -> Option<(String, u64)> {
+    if !TEXT_CLASSES.contains(&graph.class_name(object.class_id())?) {
         return None;
     }
-    let field = |name| read_field(object, &graph.classes, name, graph.identifier_size);
+    let field = |name| graph.field(object, name);
     let value_ref = match field("value")? {
         FieldValue::ObjectRef(Some(array_id)) => array_id,
         _ => return None,
     };
-    let array_object = graph.objects.get(&value_ref)?;
+    let array_object = graph.object(value_ref)?;
     let ObjectKind::PrimitiveArray {
         element_type,
         length,
-    } = array_object.kind
+    } = array_object.kind()
     else {
         return None;
     };
     // No data for an array that has elements means it was not retained.
-    if array_object.field_data.is_empty() && length != 0 {
+    if array_object.field_data().is_empty() && length != 0 {
         return None;
     }
 
@@ -180,10 +179,10 @@ fn decode_string_object(graph: &ObjectGraph, object: &HeapObject) -> Option<(Str
         Some(FieldValue::Int(value)) => i8::try_from(value).ok(),
         _ => None,
     };
-    let data = &array_object.field_data;
+    let data = &array_object.field_data();
     let units: Vec<u16> = match element_type {
         field_types::CHAR => utf16_units(data, true),
-        field_types::BYTE if coder == Some(1) => utf16_units(data, graph.utf16_big_endian),
+        field_types::BYTE if coder == Some(1) => utf16_units(data, graph.utf16_big_endian()),
         // Latin-1: one byte per character.
         field_types::BYTE => data.iter().map(|&byte| u16::from(byte)).collect(),
         _ => return None,

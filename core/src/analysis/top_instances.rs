@@ -1,5 +1,6 @@
 use crate::graph::DominatorTree;
-use crate::hprof::{ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,21 +18,20 @@ pub struct TopInstancesReport {
 }
 
 pub fn find_top_instances(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     top_n: usize,
 ) -> TopInstancesReport {
     let mut instances: Vec<LargestInstance> = graph
-        .objects
-        .values()
+        .objects()
         .map(|object| LargestInstance {
-            object_id: object.id,
+            object_id: object.id(),
             class_name: graph
-                .class_name(object.class_id)
+                .class_name(object.class_id())
                 .unwrap_or("<unknown>")
                 .to_string(),
-            shallow_size: object.shallow_size,
-            retained_size: dominator.map(|dom| dom.retained_size(object.id)),
+            shallow_size: object.shallow_size(),
+            retained_size: dominator.map(|dom| dom.retained_size(object.id())),
         })
         .collect();
 

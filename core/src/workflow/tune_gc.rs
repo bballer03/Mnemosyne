@@ -156,7 +156,7 @@ fn run_root_kind_breakdown(state: &mut WorkflowState, input: &Value) -> CoreResu
         .into_iter()
         .map(|(kind, (count, objects))| {
             let retained = group_retained_sizes(&graph, 1, |object| {
-                objects.contains(&object.id).then_some(0)
+                objects.contains(&object.id()).then_some(0)
             });
             (kind, (count, retained[0]))
         })

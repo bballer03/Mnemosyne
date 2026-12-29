@@ -70,6 +70,9 @@
 //!   `inspect`, `query`) plus `snapshot load`. `load` itself remains
 //!   untouched, preserving Slice 9.A's contract for every existing caller.
 
+mod api;
+pub use api::{Object, Snapshot};
+
 use std::{fmt::Write as _, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};

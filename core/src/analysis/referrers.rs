@@ -1,12 +1,13 @@
 //! Group-by-referrer analyzer (M8 Slice 8.B).
 //!
 //! Answers "which objects hold the most incoming references, and from
-//! where?". The references are the ones of [`ObjectGraph::outgoing`], so an
+//! where?". The references are the ones of [`Snapshot::outgoing`], so an
 //! instance counts for its class object too, and an object that references a
 //! target twice counts once: MAT's inbound references.
 
 use crate::graph::DominatorTree;
-use crate::hprof::{HeapObject, ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
+use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -43,19 +44,19 @@ pub struct ReferrerReport {
 /// One pass over the references counts them, and a second one collects the
 /// referrer classes of the `top_n` objects only.
 pub fn analyze_by_referrer(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     top_n: usize,
 ) -> ReferrerReport {
-    let id_size = graph.identifier_size as usize;
+    let id_size = graph.identifier_size() as usize;
 
     let mut counts: HashMap<ObjectId, usize> = HashMap::new();
     for_each_reference(graph, |_, target| *counts.entry(target).or_insert(0) += 1);
 
     let mut ranked: Vec<(usize, Option<u64>, ObjectId)> = graph
-        .objects
-        .keys()
-        .map(|&id| {
+        .objects()
+        .map(|object| {
+            let id = object.id();
             (
                 counts.get(&id).copied().unwrap_or(0),
                 dominator.map(|dom| dom.retained_size(id)),
@@ -76,7 +77,7 @@ pub fn analyze_by_referrer(
         .collect();
     for_each_reference(graph, |source, target| {
         if let Some(by_class) = classes.get_mut(&target) {
-            let name = graph.class_name(source.class_id).unwrap_or("<unknown>");
+            let name = graph.class_name(source.class_id()).unwrap_or("<unknown>");
             *by_class.entry(name).or_insert(0) += 1;
         }
     });
@@ -86,8 +87,8 @@ pub fn analyze_by_referrer(
         .map(|(referrer_count, retained_size, id)| ReferrerEntry {
             object_id: format_object_id(id, id_size),
             class_name: graph
-                .get_object(id)
-                .and_then(|object| graph.class_name(object.class_id))
+                .object(id)
+                .and_then(|object| graph.class_name(object.class_id()))
                 .unwrap_or("<unknown>")
                 .to_string(),
             retained_size,
@@ -103,9 +104,9 @@ pub fn analyze_by_referrer(
 }
 
 /// Call `visit` once for each pair of an object and another object it references.
-fn for_each_reference<'a>(graph: &'a ObjectGraph, mut visit: impl FnMut(&'a HeapObject, ObjectId)) {
+fn for_each_reference<'a>(graph: &'a impl Snapshot, mut visit: impl FnMut(Object<'a>, ObjectId)) {
     let mut targets: Vec<ObjectId> = Vec::new();
-    for source in graph.objects.values() {
+    for source in graph.objects() {
         targets.clear();
         targets.extend(graph.outgoing(source));
         targets.sort_unstable();
