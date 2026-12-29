@@ -662,43 +662,61 @@ fn parse_retained_size_scope(scope: Option<&str>) -> Option<RetainedSizeScope> {
     }
 }
 
+/// Retained size of all instances of a class, from the class histogram.
 fn retained_size_for_class(
     rule: &super::PolicyRule,
     response: &crate::AnalyzeResponse,
 ) -> Result<u64, RuleOutcome> {
-    if let Some(class_name) = &rule.class {
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| leak.class_name == *class_name)
-            .map(|leak| leak.retained_size_bytes)
-            .sum());
-    }
-
-    if let Some(pattern) = rule.class_pattern.as_deref() {
-        let regex = Regex::new(pattern).map_err(|err| {
+    let regex = match (&rule.class, rule.class_pattern.as_deref()) {
+        (Some(_), _) => None,
+        (None, Some(pattern)) => Some(Regex::new(pattern).map_err(|err| {
             invalid_rule_outcome(
                 json!(pattern),
                 json!("valid class regex"),
                 format!("invalid class_pattern regex for rule '{}': {err}", rule.id),
             )
-        })?;
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| regex.is_match(&leak.class_name))
-            .map(|leak| leak.retained_size_bytes)
-            .sum());
-    }
+        })?),
+        (None, None) => {
+            return Err(invalid_rule_outcome(
+                Value::Null,
+                json!(["class", "class_pattern"]),
+                format!(
+                    "retained_size rule '{}' with scope=class requires class or class_pattern",
+                    rule.id
+                ),
+            ))
+        }
+    };
+    let not_available = |reason: &str| {
+        invalid_rule_outcome(
+            Value::Null,
+            json!(rule.threshold),
+            format!("retained size is not available: {reason}"),
+        )
+    };
 
-    Err(invalid_rule_outcome(
-        Value::Null,
-        json!(["class", "class_pattern"]),
-        format!(
-            "retained_size rule '{}' with scope=class requires class or class_pattern",
-            rule.id
-        ),
-    ))
+    let histogram = response
+        .histogram
+        .as_ref()
+        .filter(|histogram| histogram.group_by == crate::HistogramGroupBy::Class)
+        .ok_or_else(|| not_available("there is no class histogram"))?;
+    let mut matched = histogram.entries.iter().filter(|entry| {
+        entry.instance_count > 0
+            && match &regex {
+                Some(regex) => regex.is_match(&entry.key),
+                None => rule.class.as_deref() == Some(entry.key.as_str()),
+            }
+    });
+    let Some(entry) = matched.next() else {
+        return Ok(0);
+    };
+    // Classes can hold each other's objects, so their sizes do not add up.
+    if matched.next().is_some() {
+        return Err(not_available(
+            "class_pattern matches several classes, whose retained sizes overlap",
+        ));
+    }
+    Ok(entry.retained_size)
 }
 
 fn retained_size_for_leak_suspect(
@@ -1595,12 +1613,8 @@ mod tests {
             4096,
             128,
             Vec::new(),
+            vec![histogram_entry("com.example.Cache", 3, 300, 3072)],
             Vec::new(),
-            vec![
-                deep_leak("leak-1", "com.example.Cache", LeakSeverity::High, 2048),
-                deep_leak("leak-2", "com.example.Cache", LeakSeverity::High, 1024),
-                deep_leak("leak-3", "com.example.Other", LeakSeverity::Medium, 512),
-            ],
             Vec::new(),
             Vec::new(),
         );
@@ -1627,27 +1641,16 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_retained_size_per_class_pattern_aggregates() {
+    fn evaluate_retained_size_per_class_pattern_over_several_classes_is_not_available() {
         let response = deep_response_with_details(
             4096,
             128,
             Vec::new(),
-            Vec::new(),
             vec![
-                deep_leak(
-                    "leak-1",
-                    "com.example.cache.Primary",
-                    LeakSeverity::High,
-                    2048,
-                ),
-                deep_leak(
-                    "leak-2",
-                    "com.example.cache.Secondary",
-                    LeakSeverity::High,
-                    1024,
-                ),
-                deep_leak("leak-3", "com.example.Other", LeakSeverity::Medium, 512),
+                histogram_entry("com.example.cache.Primary", 1, 100, 2048),
+                histogram_entry("com.example.cache.Secondary", 1, 100, 1024),
             ],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -1669,8 +1672,9 @@ mod tests {
             None,
         );
 
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(3072_u64));
+        assert_eq!(result.violations.len(), 1);
+        assert_eq!(result.evaluations[0].actual, serde_json::Value::Null);
+        assert!(result.violations[0].message.contains("not available"));
     }
 
     #[test]
@@ -1717,13 +1721,8 @@ leak_id = "leak-2"
             4096,
             128,
             Vec::new(),
+            vec![histogram_entry("com.example.Cache", 1, 100, 2048)],
             Vec::new(),
-            vec![deep_leak(
-                "leak-1",
-                "com.example.Cache",
-                LeakSeverity::High,
-                2048,
-            )],
             Vec::new(),
             Vec::new(),
         );

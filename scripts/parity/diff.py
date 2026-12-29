@@ -271,6 +271,34 @@ def our_counts(report):
     return {name: v[:2] for name, v in our_histogram(report).items()}
 
 
+def diff_policy(dump, classes):
+    """[(class, MAT retained set, what a retained_size scope=class rule sees)]."""
+    policy = dump.parent / "policy.toml"
+    policy.write_text("".join(
+        f'[[rule]]\nid = "{number}"\npredicate = "retained_size"\nop = "=="\nvalue = {size}\n'
+        f'severity = "error"\nmode_requirement = "deep_only"\nscope = "class"\nclass = \'{name}\'\n'
+        for number, (name, size) in enumerate(classes)))
+    out = dump.parent / "ci-check.json"
+    status = subprocess.run(
+        [str(BIN), "ci-check", str(dump), "--policy", str(policy), "--mode", "deep",
+         "--format", "json", "--output", str(out)],
+        capture_output=True, text=True)
+    if not out.exists():
+        raise ToolError(f"ci-check exited {status.returncode}:\n{status.stderr[-2000:]}")
+    actual = {e["rule_id"]: e["actual"] for e in json.loads(out.read_text())["result"]["evaluations"]}
+    return [(name, size, actual.get(str(number)))
+            for number, (name, size) in enumerate(classes) if actual.get(str(number)) != size]
+
+
+def diff_threads(dump, report):
+    """[(what, MAT, ours)]: all threads together retain MAT's retained set of them."""
+    table = parse_histogram(
+        mat_query(dump, "show_retained_set SELECT * FROM INSTANCEOF java.lang.Thread;"))
+    expected = sum(shallow for _, shallow in table.values())
+    actual = report.get("thread_report", {}).get("total_thread_retained")
+    return [] if expected == actual else [("total_thread_retained", expected, actual)]
+
+
 def diff_reachable(mat, report):
     """[(class, MAT objects, our reachable objects)]."""
     ours = our_counts(report)
@@ -349,7 +377,7 @@ def compare(source, work):
     shutil.copyfile(source, dump)
 
     out = work / "mnemosyne.json"
-    run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh",
+    run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
          *KEEP_OURS, "--output-file", str(out)], work / "mnemosyne.log")
     report, no_graph = without_graph(json.loads(out.read_text()))
 
@@ -360,9 +388,11 @@ def compare(source, work):
     largest = sorted(mat, key=lambda n: -mat[n][1])[:TOP]
     claimed = sorted(ours, key=lambda n: -ours[n][2])[:TOP]
     retained = []
+    class_sets = []
     for name in sorted(set(largest) | (set(claimed) & set(mat))):
         table = parse_histogram(mat_query(dump, f"show_retained_set {name}"))
         expected = sum(s for _, s in table.values())
+        class_sets.append((name, expected))
         actual = ours[name][2] if name in ours else None
         if expected != actual:
             retained.append((name, expected, actual))
@@ -375,6 +405,7 @@ def compare(source, work):
         ("reachable objects per class", diff_reachable(mat, report)),
         ("histogram (objects, shallow)", diff_histogram(mat, report)),
         ("class retained size", retained),
+        ("thread retained total", [] if no_graph else diff_threads(dump, report)),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
     ]
     if KEEP_OURS:
@@ -383,6 +414,7 @@ def compare(source, work):
     else:
         sections += [
             ("instance field values", diff_fields(dump, mat)),
+            ("policy class retained size", [] if no_graph else diff_policy(dump, class_sets)),
             ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
         ]
     if no_graph:

@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q14 (2026-12-29) What `retained_size` with `scope = "class"` counts (P0-18)
+**Choice:** it is now the retained set of all instances of the class (MAT's
+number), not the sum of the leak suspects of that class. A `class_pattern` that
+matches several classes now fails with "not available", as does a dump with no
+object graph; both used to give a number. Row P1-14 computes the pattern case.
+**Reason:** retained sizes of different classes overlap and cannot be added.
+This can change the result of an existing CI policy.
+Answer:
+
 ## Q13 (2026-12-29) The report's dominator list is now top level only (P0-17)
 **Choice:** kept the list at 12 entries and kept the `immediate_dominator`
 field, which is now always `null`. **Reason:** removing the field or changing

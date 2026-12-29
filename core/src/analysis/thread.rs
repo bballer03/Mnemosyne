@@ -1,4 +1,5 @@
 use super::string_analysis::extract_string_value;
+use crate::graph::group_retained_sizes;
 use crate::graph::DominatorTree;
 use crate::hprof::{read_field, FieldValue, GcRootType, ObjectGraph, ObjectId};
 use serde::{Deserialize, Serialize};
@@ -129,7 +130,10 @@ pub fn inspect_threads(
     });
 
     let total_thread_count = threads.len();
-    let total_thread_retained = threads.iter().map(|thread| thread.retained_bytes).sum();
+    // Not the sum over the threads: they can nest, and can hold objects together.
+    let total_thread_retained = group_retained_sizes(graph, 1, |object| {
+        is_thread_object(graph, object.class_id).then_some(0)
+    })[0];
     let mut top_retainers = threads.clone();
     top_retainers.truncate(top_n);
 
