@@ -5,16 +5,34 @@
 
 use super::{ClassId, ObjectId, ObjectKind};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// One object of the heap.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Object<'a> {
     pub(crate) id: ObjectId,
     pub(crate) class_id: ClassId,
     pub(crate) shallow_size: u64,
     pub(crate) kind: ObjectKind,
+    /// The references as addresses, before [`ObjectTable::number_references`].
     pub(crate) references: &'a [ObjectId],
+    /// The references as object numbers, after it, with the table that has
+    /// their addresses. One of the two lists is empty.
+    pub(crate) targets: &'a [u32],
+    pub(crate) table: Option<&'a ObjectTable>,
     pub(crate) field_data: &'a [u8],
+}
+
+impl std::fmt::Debug for Object<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not derived: that would print the whole table.
+        f.debug_struct("Object")
+            .field("id", &self.id)
+            .field("class_id", &self.class_id)
+            .field("kind", &self.kind)
+            .field("shallow_size", &self.shallow_size)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Object<'a> {
@@ -37,7 +55,12 @@ impl<'a> Object<'a> {
     /// Fields or array elements. Not the class: see
     /// [`crate::snapshot::Snapshot::outgoing`].
     pub fn references(self) -> impl Iterator<Item = ObjectId> + 'a {
-        self.references.iter().copied()
+        let targets = self.targets.iter().map(move |&target| {
+            self.table
+                .expect("numbered references come from a table")
+                .address(target)
+        });
+        self.references.iter().copied().chain(targets)
     }
 
     /// Field values or primitive array content. Empty if it was not retained.
@@ -55,10 +78,15 @@ impl<'a> From<&'a super::HeapObject> for Object<'a> {
             shallow_size: object.shallow_size,
             kind: object.kind,
             references: &object.references,
+            targets: &[],
+            table: None,
             field_data: &object.field_data,
         }
     }
 }
+
+/// Marks a target that is not an object number.
+const MISSING: u32 = 1 << 31;
 
 /// One column per property, all indexed by object number.
 ///
@@ -76,6 +104,13 @@ pub(crate) struct ObjectTable {
     data_counts: Vec<u32>,
     references: Vec<ObjectId>,
     data: Vec<u8>,
+    /// Once numbered, the spans of `reference_starts` are in here and
+    /// `references` is empty. A target with [`MISSING`] set is a place in
+    /// `missing`, any other an object number.
+    targets: Vec<u32>,
+    /// Addresses that are referenced but have no object.
+    missing: Vec<ObjectId>,
+    numbered: bool,
     /// Where the next row's references and data start.
     #[serde(skip)]
     open: (usize, usize),
@@ -113,23 +148,95 @@ impl ObjectTable {
         self.number_of(*id).map(|row| self.row(row))
     }
 
-    fn row(&self, row: usize) -> Object<'_> {
+    pub(crate) fn row(&self, row: usize) -> Object<'_> {
         Object {
             id: self.ids[row],
             class_id: self.class_ids[row],
             shallow_size: self.shallow_sizes[row],
             kind: self.kinds[row],
-            references: span(
-                &self.references,
-                self.reference_starts[row],
-                self.reference_counts[row],
-            ),
+            references: if self.numbered {
+                &[]
+            } else {
+                self.span_of(&self.references, row)
+            },
+            targets: if self.numbered {
+                self.span_of(&self.targets, row)
+            } else {
+                &[]
+            },
+            table: Some(self),
             field_data: span(&self.data, self.data_starts[row], self.data_counts[row]),
         }
     }
 
+    fn span_of<'a, T>(&self, items: &'a [T], row: usize) -> &'a [T] {
+        span(
+            items,
+            self.reference_starts[row],
+            self.reference_counts[row],
+        )
+    }
+
+    /// The address a numbered reference stands for.
+    fn address(&self, target: u32) -> ObjectId {
+        if target & MISSING == 0 {
+            self.ids[target as usize]
+        } else {
+            self.missing[(target ^ MISSING) as usize]
+        }
+    }
+
+    /// The numbers of the objects that row `row` references, in order.
+    /// References to addresses without an object are left out.
+    pub(crate) fn target_numbers(&self, row: usize) -> impl Iterator<Item = u32> + '_ {
+        let object = self.row(row);
+        let found = object
+            .references
+            .iter()
+            .filter_map(|&id| self.number_of(id).map(|number| number as u32));
+        let numbered = object.targets.iter().copied();
+        found.chain(numbered.filter(|&target| target & MISSING == 0))
+    }
+
+    /// Hold each reference as an object number, half the size of an address.
+    /// Call when every object and reference is in.
+    pub(crate) fn number_references(&mut self) {
+        assert!(!self.numbered, "references are numbered once");
+        assert!(self.len() < MISSING as usize, "fewer than 2^31 objects");
+        let mut targets = Vec::with_capacity(self.references.len());
+        let mut missing = Vec::new();
+        let mut missing_places = HashMap::new();
+        for row in 0..self.len() {
+            let start = targets.len();
+            for &id in self.span_of(&self.references, row) {
+                targets.push(match self.number_of(id) {
+                    Some(number) => number as u32,
+                    None => *missing_places.entry(id).or_insert_with(|| {
+                        missing.push(id);
+                        MISSING | (missing.len() - 1) as u32
+                    }),
+                });
+            }
+            self.reference_starts[row] = start as u64;
+        }
+        self.targets = targets;
+        self.missing = missing;
+        self.references = Vec::new();
+        self.numbered = true;
+    }
+
+    /// Back to addresses, to change a numbered table in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    fn unnumber_references(&mut self) {
+        let targets = std::mem::take(&mut self.targets);
+        self.references = targets.iter().map(|&t| self.address(t)).collect();
+        self.missing = Vec::new();
+        self.numbered = false;
+    }
+
     /// A reference of the object that the next [`Self::push`] adds.
     pub(crate) fn push_reference(&mut self, target: ObjectId) {
+        debug_assert!(!self.numbered);
         self.references.push(target);
     }
 
@@ -212,12 +319,31 @@ impl ObjectTable {
                 order.push(row as u32);
             }
         }
+        // What stays never references what goes, so every target it holds
+        // has a new number.
+        let mut new_numbers = vec![u32::MAX; if self.numbered { self.len() } else { 0 }];
+        if self.numbered {
+            for (new, &old) in order.iter().enumerate() {
+                new_numbers[old as usize] = new as u32;
+            }
+        }
         self.select(&order);
-        compact(
-            &mut self.references,
-            &mut self.reference_starts,
-            &self.reference_counts,
-        );
+        if self.numbered {
+            compact(
+                &mut self.targets,
+                &mut self.reference_starts,
+                &self.reference_counts,
+            );
+            for target in self.targets.iter_mut().filter(|t| **t & MISSING == 0) {
+                *target = new_numbers[*target as usize];
+            }
+        } else {
+            compact(
+                &mut self.references,
+                &mut self.reference_starts,
+                &self.reference_counts,
+            );
+        }
         compact(&mut self.data, &mut self.data_starts, &self.data_counts);
         self.open = (self.references.len(), self.data.len());
     }
@@ -244,6 +370,7 @@ impl ObjectTable {
         row: usize,
         targets: impl IntoIterator<Item = ObjectId>,
     ) {
+        debug_assert!(!self.numbered);
         let start = self.reference_starts[row] as usize;
         let end = start + self.reference_counts[row] as usize;
         // Only the last span of the array can grow in place.
@@ -261,6 +388,9 @@ impl ObjectTable {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn insert(&mut self, id: ObjectId, object: super::HeapObject) {
         assert_eq!(id, object.id, "an object is stored at its own address");
+        if self.numbered {
+            self.unnumber_references();
+        }
         let found = self.ids.binary_search(&id);
         // Not saved with the table, so a loaded one does not have it yet.
         self.open = (self.references.len(), self.data.len());
@@ -325,6 +455,20 @@ mod tests {
         assert_eq!(table.get(&30).unwrap().references, [4]);
         assert_eq!(table.get(&10).unwrap().references, [2, 3]);
         assert_eq!(table.get(&10).unwrap().field_data, [10]);
+    }
+
+    #[test]
+    fn numbered_references_keep_their_addresses() {
+        let mut table = ObjectTable::default();
+        add(&mut table, 10, &[30, 99, 30]);
+        add(&mut table, 20, &[10]);
+        add(&mut table, 30, &[10]);
+        table.number_references();
+        table.remove_all(&[20]);
+        let first = table.get(&10).unwrap();
+        assert_eq!(first.references().collect::<Vec<_>>(), [30, 99, 30]);
+        assert_eq!(table.target_numbers(0).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(table.target_numbers(1).collect::<Vec<_>>(), [0]);
     }
 
     #[test]

@@ -277,6 +277,8 @@ fn parse_hprof_reader<R: Read>(
     add_class_objects(&mut state.graph);
     set_shallow_sizes(&mut state);
     link_thread_locals(&mut state.graph);
+    // No object or reference is added from here on.
+    state.graph.objects.number_references();
     ensure_not_cancelled(observer)?;
     // Needs every edge and shallow size, so it comes last.
     handle_unreachable(&mut state.graph, options.keep_unreachable);
@@ -1386,10 +1388,18 @@ mod tests {
 
         let class = &graph.objects.get(&0x400).unwrap();
         assert_eq!(class.class_id, 0x200);
-        assert_eq!(class.references, vec![0x100, 0]);
+        assert_eq!(class.references().collect::<Vec<_>>(), vec![0x100, 0]);
         assert_eq!(graph.objects.get(&0).unwrap().class_id, 0x300);
         assert_eq!(graph.objects.get(&0x2000).unwrap().class_id, 0x400);
-        assert_eq!(graph.objects.get(&0x1000).unwrap().references, vec![0x2000]);
+        assert_eq!(
+            graph
+                .objects
+                .get(&0x1000)
+                .unwrap()
+                .references()
+                .collect::<Vec<_>>(),
+            vec![0x2000]
+        );
         let roots = graph.root_object_ids();
         assert!(roots.contains(&0x1000) && !roots.contains(&0x2000));
         // No class is marked sticky, so the bootstrap loader's classes are roots.
@@ -1429,7 +1439,15 @@ mod tests {
 
         let graph = parse_hprof(&builder.build()).unwrap();
 
-        assert_eq!(graph.objects.get(&0x1000).unwrap().references, vec![0x2000]);
+        assert_eq!(
+            graph
+                .objects
+                .get(&0x1000)
+                .unwrap()
+                .references()
+                .collect::<Vec<_>>(),
+            vec![0x2000]
+        );
     }
 
     #[test]
@@ -1482,7 +1500,7 @@ mod tests {
         let obj1 = graph.objects.get(&0x2001).expect("0x2001 should exist");
         assert_eq!(obj1.class_id, 0x200);
         assert_eq!(obj1.kind, ObjectKind::Instance);
-        assert_eq!(obj1.references, vec![0x2002]);
+        assert_eq!(obj1.references().collect::<Vec<_>>(), vec![0x2002]);
         assert!(obj1.field_data.is_empty());
 
         let graph = parse_hprof_with_options(
@@ -1499,12 +1517,12 @@ mod tests {
         // 0x2002: next=0x2003
         let obj2 = graph.objects.get(&0x2002).expect("0x2002 should exist");
         assert_eq!(obj2.class_id, 0x200);
-        assert_eq!(obj2.references, vec![0x2003]);
+        assert_eq!(obj2.references().collect::<Vec<_>>(), vec![0x2003]);
 
         // 0x2003: next=0 (null, filtered out)
         let obj3 = graph.objects.get(&0x2003).expect("0x2003 should exist");
         assert_eq!(obj3.class_id, 0x200);
-        assert!(obj3.references.is_empty());
+        assert!(obj3.references().next().is_none());
     }
 
     #[test]
@@ -1533,7 +1551,7 @@ mod tests {
         .expect("parse should succeed");
         let object = &graph.objects.get(&0x2001).unwrap();
 
-        assert_eq!(object.references, vec![0x2002]);
+        assert_eq!(object.references().collect::<Vec<_>>(), vec![0x2002]);
         assert_eq!(
             read_field(*object, &graph.classes, "next", 8),
             Some(FieldValue::ObjectRef(Some(0x2002)))
@@ -1551,7 +1569,7 @@ mod tests {
 
         let arr = graph.objects.get(&0x3000).expect("0x3000 should exist");
         assert_eq!(arr.kind, ObjectKind::ObjectArray { length: 2 });
-        assert_eq!(arr.references, vec![0x2001, 0x2002]);
+        assert_eq!(arr.references().collect::<Vec<_>>(), vec![0x2001, 0x2002]);
     }
 
     #[test]
@@ -1567,7 +1585,7 @@ mod tests {
                 length: 3,
             }
         );
-        assert!(arr.references.is_empty());
+        assert!(arr.references().next().is_none());
         assert!(arr.field_data.is_empty());
     }
 

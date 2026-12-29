@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q42 (2026-12-30) P1-01 split once more (P1-27)
+**Choice:** P1-27 holds references as object numbers; P1-01 keeps the arrays on
+disk (layout B), the inbound arrays and the peak target.
+**Reason:** the rest of P1-01 is still more than one run, and the on-disk arrays
+need 4-byte references first.
+Answer:
+
 ## Q41 (2026-12-30) P1-01 split again, cache first (P1-25)
 **Choice:** P1-25 writes the parse cache straight to disk (done), P1-26 holds
 objects as arrays, and P1-01 then puts the arrays on disk (layout B, Q39).

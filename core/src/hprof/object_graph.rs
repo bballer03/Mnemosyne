@@ -425,7 +425,7 @@ impl ObjectGraph {
             id,
             class_id: object.class_id,
             shallow_size: object.shallow_size,
-            references: object.references.to_vec(),
+            references: object.references().collect(),
             field_data: object.field_data.to_vec(),
             kind: object.kind,
         }
@@ -469,7 +469,19 @@ impl ObjectGraph {
         (object.class_id != 0)
             .then_some(object.class_id)
             .into_iter()
-            .chain(object.references.iter().copied())
+            .chain(object.references())
+    }
+
+    /// [`Self::outgoing`] by object number, without the references that have
+    /// no object.
+    pub(crate) fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        let class_id = self.objects.row(number as usize).class_id;
+        (class_id != 0)
+            .then(|| self.objects.number_of(class_id))
+            .flatten()
+            .map(|class| class as u32)
+            .into_iter()
+            .chain(self.objects.target_numbers(number as usize))
     }
 
     /// The roots that reachability starts from. A thread's locals and stack
@@ -512,7 +524,7 @@ impl ObjectGraph {
     pub(crate) fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
         self.objects
             .values()
-            .filter(|object| object.references.contains(&target))
+            .filter(|object| object.references().any(|id| id == target))
             .map(|object| object.id)
             .collect()
     }

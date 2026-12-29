@@ -172,15 +172,15 @@ pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> His
 /// `graph.unreachable`. By default they are removed, so no later result counts
 /// them. With `keep`, enough of them become roots that all are reachable.
 pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
-    let mut reachable = HashSet::new();
+    let mut reachable = vec![false; graph.objects.len()];
     mark(graph, graph.root_object_ids(), &mut reachable);
-    let mut unreachable: Vec<ObjectId> = graph
+    // In address order, as the objects are.
+    let unreachable: Vec<ObjectId> = graph
         .objects
         .keys()
-        .copied()
-        .filter(|id| !reachable.contains(id))
+        .zip(&reachable)
+        .filter_map(|(&id, &reached)| (!reached).then_some(id))
         .collect();
-    unreachable.sort_unstable();
     graph.unreachable = summarize_objects(graph, &unreachable);
 
     if !keep {
@@ -193,7 +193,7 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     }
     for object_id in entry_points(graph, &unreachable) {
         // An earlier entry point may lead here already.
-        if !reachable.contains(&object_id) {
+        if !reachable[graph.number_of(object_id).expect("listed above") as usize] {
             graph.gc_roots.push(GcRoot {
                 object_id,
                 root_type: GcRootType::Unreachable,
@@ -203,18 +203,16 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     }
 }
 
-fn mark(
-    graph: &impl Snapshot,
-    from: impl IntoIterator<Item = ObjectId>,
-    reached: &mut HashSet<ObjectId>,
-) {
-    let mut queue: Vec<ObjectId> = from.into_iter().filter(|&id| reached.insert(id)).collect();
-    while let Some(id) = queue.pop() {
-        if let Some(object) = graph.object(id) {
-            for reference in graph.outgoing(object) {
-                if graph.object(reference).is_some() && reached.insert(reference) {
-                    queue.push(reference);
-                }
+fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = ObjectId>, reached: &mut [bool]) {
+    let mut queue: Vec<u32> = from
+        .into_iter()
+        .filter_map(|id| graph.number_of(id))
+        .collect();
+    queue.retain(|&number| !std::mem::replace(&mut reached[number as usize], true));
+    while let Some(number) = queue.pop() {
+        for target in graph.outgoing_numbers(number) {
+            if !std::mem::replace(&mut reached[target as usize], true) {
+                queue.push(target);
             }
         }
     }

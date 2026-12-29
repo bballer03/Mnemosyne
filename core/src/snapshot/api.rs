@@ -32,6 +32,11 @@ pub trait Snapshot {
 
     /// Everything `object` keeps alive: its class first, then its references.
     fn outgoing<'a>(&'a self, object: Object<'a>) -> impl Iterator<Item = ObjectId> + 'a;
+    /// An object's number: its place in [`Self::objects`].
+    fn number_of(&self, id: ObjectId) -> Option<u32>;
+    /// [`Self::outgoing`] of the object with this number, as numbers. Leaves
+    /// out references to addresses that have no object.
+    fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_;
     /// The objects whose fields or elements hold `id`. Scans every object.
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId>;
     /// The value of one instance field, `None` if it cannot be read.
@@ -100,6 +105,14 @@ impl Snapshot for ObjectGraph {
 
     fn outgoing<'a>(&'a self, object: Object<'a>) -> impl Iterator<Item = ObjectId> + 'a {
         ObjectGraph::outgoing(self, object)
+    }
+
+    fn number_of(&self, id: ObjectId) -> Option<u32> {
+        self.objects.number_of(id).map(|number| number as u32)
+    }
+
+    fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        ObjectGraph::outgoing_numbers(self, number)
     }
 
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId> {

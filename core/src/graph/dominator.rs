@@ -1,5 +1,4 @@
 use crate::snapshot::Snapshot;
-use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -63,30 +62,22 @@ pub fn build_dominator_tree_controlled(
 ) -> CoreResult<DominatorTree> {
     ensure_not_cancelled(observer)?;
     // -- 1. Number the objects ----------------------------------------------
-    let mut ids: Vec<ObjectId> = graph.objects().map(|object| object.id()).collect();
-    ids.sort_unstable();
-    let node_count = u32::try_from(ids.len() + 1).expect("fewer than 2^32 objects");
-    let node_of: HashMap<ObjectId, u32> = ids.iter().copied().zip(1..node_count).collect();
+    // In address order, so node `number + 1` is the object with that number.
+    let ids: Vec<ObjectId> = graph.objects().map(|object| object.id()).collect();
+    let node_of = |id| graph.number_of(id).expect("a root is an object") + 1;
 
     // -- 2. Edges: the roots, then the references of each object ------------
     let mut edges = Edges::with_capacity(ids.len() + 1);
-    edges
-        .targets
-        .extend(graph.root_object_ids().map(|id| node_of[&id]));
+    edges.targets.extend(graph.root_object_ids().map(node_of));
     edges.end_node();
-    for (index, id) in ids.iter().enumerate() {
+    for index in 0..ids.len() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        let object = graph.object(*id).expect("numbered above");
-        let references = graph.outgoing(object);
-        edges
-            .targets
-            .extend(references.filter_map(|target| node_of.get(&target).copied()));
+        let references = graph.outgoing_numbers(index as u32);
+        edges.targets.extend(references.map(|number| number + 1));
         edges.end_node();
     }
-    drop(node_of);
-
     // -- 3. Run dominators --------------------------------------------------
     let dominators = immediate_dominators_of(&edges, observer)?;
 
