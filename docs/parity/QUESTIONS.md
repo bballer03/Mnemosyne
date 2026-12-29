@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q47 (2026-12-30) Dominator work arrays split from P1-01 (P1-32)
+**Choice:** P1-32 takes three arrays out of the dominator computation (done);
+P1-01 keeps the arrays on disk, the inbound arrays and the peak target. No
+library or output change.
+**Reason:** the rest of P1-01 is still more than one run.
+Answer:
+
 ## Q46 (2026-12-30) The dominator step split from P1-01 (P1-31)
 **Choice:** P1-31 removes the second copies the dominator step held (done);
 P1-01 keeps the arrays on disk, the inbound arrays and the peak target. This

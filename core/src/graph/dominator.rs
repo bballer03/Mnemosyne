@@ -236,45 +236,50 @@ fn immediate_dominators_of(
     let mut forest = Forest {
         semi: (0..count as u32).collect(),
         label: (0..count as u32).collect(),
-        ancestor: vec![NONE; count],
+        ancestor: parent,
+        linked: count as u32,
         path: Vec::new(),
     };
-    let mut dominator = vec![NONE; count];
-    // Vertices waiting under their semidominator, as linked lists.
-    let mut waiting = vec![NONE; count];
-    let mut next_waiting = vec![NONE; count];
+    let mut dominator = vec![0u32; count];
+    // The vertices waiting under their semidominator, as linked lists in one
+    // array: `bucket[v]` is the first of the list of `v` until `v` is
+    // processed and empties it, and from then on the next one in the list that
+    // `v` itself is in.
+    let mut bucket = vec![NONE; count];
 
     for vertex in (1..count).rev() {
         if vertex.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        for &source in &sources[starts[vertex] as usize..starts[vertex + 1] as usize] {
-            let best = forest.lowest(source);
-            forest.semi[vertex] = forest.semi[vertex].min(forest.semi[best as usize]);
-        }
-        let semi = forest.semi[vertex] as usize;
-        next_waiting[vertex] = waiting[semi];
-        waiting[semi] = vertex as u32;
-
-        let above = parent[vertex];
-        forest.ancestor[vertex] = above;
-        let mut ready = std::mem::replace(&mut waiting[above as usize], NONE);
+        let mut ready = std::mem::replace(&mut bucket[vertex], NONE);
         while ready != NONE {
             let best = forest.lowest(ready);
             dominator[ready as usize] = if forest.semi[best as usize] < forest.semi[ready as usize]
             {
                 best // its dominator is the same, and is known later
             } else {
-                above
+                vertex as u32
             };
-            ready = next_waiting[ready as usize];
+            ready = bucket[ready as usize];
         }
+        for &source in &sources[starts[vertex] as usize..starts[vertex + 1] as usize] {
+            let best = forest.lowest(source);
+            forest.semi[vertex] = forest.semi[vertex].min(forest.semi[best as usize]);
+        }
+        let semi = forest.semi[vertex] as usize;
+        bucket[vertex] = bucket[semi];
+        bucket[semi] = vertex as u32;
+        forest.linked = vertex as u32;
     }
+    // What still waits under vertex 0 keeps it as its dominator, set above.
+    let Forest { semi, .. } = forest;
+    drop((bucket, sources, starts));
     for vertex in 1..count {
-        if dominator[vertex] != forest.semi[vertex] {
+        if dominator[vertex] != semi[vertex] {
             dominator[vertex] = dominator[dominator[vertex] as usize];
         }
     }
+    drop(semi);
 
     let mut result = vec![NONE; node_count];
     for vertex in 1..count {
@@ -287,7 +292,12 @@ fn immediate_dominators_of(
 struct Forest {
     semi: Vec<u32>,
     label: Vec<u32>,
+    /// The parent in the depth-first tree, until [`Forest::lowest`] shortens
+    /// the way up.
     ancestor: Vec<u32>,
+    /// Vertices from this number on are processed, and so joined to their
+    /// parent. Every other one is the root of its tree.
+    linked: u32,
     path: Vec<u32>,
 }
 
@@ -295,13 +305,13 @@ impl Forest {
     /// The vertex with the lowest semidominator on the way from `vertex` up to
     /// the root of its tree, without that root. Shortens the way it took.
     fn lowest(&mut self, vertex: u32) -> u32 {
-        if self.ancestor[vertex as usize] == NONE {
+        if vertex < self.linked {
             return self.label[vertex as usize];
         }
         let mut current = vertex;
         loop {
             let above = self.ancestor[current as usize];
-            if self.ancestor[above as usize] == NONE {
+            if above < self.linked {
                 break;
             }
             self.path.push(current);

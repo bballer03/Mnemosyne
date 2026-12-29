@@ -9,13 +9,18 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
-- P1-31 verified: the dominator step walks the graph's own references (`Snapshot::outgoing_slot`), shares the address array, holds children as numbers, and numbered references need no counts. 1 GB dump peak 2335 to 2026-2070 MB (MAT 1253); leaks 19.3 to 17.5 s, analyze 26.5 to 24.4 s; reopen 11 s, 1752 MB. Cache schema 4.
-- Next, P1-01: still about 800 MB above MAT. Left: layout B (Q39), that is write the columns the dominator step does not read (class, size, kind, length) out and drop them before it; the parse itself (references are collected as u64 addresses, 368 MB, then numbered); the step's own arrays.
+- P1-32 verified: the dominator computation uses three arrays fewer. 1 GB dump peak 2027 to 1717 MB for leaks, 1764 MB for analyze (MAT 1253), time the same.
+- Next, P1-01, about 460-510 MB above MAT. Peak is inside the dominator step, which starts at 808 MB of parsed graph. Largest thing left: class numbers, shallow sizes, kinds and lengths (378 MB) are not read by Lengauer-Tarjan; writing them to a file and mapping it before that step is layout B (Q39). `Column::Mapped` exists; untouched mapped pages cost nothing. The retained-size pass reads shallow sizes, but after the peak.
+- After that the parse sets the peak: `link_thread_locals`/`number_references` 1336 MB (references as u64 addresses next to the numbered ones), `handle_unreachable` 1362 MB (`remove_all` work arrays).
+- Probe: a `probe(label)` in core/src/lib.rs that prints VmRSS and VmHWM and writes 5 to /proc/self/clear_refs gives the peak per step (not committed). target/p1-01/peak.py gives the peak of any command.
+
+## Before that
+- P1-31 verified: the dominator step walks the graph's own references (`Snapshot::outgoing_slot`), shares the address array, holds children as numbers. Cache schema 4.
 - Reopen takes 11 s for `analyze` on the 1 GB dump (target 2 s): that is the analyses, not the index load. Not looked at.
 - Probe: print VmRSS and VmHWM from /proc/self/status at each step (target/p1-01/probe.py, probe2.py; probe2 needs updating for the new dominator.rs). target/p1-01/peak.py gives the peak of any command.
 - `analyze` with --strings --collections and the rest on, 1 GB dump: 5.2 GB and 39 s from the cache (before P1-31). Those analyses have no row for their memory yet; look when P1-01 is done.
 - Time: `analyze` 24 s and `leaks` 18 s on the 1 GB dump (over 10 s; MAT's parse takes 37 s).
-- target/p1-01/mnemosyne-before is now the binary from before P1-31. Outputs of the big dumps: target/p1-01/big31.
+- target/p1-01/mnemosyne-before is now the binary from before P1-32. Outputs of the big dumps: target/p1-01/big31.
 - tauri/session-ops has test code that `rustfmt --check` on the file would change (there before this run).
 
 ## P1-29
