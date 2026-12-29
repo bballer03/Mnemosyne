@@ -139,3 +139,9 @@ jobs:
       - name: Cargo test desktop host (unit)
         working-directory: tauri
         run: cargo test --locked --bins -- --nocapture
+
+      # `--bins` above covers the host crate only. The session crate's tests,
+      # including the fixture-backed ones, need their own run.
+      - name: Cargo test desktop session crate
+        working-directory: tauri
+        run: cargo test --locked -p mnemosyne-desktop-session --features test-fixtures

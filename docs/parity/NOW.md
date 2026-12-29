@@ -1,15 +1,16 @@
 STATE: RUN
-NEXT: BUILD phase=0
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth
-**Current row:** P0-31 (CI runs the desktop session crate tests)
-**Next three rows:** P0-31, then the phase 0 gate
+**Current row:** none
+**Next three rows:** the phase 0 gate
 **Blocked:** none
 
 ## Last session
-- P0-24 verified: @gcRootPath has no depth limit; equal to MAT on all 18 dumps; Rust 888 passed, clippy clean. UI suite not run (no ui/, tauri/ or format change).
+- P0-31 verified: CI desktop-check now runs the session crate tests (58 pass locally). Rust 888 passed. No UI or format change.
+- GATE: after opening the draft PR, check that the new desktop-check step ran and passed on GitHub (P0-31).
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `leaks` takes 8 s on generated-garbage, close to the 10 s limit.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 1 minute when MAT's answers are cached (12 minutes without).
