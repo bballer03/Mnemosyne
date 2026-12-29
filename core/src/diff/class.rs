@@ -1,6 +1,7 @@
+use crate::snapshot::Snapshot;
 use crate::{
     graph::group_retained_sizes,
-    hprof::{ClassDelta, ClassLevelDelta, ObjectGraph},
+    hprof::{ClassDelta, ClassLevelDelta},
 };
 use std::collections::HashMap;
 
@@ -18,8 +19,8 @@ pub struct ClassLevelDiff {
 }
 
 pub fn compute_class_level_diff(
-    before_graph: &ObjectGraph,
-    after_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
+    after_graph: &impl Snapshot,
 ) -> ClassLevelDiff {
     let before = collect_class_level_stats(before_graph);
     let after = collect_class_level_stats(after_graph);
@@ -105,17 +106,17 @@ struct ClassLevelStats {
     retained_bytes: u64,
 }
 
-fn collect_class_level_stats(graph: &ObjectGraph) -> HashMap<String, ClassLevelStats> {
+fn collect_class_level_stats(graph: &impl Snapshot) -> HashMap<String, ClassLevelStats> {
     let mut stats: HashMap<String, ClassLevelStats> = HashMap::new();
 
-    for obj in graph.objects.values() {
+    for obj in graph.objects() {
         let class_name = graph
-            .class_name(obj.class_id)
+            .class_name(obj.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         let entry = stats.entry(class_name).or_default();
         entry.instances += 1;
-        entry.shallow_bytes += obj.shallow_size;
+        entry.shallow_bytes += obj.shallow_size();
     }
 
     let names: Vec<String> = stats.keys().cloned().collect();

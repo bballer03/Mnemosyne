@@ -1,15 +1,15 @@
 use super::types::CellValue;
 use crate::analysis::string_analysis::{char_array_text, extract_string_value, TEXT_CLASSES};
-use crate::hprof::ObjectGraph;
+use crate::snapshot::Snapshot;
 
 /// MAT's limit, in UTF-16 units, so OQL gives the same text as in MAT.
 const MAX_SYNTH_TO_STRING_UNITS: usize = 1024;
 
-pub(crate) fn synth_to_string(graph: &ObjectGraph, object_id: u64) -> CellValue {
-    let Some(object) = graph.get_object(object_id) else {
+pub(crate) fn synth_to_string(graph: &impl Snapshot, object_id: u64) -> CellValue {
+    let Some(object) = graph.object(object_id) else {
         return CellValue::Null;
     };
-    let Some(class_name) = graph.class_name(object.class_id).map(str::to_string) else {
+    let Some(class_name) = graph.class_name(object.class_id()).map(str::to_string) else {
         return CellValue::Null;
     };
 

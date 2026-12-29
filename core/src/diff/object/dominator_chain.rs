@@ -1,6 +1,7 @@
+use crate::snapshot::Snapshot;
 use crate::{
     graph::{DominatorTree, VIRTUAL_ROOT_ID},
-    hprof::{ClassId, ObjectGraph, ObjectId},
+    hprof::{ClassId, ObjectId},
 };
 
 use super::fingerprint::stable_class_name_id;
@@ -10,7 +11,7 @@ const GC_ROOT_SENTINEL: ClassId = u64::MAX;
 const UNKNOWN_CLASS_SENTINEL: ClassId = u64::MAX - 1;
 
 pub(crate) fn dominator_class_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     obj_id: ObjectId,
 ) -> Vec<ClassId> {
@@ -43,7 +44,7 @@ pub(crate) fn dominator_class_chain(
 }
 
 pub(crate) fn hash_dominator_class_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     obj_id: ObjectId,
 ) -> u64 {
@@ -57,10 +58,10 @@ pub(crate) fn hash_dominator_class_chain(
     xxhash_rust::xxh64::xxh64(&bytes, 0)
 }
 
-fn class_id_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> ClassId {
+fn class_id_for_object(graph: &impl Snapshot, obj_id: ObjectId) -> ClassId {
     graph
-        .get_object(obj_id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(obj_id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .map(|class_name| u64::from(stable_class_name_id(class_name)))
         .unwrap_or(UNKNOWN_CLASS_SENTINEL)
 }

@@ -166,7 +166,7 @@ fn load_object_diff_graph(
             ..Default::default()
         },
     )?;
-    if graph.objects.is_empty() {
+    if graph.object_count() == 0 {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",
             format!(

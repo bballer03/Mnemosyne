@@ -72,6 +72,8 @@ pub trait Snapshot {
 
     /// Every GC root record of the dump.
     fn gc_roots(&self) -> &[GcRoot];
+    /// The records behind [`Self::root_object_ids`].
+    fn root_records(&self) -> impl Iterator<Item = &GcRoot>;
     /// The objects reachability starts from.
     fn root_object_ids(&self) -> impl Iterator<Item = ObjectId>;
 
@@ -145,6 +147,10 @@ impl Snapshot for ObjectGraph {
 
     fn gc_roots(&self) -> &[GcRoot] {
         &self.gc_roots
+    }
+
+    fn root_records(&self) -> impl Iterator<Item = &GcRoot> {
+        ObjectGraph::root_records(self)
     }
 
     fn root_object_ids(&self) -> impl Iterator<Item = ObjectId> {

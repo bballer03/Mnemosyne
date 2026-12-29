@@ -4,10 +4,11 @@ use super::types::{
     QueryStatement, SelectClause, TraversalFunction, Value, WhereClause,
     MAX_MULTI_CLASS_FROM_LIST_SIZE, MAX_OBJECTS_FIELD_HOPS,
 };
+use crate::snapshot::{Object, Snapshot};
 use crate::{
     analysis::string_analysis::extract_string_value,
     graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
-    hprof::{field_types, read_field, FieldValue, ObjectGraph, ObjectId},
+    hprof::{field_types, FieldValue, ObjectId},
 };
 use regex::Regex;
 use std::cell::OnceCell;
@@ -64,7 +65,7 @@ impl<'a> Derived<'a> {
 
 pub fn execute_query(
     query: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
 ) -> Result<QueryResult, QueryError> {
     let derived = &Derived::new(dominator);
@@ -101,7 +102,7 @@ pub fn execute_query(
 /// exactly as before for every caller that doesn't need `UNION`.
 pub fn execute_query_statement(
     statement: &QueryStatement,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
 ) -> Result<QueryResult, QueryError> {
     match statement {
@@ -142,7 +143,7 @@ pub fn execute_query_statement(
 fn execute_union_query(
     left: &Query,
     right: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
 ) -> Result<QueryResult, QueryError> {
     // `resolve_ids_bounded_by_own_limit` validates each side independently
@@ -174,7 +175,7 @@ fn execute_union_query(
 /// `resolve_subquery_candidates`.
 fn resolve_matched_ids(
     query: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     regexes: &[Option<Regex>],
 ) -> Result<Vec<ObjectId>, QueryError> {
@@ -183,7 +184,7 @@ fn resolve_matched_ids(
 
 fn resolve_matched_ids_at_depth(
     query: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     regexes: &[Option<Regex>],
     depth: usize,
@@ -197,7 +198,7 @@ fn resolve_matched_ids_at_depth(
             let candidates = resolve_traversal_candidates(*traversal, graph, derived)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
-                if graph.get_object(object_id).is_none() {
+                if graph.object(object_id).is_none() {
                     // Dangling reference in the source object's edge list;
                     // silently skip, consistent with OBJECTS projection's
                     // handling of unresolved targets elsewhere in this module.
@@ -218,7 +219,7 @@ fn resolve_matched_ids_at_depth(
             let candidates = resolve_subquery_candidates(inner, graph, derived, depth + 1)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
-                if graph.get_object(object_id).is_none() {
+                if graph.object(object_id).is_none() {
                     continue;
                 }
                 if matches_filter(query, graph, derived, object_id, regexes)? {
@@ -255,7 +256,7 @@ fn resolve_matched_ids_at_depth(
 /// `MAX_SUBQUERY_NESTING_DEPTH` for the bound this enforces.
 fn resolve_subquery_candidates(
     inner: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     depth: usize,
 ) -> Result<Vec<ObjectId>, QueryError> {
@@ -273,7 +274,7 @@ fn resolve_subquery_candidates(
 /// itself inside a subquery's nesting count).
 fn resolve_ids_bounded_by_own_limit(
     query: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     depth: usize,
 ) -> Result<Vec<ObjectId>, QueryError> {
@@ -305,7 +306,7 @@ fn resolve_ids_bounded_by_own_limit(
 fn finalize_query_result(
     select: &SelectClause,
     limit: Option<usize>,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     mut matched_ids: Vec<ObjectId>,
     columns: Vec<String>,
@@ -491,7 +492,7 @@ fn select_references_built_in(select: &SelectClause, built_in: BuiltInField) -> 
 
 fn execute_objects_projection(
     limit: Option<usize>,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     field: &FieldRef,
     matched_ids: Vec<ObjectId>,
     columns: Vec<String>,
@@ -535,7 +536,7 @@ fn execute_objects_projection(
 
 fn resolve_objects_projection_target(
     field: &FieldRef,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     object_id: ObjectId,
 ) -> Result<Option<ObjectId>, QueryError> {
     let FieldRef::InstanceField(path) = field else {
@@ -578,7 +579,7 @@ fn resolve_objects_projection_target(
 /// rejected rather than silently alias-stripping into a three-hop path.
 fn parse_objects_field_hops<'a>(
     path: &'a str,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     object_id: ObjectId,
 ) -> Result<Vec<&'a str>, QueryError> {
     let segments: Vec<&str> = path
@@ -615,23 +616,23 @@ fn parse_objects_field_hops<'a>(
     Ok(hops)
 }
 
-fn source_has_instance_field(graph: &ObjectGraph, object_id: ObjectId, field_name: &str) -> bool {
-    graph.get_object(object_id).is_some_and(|object| {
-        lookup_instance_field_type(graph, object.class_id, field_name).is_some()
+fn source_has_instance_field(graph: &impl Snapshot, object_id: ObjectId, field_name: &str) -> bool {
+    graph.object(object_id).is_some_and(|object| {
+        lookup_instance_field_type(graph, object.class_id(), field_name).is_some()
     })
 }
 
 fn resolve_objects_single_hop(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     object_id: ObjectId,
     field_name: &str,
 ) -> Result<Option<ObjectId>, QueryError> {
-    let Some(object) = graph.get_object(object_id) else {
+    let Some(object) = graph.object(object_id) else {
         return Ok(None);
     };
-    let class_name = graph.class_name(object.class_id).unwrap_or("<unknown>");
+    let class_name = graph.class_name(object.class_id()).unwrap_or("<unknown>");
 
-    let Some(field_type) = lookup_instance_field_type(graph, object.class_id, field_name) else {
+    let Some(field_type) = lookup_instance_field_type(graph, object.class_id(), field_name) else {
         return Err(QueryError::Unsupported(format!(
             "OBJECTS field '{field_name}' does not exist on class '{class_name}'"
         )));
@@ -643,8 +644,8 @@ fn resolve_objects_single_hop(
         )));
     }
 
-    match read_field(object, &graph.classes, field_name, graph.identifier_size) {
-        Some(FieldValue::ObjectRef(Some(target_id))) if graph.get_object(target_id).is_some() => {
+    match graph.field(object, field_name) {
+        Some(FieldValue::ObjectRef(Some(target_id))) if graph.object(target_id).is_some() => {
             Ok(Some(target_id))
         }
         Some(FieldValue::ObjectRef(Some(_))) | Some(FieldValue::ObjectRef(None)) => Ok(None),
@@ -658,16 +659,16 @@ fn resolve_objects_single_hop(
 }
 
 fn lookup_instance_field_type(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     class_id: ObjectId,
     field_name: &str,
 ) -> Option<u8> {
-    fn collect_class_ids(graph: &ObjectGraph, class_id: ObjectId, class_ids: &mut Vec<ObjectId>) {
+    fn collect_class_ids(graph: &impl Snapshot, class_id: ObjectId, class_ids: &mut Vec<ObjectId>) {
         if class_id == 0 {
             return;
         }
 
-        let Some(class_info) = graph.classes.get(&class_id) else {
+        let Some(class_info) = graph.class(class_id) else {
             return;
         };
 
@@ -679,7 +680,7 @@ fn lookup_instance_field_type(
     collect_class_ids(graph, class_id, &mut class_ids);
 
     class_ids.into_iter().find_map(|candidate| {
-        graph.classes.get(&candidate).and_then(|class_info| {
+        graph.class(candidate).and_then(|class_info| {
             class_info
                 .instance_fields
                 .iter()
@@ -692,8 +693,8 @@ fn lookup_instance_field_type(
 /// Resolves an `outbounds(id)` / `inbounds(id)` / `dominators(id)` `FROM`
 /// source to its candidate object-id set (M15 Slice 15.C).
 ///
-/// `outbounds`/`inbounds` are pure composition over `ObjectGraph::get_references`
-/// / `get_referrers` -- both already return an empty `Vec` for an
+/// `outbounds`/`inbounds` are the object's own references and
+/// `Snapshot::referrers` -- both return an empty `Vec` for an
 /// unknown/nonexistent object id (no new "not found" error path), which
 /// keeps this consistent with how a `FROM <class-pattern>` matching zero
 /// classes already produces an empty-but-valid `QueryResult` rather than a
@@ -704,12 +705,15 @@ fn lookup_instance_field_type(
 /// `None` arm here is a defensive fallback, never hit in practice.
 fn resolve_traversal_candidates(
     traversal: TraversalFunction,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
 ) -> Result<Vec<ObjectId>, QueryError> {
     match traversal {
-        TraversalFunction::Outbounds(id) => Ok(graph.get_references(id)),
-        TraversalFunction::Inbounds(id) => Ok(graph.get_referrers(id)),
+        TraversalFunction::Outbounds(id) => Ok(graph
+            .object(id)
+            .map(|object| object.references().collect())
+            .unwrap_or_default()),
+        TraversalFunction::Inbounds(id) => Ok(graph.referrers(id)),
         TraversalFunction::Dominators(id) => match derived.dominator {
             Some(dom) => Ok(resolve_dominator_chain(dom, id, DOMINATOR_CHAIN_MAX_DEPTH)),
             None => Err(QueryError::feature_unavailable_in_overview_mode(
@@ -761,7 +765,7 @@ fn resolve_dominator_chain(
 /// single-class `FROM`; when multiple patterns match the same object, it
 /// appears once (M22 Slice 22.B).
 fn resolve_class_pattern_candidates(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     query: &Query,
     patterns: &[ClassPattern],
@@ -771,11 +775,12 @@ fn resolve_class_pattern_candidates(
     let mut ids = Vec::new();
 
     for pattern in patterns {
-        for (&object_id, object) in &graph.objects {
+        for object in graph.objects() {
+            let object_id = object.id();
             if seen.contains(&object_id) {
                 continue;
             }
-            if !matches_class_pattern(graph, object.class_id, pattern, query.from.instanceof) {
+            if !matches_class_pattern(graph, object.class_id(), pattern, query.from.instanceof) {
                 continue;
             }
             if !matches_filter(query, graph, derived, object_id, regexes)? {
@@ -790,7 +795,7 @@ fn resolve_class_pattern_candidates(
 }
 
 fn matches_class_pattern(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     class_id: u64,
     pattern: &ClassPattern,
     include_superclasses: bool,
@@ -805,7 +810,7 @@ fn matches_class_pattern(
             break;
         }
 
-        current = graph.classes.get(&candidate).and_then(|class_info| {
+        current = graph.class(candidate).and_then(|class_info| {
             (class_info.super_class_id != 0).then_some(class_info.super_class_id)
         });
     }
@@ -813,7 +818,7 @@ fn matches_class_pattern(
     false
 }
 
-fn class_name_matches(graph: &ObjectGraph, class_id: u64, pattern: &ClassPattern) -> bool {
+fn class_name_matches(graph: &impl Snapshot, class_id: u64, pattern: &ClassPattern) -> bool {
     let Some(class_name) = graph.class_name(class_id).map(str::to_string) else {
         return false;
     };
@@ -873,7 +878,7 @@ fn compile_regex_conditions(filter: &WhereClause) -> Result<Vec<Option<Regex>>, 
 
 fn matches_filter(
     query: &Query,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
     regexes: &[Option<Regex>],
@@ -907,7 +912,7 @@ fn matches_filter(
 
 fn evaluate_condition(
     condition: &super::types::Condition,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
     regex: Option<&Regex>,
@@ -931,11 +936,11 @@ fn evaluate_condition(
 
 fn resolve_field_value(
     field: &FieldRef,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
 ) -> CellValue {
-    let Some(object) = graph.get_object(object_id) else {
+    let Some(object) = graph.object(object_id) else {
         return CellValue::Null;
     };
 
@@ -943,11 +948,13 @@ fn resolve_field_value(
         FieldRef::BuiltIn(BuiltInField::ObjectId) => CellValue::Id(object_id),
         FieldRef::BuiltIn(BuiltInField::ClassName) => CellValue::Str(
             graph
-                .class_name(object.class_id)
+                .class_name(object.class_id())
                 .unwrap_or("<unknown>")
                 .to_string(),
         ),
-        FieldRef::BuiltIn(BuiltInField::ShallowSize) => CellValue::Int(object.shallow_size as i64),
+        FieldRef::BuiltIn(BuiltInField::ShallowSize) => {
+            CellValue::Int(object.shallow_size() as i64)
+        }
         FieldRef::BuiltIn(BuiltInField::RetainedSize) => {
             let retained = derived
                 .dominator
@@ -967,7 +974,7 @@ fn resolve_field_value(
 }
 
 fn resolve_gc_root_path_value(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
 ) -> CellValue {
@@ -989,23 +996,23 @@ fn resolve_gc_root_path_value(
     CellValue::Str(frames.join(" -> "))
 }
 
-fn gc_root_path_class_name(graph: &ObjectGraph, object_id: ObjectId) -> String {
-    let Some(object) = graph.get_object(object_id) else {
+fn gc_root_path_class_name(graph: &impl Snapshot, object_id: ObjectId) -> String {
+    let Some(object) = graph.object(object_id) else {
         return format!("<unknown object id={object_id}>");
     };
 
     graph
-        .class_name(object.class_id)
+        .class_name(object.class_id())
         .unwrap_or("<unknown>")
         .to_string()
 }
 
 fn resolve_instance_field_value(
-    object: &crate::hprof::HeapObject,
+    object: Object<'_>,
     field_name: &str,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
 ) -> CellValue {
-    let Some(value) = read_field(object, &graph.classes, field_name, graph.identifier_size) else {
+    let Some(value) = graph.field(object, field_name) else {
         return CellValue::Null;
     };
 
@@ -1030,7 +1037,7 @@ fn resolve_instance_field_value(
 fn evaluate_null_condition(
     field: &FieldRef,
     op: ComparisonOp,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
 ) -> Result<bool, QueryError> {
@@ -1040,18 +1047,18 @@ fn evaluate_null_condition(
             CellValue::Null
         ),
         FieldRef::InstanceField(field_name) => {
-            let Some(object) = graph.get_object(object_id) else {
+            let Some(object) = graph.object(object_id) else {
                 return Ok(false);
             };
 
-            let class_name = graph.class_name(object.class_id).unwrap_or("<unknown>");
+            let class_name = graph.class_name(object.class_id()).unwrap_or("<unknown>");
             let operator = if op == ComparisonOp::IsNotNull {
                 "IS NOT NULL"
             } else {
                 "IS NULL"
             };
 
-            let Some(field_type) = lookup_instance_field_type(graph, object.class_id, field_name)
+            let Some(field_type) = lookup_instance_field_type(graph, object.class_id(), field_name)
             else {
                 return Err(QueryError::Unsupported(format!(
                     "{operator} field '{field_name}' does not exist on class '{class_name}'"
@@ -1064,7 +1071,7 @@ fn evaluate_null_condition(
                 )));
             }
 
-            match read_field(object, &graph.classes, field_name, graph.identifier_size) {
+            match graph.field(object, field_name) {
                 Some(FieldValue::ObjectRef(None)) => true,
                 Some(FieldValue::ObjectRef(Some(_))) => false,
                 Some(_) => {
@@ -1091,7 +1098,7 @@ fn evaluate_null_condition(
 fn matches_instanceof_condition(
     field: &FieldRef,
     value: &Value,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     object_id: ObjectId,
 ) -> bool {
     let Value::Str(expected_class) = value else {
@@ -1102,7 +1109,7 @@ fn matches_instanceof_condition(
         return false;
     };
 
-    let Some(target_object) = graph.get_object(target_id) else {
+    let Some(target_object) = graph.object(target_id) else {
         return false;
     };
 
@@ -1112,23 +1119,21 @@ fn matches_instanceof_condition(
         ClassPattern::Exact(expected_class.clone())
     };
 
-    matches_class_pattern(graph, target_object.class_id, &pattern, true)
+    matches_class_pattern(graph, target_object.class_id(), &pattern, true)
 }
 
 fn resolve_reference_target(
     field: &FieldRef,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     object_id: ObjectId,
 ) -> Option<ObjectId> {
-    let object = graph.get_object(object_id)?;
+    let object = graph.object(object_id)?;
     match field {
         FieldRef::BuiltIn(_) => None,
-        FieldRef::InstanceField(name) => {
-            match read_field(object, &graph.classes, name, graph.identifier_size)? {
-                FieldValue::ObjectRef(Some(reference)) => Some(reference),
-                _ => None,
-            }
-        }
+        FieldRef::InstanceField(name) => match graph.field(object, name)? {
+            FieldValue::ObjectRef(Some(reference)) => Some(reference),
+            _ => None,
+        },
     }
 }
 
@@ -1191,7 +1196,7 @@ fn like_match(pattern: &str, value: &str) -> bool {
 
 fn project_row(
     select: &SelectClause,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
 ) -> Vec<CellValue> {

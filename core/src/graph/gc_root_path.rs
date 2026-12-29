@@ -1,6 +1,7 @@
+use crate::snapshot::Snapshot;
 use std::collections::{hash_map::Entry, HashMap, VecDeque};
 
-use crate::hprof::{GcRootKind, GcRootType, ObjectGraph, ObjectId};
+use crate::hprof::{GcRootKind, GcRootType, ObjectId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcRootPath {
@@ -9,7 +10,7 @@ pub struct GcRootPath {
 }
 
 pub fn shortest_gc_root_path(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     target: ObjectId,
     max_depth: usize,
 ) -> Option<GcRootPath> {
@@ -26,7 +27,7 @@ pub(crate) struct GcRootPathIndex {
 }
 
 impl GcRootPathIndex {
-    pub(crate) fn new(graph: &ObjectGraph) -> Self {
+    pub(crate) fn new(graph: &impl Snapshot) -> Self {
         let gc_roots = build_gc_root_lookup(graph);
         let mut parents = HashMap::new();
         let mut queue: Vec<ObjectId> = gc_roots.keys().copied().collect();
@@ -35,7 +36,7 @@ impl GcRootPathIndex {
         let mut queue = VecDeque::from(queue);
 
         while let Some(current) = queue.pop_front() {
-            let Some(object) = graph.objects.get(&current) else {
+            let Some(object) = graph.object(current) else {
                 continue;
             };
             for reference in graph.outgoing(object) {
@@ -79,7 +80,7 @@ impl GcRootPathIndex {
     }
 }
 
-fn build_gc_root_lookup(graph: &ObjectGraph) -> HashMap<ObjectId, GcRootKind> {
+fn build_gc_root_lookup(graph: &impl Snapshot) -> HashMap<ObjectId, GcRootKind> {
     let mut lookup = HashMap::new();
     for root in graph.root_records() {
         lookup
