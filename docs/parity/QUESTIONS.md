@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q34 (2026-12-29) Fifth phase 0 gate: NO-GO, the loop is waiting
+**Question:** all phase 0 rows still pass and a new dump matches MAT, but
+`analyze --classloaders` reports removed (unreachable) class loaders and can
+call a class duplicated when only one copy is live (P0-54). Fix it and pass
+phase 0 without a sixth gate, fix it and gate again, or move it to P4-04?
+**Choice:** stopped with STATE: WAITING, as the rule for a repeatedly failed
+gate says. My recommendation: fix P0-54 (small), then pass phase 0 on its own
+proof. Each gate so far has found something new in outputs the diff harness
+does not compare, so another full gate is likely to do so again. To resume,
+write the answer and set NOW.md's first line to `STATE: RUN`.
+**Reason:** a duplicate class that is not there points a user at a class loader
+leak they do not have.
+Answer:
+
 ## Q33 (2026-12-29) Label for the dominator count (P0-52)
 **Choice:** text and Markdown say "(immediately dominates N objects)". In TOON
 the key `descendants` is now `immediately_dominates`. JSON and MCP keep

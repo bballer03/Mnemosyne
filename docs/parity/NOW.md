@@ -1,16 +1,21 @@
-STATE: RUN
-NEXT: GATE phase=0
+STATE: WAITING
+NEXT: BUILD phase=0
 
 # Now
 
-**Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
+**Phase:** 0 Truth (fifth gate: NO-GO, waiting on Q34)
 **Current row:** none
-**Next three rows:** none in phase 0; next step is the fifth gate
+**Next three rows:** P0-54; none after it in phase 0
 **Blocked:** none
 
+## Fix from gate 5
+- P0-54: the class loader report and duplicate classes include classes of removed (unreachable) loaders. Reproduce with `analyze target/gate5-new/drop.hprof --classloaders`.
+
 ## Last session
-- P0-52 verified: the dominator count is now labelled "immediately dominates N objects" (Q33). All phase 0 rows are verified; the four findings of gate 4 are fixed. Rust 898, session 58, UI, clippy, fmt pass.
-- diff.py has a new section, so the gate's --fresh-mat run also covers it.
+- Fifth gate on 25bf04c, clean build, empty cache, fresh MAT: no row sent back. 18 dumps equal (414 sections; 342 with --keep-unreachable). Rust 898, harness 12/12, session 58, UI, clippy (stable and 1.101), fmt pass; core lib tests 100/100; CI green.
+- New JDK 17 dump (Shenandoah, no compressed oops, no compact strings, same class in four loaders): every compared section equals MAT, also with unreachable objects. Source: target/gate5-new/Gate5.java.
+- Time and peak memory, 522 MB dump: 1.2 s / 523 MB, MAT 1.6 s / 243 MB (memory is P1-01).
+- No MAT package names or licence text in the product code.
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.
