@@ -321,6 +321,8 @@ fn collect_fingerprints(
             });
 
         entry.count += 1;
+        // The lowest address, so that every run names the same object.
+        entry.example_object_id = entry.example_object_id.min(obj_id);
         // Right for a fingerprint with one object; the others follow below.
         entry.retained_bytes = retained_bytes;
         members.push((obj_id, fingerprint));

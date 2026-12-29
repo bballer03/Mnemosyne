@@ -259,6 +259,33 @@ fn engine_does_not_add_up_nested_retained_sizes() {
 }
 
 #[test]
+fn engine_names_the_lowest_address_as_the_example() {
+    // Twenty objects with one fingerprint, held in hash maps with random order.
+    let mut before = make_graph();
+    add_class(&mut before, 100, "com.example.Root");
+    add_object(&mut before, 1, 100, 10, &[]);
+    add_root(&mut before, 1);
+    let mut after = make_graph();
+    add_class(&mut after, 100, "com.example.Root");
+    add_class(&mut after, 101, "com.example.Item");
+    let items: Vec<u64> = (10..30).collect();
+    add_object(&mut after, 1, 100, 10, &items);
+    for &id in &items {
+        add_object(&mut after, id, 101, 8192, &[]);
+    }
+    add_root(&mut after, 1);
+
+    let report = run_diff(&before, &after, default_request());
+
+    let item = report
+        .added
+        .iter()
+        .find(|delta| delta.class_name == "com.example.Item")
+        .expect("items were added");
+    assert_eq!(item.example_object_id, 10);
+}
+
+#[test]
 fn engine_populates_all_three_sections() {
     let before = build_engine_before_graph();
     let after = build_engine_after_graph();
