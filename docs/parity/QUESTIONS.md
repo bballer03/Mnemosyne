@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q15 (2026-12-29) Heap size and object count without an object graph (P0-20)
+**Choice:** `total_size_bytes` is now the used heap (MAT's number) and is
+`null` when there is no object graph (`parse`, `parse_heap`, overview mode);
+`delta_bytes` follows it. The file size moved to the new `file_size_bytes`.
+The `total_bytes` and `total_instances` policy rules now fail as "not
+available" in overview mode (which `auto` picks above 4 GiB), and overview's
+`total_instances` is renamed `total_object_records`. **Reason:** file size and
+record counts are not MAT's numbers. A CI policy that used these rules in
+overview mode now fails; run it with `--mode deep`.
+Answer:
+
 ## Q14 (2026-12-29) What `retained_size` with `scope = "class"` counts (P0-18)
 **Choice:** it is now the retained set of all instances of the class (MAT's
 number), not the sum of the leak suspects of that class. A `class_pattern` that

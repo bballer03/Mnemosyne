@@ -65,7 +65,8 @@ export type AnalysisArtifact = {
     heapPath: string;
     /** null when the dump gave no object graph to count. */
     totalObjects: number | null;
-    totalSizeBytes: number;
+    /** Used heap; null when the dump gave no object graph. */
+    totalSizeBytes: number | null;
     generatedAt?: string;
     totalRecords: number;
   };
@@ -1077,7 +1078,10 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
         input.summary.total_objects === null
           ? null
           : readNumber(input.summary.total_objects, "summary.total_objects"),
-      totalSizeBytes: readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
+      totalSizeBytes:
+        input.summary.total_size_bytes === null
+          ? null
+          : readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
       generatedAt: readOptionalGeneratedAt(input.summary.generated_at, "summary.generated_at"),
       totalRecords: readNumber(input.summary.total_records, "summary.total_records"),
     },

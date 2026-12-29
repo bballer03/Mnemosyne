@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- One used-heap size everywhere: `total_size_bytes` is the shallow size of the
+  reachable objects, as Eclipse MAT counts it, and `null` without an object
+  graph. The dump file size is the new `file_size_bytes`. The `total_bytes` and
+  `total_instances` policy rules need deep mode, and the overview field
+  `total_instances` is now `total_object_records`.
 - A `retained_size` policy rule with `scope = "class"` now counts what all
   instances of the class retain, not only its leak suspects. A `class_pattern`
   matching several classes fails as "not available". The thread report's total

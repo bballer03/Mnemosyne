@@ -17,7 +17,8 @@ pub fn render_text(diff: &HeapDiff) -> String {
     let _ = writeln!(
         out,
         "  Delta size: {}",
-        format_signed_megabytes(diff.delta_bytes)
+        diff.delta_bytes
+            .map_or_else(|| "not available".into(), format_signed_megabytes)
     );
     let _ = writeln!(
         out,

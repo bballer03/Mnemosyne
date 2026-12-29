@@ -101,23 +101,22 @@ fn evaluate_rule(
     object_diff: Option<&ObjectDiffReport>,
 ) -> Option<RuleOutcome> {
     match rule.predicate {
-        Predicate::TotalBytes => {
-            let actual = match input {
-                PolicyInput::Deep(response) => response.summary.total_size_bytes,
-                PolicyInput::Overview(summary) => summary.total_size_bytes,
-            };
-            Some(evaluate_numeric(rule, actual))
-        }
-        Predicate::TotalInstances => {
-            let actual = match input {
-                PolicyInput::Deep(response) => response.summary.total_objects,
-                PolicyInput::Overview(summary) => Some(summary.total_instances),
+        Predicate::TotalBytes | Predicate::TotalInstances => {
+            let (what, actual) = match (rule.predicate, input) {
+                (Predicate::TotalBytes, PolicyInput::Deep(response)) => {
+                    ("total bytes", response.summary.total_size_bytes)
+                }
+                (Predicate::TotalBytes, PolicyInput::Overview(_)) => ("total bytes", None),
+                (_, PolicyInput::Deep(response)) => {
+                    ("total instances", response.summary.total_objects)
+                }
+                (_, PolicyInput::Overview(_)) => ("total instances", None),
             };
             let Some(actual) = actual else {
                 return Some(invalid_rule_outcome(
                     Value::Null,
                     json!(rule.threshold),
-                    "total instances is not available: no object graph could be built".into(),
+                    format!("{what} is not available: it needs an object graph"),
                 ));
             };
             Some(evaluate_numeric(rule, actual))
@@ -884,9 +883,8 @@ mod tests {
         OverviewSummary {
             heap_path: "heap.hprof".into(),
             total_bytes_processed: total_size_bytes,
-            total_size_bytes,
             total_record_count: 1,
-            total_instances,
+            total_object_records: total_instances,
             loaded_class_count,
             class_stats: OverviewClassStats {
                 entries: class_entries,
@@ -955,7 +953,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "heap.hprof".into(),
                 total_objects: Some(total_objects),
-                total_size_bytes,
+                total_size_bytes: Some(total_size_bytes),
+                file_size_bytes: None,
                 classes,
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,
@@ -1104,74 +1103,22 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_total_bytes_pass_when_below_threshold() {
-        let overview = overview_summary(1024 * 1024, 10, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "total-heap-budget",
-            Predicate::TotalBytes,
-            Comparison::Lt,
-            2 * 1024 * 1024,
-        ));
-
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
-
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations.len(), 1);
-        assert!(result.evaluations[0].passed);
-        assert_eq!(result.evaluations[0].actual, json!(1024 * 1024_u64));
-    }
-
-    #[test]
-    fn evaluate_total_bytes_fail_when_above_threshold() {
-        let overview = overview_summary(5 * 1024 * 1024, 10, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "total-heap-budget",
-            Predicate::TotalBytes,
-            Comparison::Lt,
-            2 * 1024 * 1024,
-        ));
-
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
-
-        assert_eq!(result.evaluations.len(), 1);
-        assert!(!result.evaluations[0].passed);
-        assert_eq!(result.violations.len(), 1);
-        assert_eq!(result.violations[0].rule_id, "total-heap-budget");
-        assert_eq!(result.violations[0].predicate, "total_bytes");
-        assert_eq!(result.violations[0].actual, json!(5 * 1024 * 1024_u64));
-        assert_eq!(result.violations[0].expected, json!(2 * 1024 * 1024_u64));
-        assert_eq!(result.violations[0].severity, Severity::Error);
-    }
-
-    #[test]
-    fn evaluate_total_instances_overview() {
+    fn overview_has_no_used_heap_or_object_count() {
         let overview = overview_summary(1024, 42, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "instance-count-budget",
-            Predicate::TotalInstances,
-            Comparison::Eq,
-            42,
-        ));
+        for predicate in [Predicate::TotalBytes, Predicate::TotalInstances] {
+            let policy =
+                policy_with_rule(numeric_rule("budget", predicate, Comparison::Lt, u64::MAX));
 
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
+            let result = evaluate(
+                &policy,
+                &PolicyInput::Overview(&overview),
+                AnalysisMode::Overview,
+                None,
+            );
 
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(42_u64));
+            assert!(!result.evaluations[0].passed);
+            assert_eq!(result.evaluations[0].actual, Value::Null);
+        }
     }
 
     #[test]

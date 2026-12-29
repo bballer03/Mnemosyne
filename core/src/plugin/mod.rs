@@ -412,7 +412,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(10),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,

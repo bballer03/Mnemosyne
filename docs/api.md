@@ -214,7 +214,7 @@ Parse an HPROF file and return a lightweight heap summary.
 
 ### Result Shape
 
-`total_objects` is always `null` here: objects are counted on the object graph, which `parse_heap` does not build. Use `analyze_heap` for the count.
+`total_objects` and `total_size_bytes` (the used heap) are always `null` here: both need the object graph, which `parse_heap` does not build. Use `analyze_heap` for them. `file_size_bytes` is the size of the dump file.
 
 When mode resolves to `deep` (or `auto` on a small dump), `result` is a serialized `HeapSummary` and omits a `mode` field for backward compatibility:
 
@@ -222,7 +222,8 @@ When mode resolves to `deep` (or `auto` on a small dump), `result` is a serializ
 {
   "heap_path": "heap.hprof",
   "total_objects": null,
-  "total_size_bytes": 2576980377,
+  "total_size_bytes": null,
+  "file_size_bytes": 2576980377,
   "classes": [
     {
       "name": "INSTANCE_DUMP",

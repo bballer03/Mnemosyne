@@ -5467,11 +5467,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_fails_on_violation_returns_exit_code_one() {
         let _guard = mode_test_guard().await;
-        let fixture = build_graph_fixture();
         let file = write_fixture();
         let policy_toml = format!(
             "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = {}\nseverity = \"error\"\n",
-            fixture.len().saturating_sub(1) as u64
+            1_u64
         );
 
         let result = ci_check_result(

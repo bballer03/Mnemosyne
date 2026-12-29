@@ -29,14 +29,10 @@ pub const DEFAULT_MAX_THREAD_FRAMES: usize = 1024;
 pub struct OverviewSummary {
     pub heap_path: String,
     pub total_bytes_processed: u64,
-    pub total_size_bytes: u64,
     pub total_record_count: u64,
-    /// Count of instance-like heap entries seen in overview mode.
-    ///
-    /// Slice M7-2.B treats this as the inclusive total across regular
-    /// instances, object arrays, and primitive arrays so policy evaluation has
-    /// a single summary field to consume in overview mode.
-    pub total_instances: u64,
+    /// Instance, object array and primitive array records in the file,
+    /// unreachable ones included. Not the object count of an analysis.
+    pub total_object_records: u64,
     pub loaded_class_count: u64,
     pub class_stats: OverviewClassStats,
     pub top_instances: Vec<OverviewInstanceStat>,
@@ -79,9 +75,8 @@ impl OverviewSummary {
         Self {
             heap_path: heap_path.into(),
             total_bytes_processed,
-            total_size_bytes: total_bytes_processed,
             total_record_count,
-            total_instances,
+            total_object_records: total_instances,
             loaded_class_count,
             class_stats,
             top_instances,
@@ -1140,9 +1135,8 @@ mod tests {
 
         let summary = OverviewSummary::from_accumulators("heap.hprof", 2048, 17, accumulators);
 
-        assert_eq!(summary.total_size_bytes, 2048);
         assert_eq!(summary.loaded_class_count, 2);
-        assert_eq!(summary.total_instances, 3);
+        assert_eq!(summary.total_object_records, 3);
     }
 
     #[test]

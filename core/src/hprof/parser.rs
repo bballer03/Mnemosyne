@@ -13,7 +13,12 @@ pub struct HeapSummary {
     /// Reachable objects, classes included. `None` until an object graph has
     /// been built: the record scan alone cannot count them.
     pub total_objects: Option<u64>,
-    pub total_size_bytes: u64,
+    /// Used heap: the shallow sizes of the reachable objects, as MAT reports
+    /// it. `None` until an object graph has been built.
+    pub total_size_bytes: Option<u64>,
+    /// Size of the dump file. `None` when the source was a snapshot.
+    #[serde(default)]
+    pub file_size_bytes: Option<u64>,
     pub classes: Vec<ClassStat>,
     pub generated_at: SystemTime,
     pub header: Option<HprofHeader>,
@@ -33,7 +38,8 @@ pub struct ClassStat {
 pub struct HeapDiff {
     pub before: String,
     pub after: String,
-    pub delta_bytes: i64,
+    /// Change in used heap. `None` unless both dumps gave an object graph.
+    pub delta_bytes: Option<i64>,
     /// `None` unless both dumps gave an object graph.
     pub delta_objects: Option<i64>,
     pub changed_classes: Vec<ClassDelta>,
@@ -84,6 +90,20 @@ pub struct RecordStat {
 }
 
 impl HeapSummary {
+    /// The used heap in bytes, for prompts and structured text.
+    pub fn used_heap_bytes_label(&self) -> String {
+        self.total_size_bytes
+            .map_or_else(|| "not available".into(), |n| n.to_string())
+    }
+
+    /// The used heap as text for reports.
+    pub fn used_heap_label(&self) -> String {
+        self.total_size_bytes.map_or_else(
+            || "not available".into(),
+            |bytes| format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+        )
+    }
+
     /// The object count as text for reports.
     pub fn object_count_label(&self) -> String {
         self.total_objects
@@ -102,7 +122,8 @@ pub fn parse_heap(job: &HeapParseJob) -> CoreResult<HeapSummary> {
     Ok(HeapSummary {
         heap_path: job.path.clone(),
         total_objects: None,
-        total_size_bytes: metadata.len(),
+        total_size_bytes: None,
+        file_size_bytes: Some(metadata.len()),
         classes,
         generated_at: SystemTime::now(),
         header: Some(header),
@@ -233,7 +254,8 @@ impl HeapSummary {
         Self {
             heap_path: path.into(),
             total_objects: Some(1_234_567),
-            total_size_bytes: 2_453_291_008,
+            total_size_bytes: Some(2_453_291_008),
+            file_size_bytes: None,
             classes: vec![ClassStat {
                 name: "java.lang.String".into(),
                 instances: 421_032,
@@ -253,7 +275,7 @@ impl HeapDiff {
         Self {
             before: before.into(),
             after: after.into(),
-            delta_bytes: -347_000_000,
+            delta_bytes: Some(-347_000_000),
             delta_objects: Some(-250_000),
             changed_classes: vec![ClassDelta {
                 name: "com.example.UserSession".into(),

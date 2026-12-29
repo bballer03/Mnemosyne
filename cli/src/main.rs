@@ -2631,11 +2631,13 @@ fn emit_report(report: &ReportArtifact, output_path: Option<&Path>) -> Result<bo
 
 fn print_summary(summary: &HeapSummary) {
     println!("{} {}", bold_label("Heap path:"), summary.heap_path);
-    println!(
-        "{} {:.2} GB",
-        bold_label("File size:"),
-        summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-    );
+    if let Some(bytes) = summary.file_size_bytes {
+        println!(
+            "{} {:.2} GB",
+            bold_label("File size:"),
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        );
+    }
     if let Some(header) = &summary.header {
         println!(
             "{} {} | Identifier bytes: {} | Timestamp(ms): {}",

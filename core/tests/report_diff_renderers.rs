@@ -9,7 +9,7 @@ fn class_only_heap_diff() -> HeapDiff {
     HeapDiff {
         before: String::from("before.hprof"),
         after: String::from("after.hprof"),
-        delta_bytes: 52 * 1024 * 1024,
+        delta_bytes: Some(52 * 1024 * 1024),
         delta_objects: Some(3),
         changed_classes: vec![
             ClassDelta {

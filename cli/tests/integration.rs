@@ -103,7 +103,8 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
             summary: HeapSummary {
                 heap_path: "seeded-session.hprof".into(),
                 total_objects: Some(7),
-                total_size_bytes: 4096,
+                total_size_bytes: Some(4096),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,
@@ -835,7 +836,7 @@ fn ci_check_fails_on_above_threshold_returns_one() {
         "policy-fail.toml",
         format!(
             "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = {}\nseverity = \"error\"\n",
-            fixture_bytes.len().saturating_sub(1) as u64
+            1_u64
         ),
     );
     let policy_arg = path_arg(&policy_path);

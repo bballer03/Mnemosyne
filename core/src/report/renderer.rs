@@ -591,14 +591,20 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
         "objects",
         analysis.summary.object_count_label(),
     );
-    push_kv(&mut doc, 2, "bytes", analysis.summary.total_size_bytes);
+    let bytes = analysis.summary.total_size_bytes;
+    push_kv(
+        &mut doc,
+        2,
+        "bytes",
+        bytes.map_or_else(|| "not available".into(), |n| n.to_string()),
+    );
     push_kv(
         &mut doc,
         2,
         "size_gb",
-        format!(
-            "{:.2}",
-            analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        bytes.map_or_else(
+            || "not available".into(),
+            |n| format!("{:.2}", n as f64 / (1024.0 * 1024.0 * 1024.0)),
         ),
     );
     push_kv(&mut doc, 2, "graph_nodes", analysis.graph.node_count);
@@ -808,10 +814,10 @@ fn push_kv<T: std::fmt::Display>(buf: &mut String, indent: usize, key: &str, val
 
 fn render_text(analysis: &AnalyzeResponse) -> String {
     let mut body = format!(
-        "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nTotal Size: {:.2} GB\nDetected Leaks: {}\nGraph Nodes: {}\n",
+        "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nUsed Heap: {}\nDetected Leaks: {}\nGraph Nodes: {}\n",
         analysis.summary.heap_path,
         analysis.summary.object_count_label(),
-        analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        analysis.summary.used_heap_label(),
         analysis
             .require_leak_suspects()
             .map_or_else(|_| "not available".into(), |()| analysis.leaks.len().to_string()),
@@ -965,8 +971,8 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         analysis.summary.object_count_label()
     ));
     doc.push_str(&format!(
-        "- **Total Size:** {:.2} GB\n",
-        analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        "- **Used Heap:** {}\n",
+        analysis.summary.used_heap_label()
     ));
     doc.push_str(&format!(
         "- **Graph Nodes:** {}\n\n",
@@ -1335,7 +1341,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
   <h1>Mnemosyne Analysis</h1>
   <p><strong>Heap:</strong> {heap}</p>
   <p><strong>Total Objects:</strong> {objects}</p>
-  <p><strong>Total Size:</strong> {size:.2} GB</p>
+  <p><strong>Used Heap:</strong> {size}</p>
     <p><strong>Leak Count:</strong> {leaks}</p>
     <p><strong>Graph Nodes:</strong> {nodes}</p>
     <div><strong>Leaks:</strong> {leak_list}</div>
@@ -1348,7 +1354,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
 </section>"#,
         heap = escape_html(&analysis.summary.heap_path),
         objects = analysis.summary.object_count_label(),
-        size = analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        size = analysis.summary.used_heap_label(),
         leaks = analysis.leaks.len(),
         nodes = analysis.graph.node_count,
         leak_list = leak_list,
@@ -1378,7 +1384,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(100),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1541,7 +1548,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(100),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1611,7 +1619,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(100),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1683,7 +1692,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(100),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1777,7 +1787,8 @@ mod tests {
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
                 total_objects: Some(100),
-                total_size_bytes: 1024,
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,

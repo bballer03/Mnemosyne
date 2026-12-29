@@ -46,6 +46,7 @@
     ],
     "summary": {
       "classes": [],
+      "file_size_bytes": 314,
       "header": {
         "format": "JAVA PROFILE 1.0.2",
         "identifier_size": 4,
@@ -74,7 +75,7 @@
       ],
       "total_objects": 2,
       "total_records": 6,
-      "total_size_bytes": 314
+      "total_size_bytes": 24
     },
     "unreachable": {
       "by_class": [],

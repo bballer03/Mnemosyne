@@ -342,7 +342,7 @@ Current runtime truth:
 - the severity ladder is `info < warning < error < critical`
 - omitted rule severities fall back to `[defaults].severity`, then to `error`
 - `--fail-on` is CLI-only and controls the process exit code only; rendered reports still include every violation and skipped rule
-- the current policy surface supports 10 predicates: overview-compatible `total_bytes`, `total_instances`, `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`, plus deep-only `leak_count`, `retained_size`, and `dominator_root_count`
+- the current policy surface supports 10 predicates: overview-compatible `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`, plus deep-only `total_bytes` (used heap), `total_instances` (reachable objects), `leak_count`, `retained_size`, and `dominator_root_count`
 
 For the full schema and predicate catalog, see [design/milestone-7-2-ci-regression-policies.md](archive/design/milestone-7-2-ci-regression-policies.md).
 
