@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q13 (2026-12-29) The report's dominator list is now top level only (P0-17)
+**Choice:** kept the list at 12 entries and kept the `immediate_dominator`
+field, which is now always `null`. **Reason:** removing the field or changing
+the length would break readers of the JSON for no gain. A policy with
+`dominator_root_count` below 12 can now fail where it passed, because nested
+entries no longer take up places in the list; the true count is P0-22.
+Answer:
+
 ## Q12 (2026-12-29) A file with two heap dumps (P0-14)
 **Choice:** every command reads the first heap dump and logs a warning; the
 reports do not say so and there is no option to read the second. **Reason:** it

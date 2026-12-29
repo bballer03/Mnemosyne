@@ -1,4 +1,4 @@
-use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
+use super::dominator::DominatorTree;
 use super::retained::group_retained_sizes;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
 use petgraph::algo::kosaraju_scc;
@@ -458,11 +458,14 @@ fn resolve_class_loader_name(graph: &ObjectGraph, class_loader_id: ObjectId) -> 
 }
 
 /// Build `GraphMetrics` from a real dominator tree and object graph.
+///
+/// `dominators` holds the largest objects of the tree's top level, so no entry
+/// is nested inside another and none has an immediate dominator.
 pub fn build_graph_metrics_from_dominator(
     dom: &DominatorTree,
     graph: &ObjectGraph,
 ) -> GraphMetrics {
-    let top = dom.top_retained(12);
+    let top = dom.top_level(12);
     let mut dominators = Vec::with_capacity(top.len());
 
     for &(obj_id, retained) in &top {
@@ -475,19 +478,12 @@ pub fn build_graph_metrics_from_dominator(
 
         let dominates = dom.dominated_by(obj_id).len();
 
-        let immediate = dom
-            .immediate_dominator(obj_id)
-            .filter(|&idom| idom != VIRTUAL_ROOT_ID)
-            .and_then(|idom| graph.objects.get(&idom))
-            .and_then(|obj| graph.class_name(obj.class_id))
-            .map(String::from);
-
         dominators.push(DominatorNode {
             name: class_name.clone(),
             class_name,
             object_id: format_graph_object_id(obj_id, graph.identifier_size),
             dominates,
-            immediate_dominator: immediate,
+            immediate_dominator: None,
             retained_size: retained,
             shallow_size,
         });
@@ -558,70 +554,46 @@ mod tests {
     }
 
     #[test]
-    fn build_graph_metrics_from_dominator_populates_retained_size() {
-        // Root(1) → A(2) → B(3); shallow: 10, 20, 30
-        // Retained: 1=60, 2=50, 3=30
+    fn top_dominators_are_the_top_level_of_the_tree() {
+        // Root(1) → A(2) → B(3) and root(4). Retained: 1=60, 2=50, 3=30, 4=5.
+        // Only 1 and 4 are top level, however large the nested objects are.
         let obj_graph = make_test_graph(
             &[
                 (1, 0x100, 10, &[2]),
                 (2, 0x100, 20, &[3]),
                 (3, 0x100, 30, &[]),
+                (4, 0x100, 5, &[]),
             ],
-            &[1],
+            &[1, 4],
         );
         let dom = build_dominator_tree(&obj_graph);
         let metrics = build_graph_metrics_from_dominator(&dom, &obj_graph);
 
-        assert_eq!(metrics.node_count, 3);
-        // 3 objects, 2 reference edges (1→2, 2→3)
+        assert_eq!(metrics.node_count, 4);
+        // 4 objects, 2 reference edges (1→2, 2→3)
         assert_eq!(metrics.edge_count, 2);
-        assert!(!metrics.dominators.is_empty());
-        // Top retained should be object 1 with 60 bytes
-        assert_eq!(metrics.dominators[0].retained_size, 60);
-        assert_eq!(metrics.dominators[1].retained_size, 50);
-        assert_eq!(metrics.dominators[2].retained_size, 30);
+        let listed: Vec<_> = metrics.dominators.iter().map(|d| d.retained_size).collect();
+        assert_eq!(listed, [60, 5]);
     }
 
     #[test]
     fn build_graph_metrics_from_dominator_exposes_browser_navigation_fields() {
         let mut obj_graph = make_test_graph(
-            &[
-                (0x1000, 0x100, 10, &[0x2000]),
-                (0x2000, 0x200, 20, &[0x3000]),
-                (0x3000, 0x300, 30, &[]),
-            ],
+            &[(0x1000, 0x100, 10, &[0x2000]), (0x2000, 0x200, 20, &[])],
             &[0x1000],
         );
         add_class(&mut obj_graph, 0x100, "com.example.Root", 0);
         add_class(&mut obj_graph, 0x200, "com.example.Parent", 0);
-        add_class(&mut obj_graph, 0x300, "com.example.Child", 0);
 
         let dom = build_dominator_tree(&obj_graph);
         let metrics = build_graph_metrics_from_dominator(&dom, &obj_graph);
 
-        assert_eq!(metrics.dominators.len(), 3);
+        assert_eq!(metrics.dominators.len(), 1);
         assert_eq!(metrics.dominators[0].name, "com.example.Root");
         assert_eq!(metrics.dominators[0].class_name, "com.example.Root");
         assert_eq!(metrics.dominators[0].object_id, "0x0000000000001000");
         assert_eq!(metrics.dominators[0].shallow_size, 10);
-
-        assert_eq!(metrics.dominators[1].name, "com.example.Parent");
-        assert_eq!(metrics.dominators[1].class_name, "com.example.Parent");
-        assert_eq!(metrics.dominators[1].object_id, "0x0000000000002000");
-        assert_eq!(
-            metrics.dominators[1].immediate_dominator.as_deref(),
-            Some("com.example.Root")
-        );
-        assert_eq!(metrics.dominators[1].shallow_size, 20);
-
-        assert_eq!(metrics.dominators[2].name, "com.example.Child");
-        assert_eq!(metrics.dominators[2].class_name, "com.example.Child");
-        assert_eq!(metrics.dominators[2].object_id, "0x0000000000003000");
-        assert_eq!(
-            metrics.dominators[2].immediate_dominator.as_deref(),
-            Some("com.example.Parent")
-        );
-        assert_eq!(metrics.dominators[2].shallow_size, 30);
+        assert_eq!(metrics.dominators[0].dominates, 1);
     }
 
     #[test]

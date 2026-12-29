@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `byte[]`), and leak ids are built from them. `--package` accepts
   `com.example` or `com/example` and now drops classes outside it, such as
   `byte[]`.
+- The dominator list in a report is the 12 largest objects of the top level of
+  the dominator tree, so no entry is nested inside another and
+  `immediate_dominator` is always `null`.
 
 ## [0.6.1] - 2026-09-18
 

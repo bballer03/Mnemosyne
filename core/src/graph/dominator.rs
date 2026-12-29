@@ -211,6 +211,19 @@ impl DominatorTree {
         self.immediate_dominators.len()
     }
 
+    /// Returns the N largest objects that no other object dominates, sorted
+    /// by retained size, descending.
+    pub fn top_level(&self, n: usize) -> Vec<(ObjectId, u64)> {
+        let mut entries: Vec<(ObjectId, u64)> = self
+            .dominated_by(VIRTUAL_ROOT_ID)
+            .iter()
+            .map(|&id| (id, self.retained_size(id)))
+            .collect();
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(n);
+        entries
+    }
+
     /// Returns the top N objects by retained size, sorted descending.
     pub fn top_retained(&self, n: usize) -> Vec<(ObjectId, u64)> {
         let mut entries: Vec<(ObjectId, u64)> = self
