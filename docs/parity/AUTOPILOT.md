@@ -44,6 +44,25 @@ Keep the cost down: work in this session without subagents, except one reviewer
 in a GATE. Search before you read, read only the part you need, and send long
 command output to a file and look at the end of it.
 
+# Working fast without cutting proof
+
+- **While building,** compare three dumps: `scripts/parity/diff.py` with
+  target/parity-dumps/generated-compressed.hprof, generated-uncompressed.hprof and
+  mat/sun_jdk6_18_x64.hprof, plus any dump your row is about.
+- **Before `verified`,** run the full dump set once, after the last code change.
+  This is always required, for every engine row.
+- `diff.py` keeps MAT's answers, so only new questions start MAT. Do not work
+  around it with your own MAT runs. A GATE starts with one full `--fresh-mat` run.
+- **Tests:** run the tests of the code you change while you work, and the full Rust
+  suite once at the end. Run the UI suite when anything in ui/ or tauri/, or any
+  output format, changed.
+- **Small rows:** you may do up to three in one run when they change the same code.
+  Finish, prove and commit each one before you start the next.
+- **Waiting:** while a long check runs in the background, write the notes and the
+  next test. Do not run the same check twice without a change in between.
+- **Speed is part of correct.** If a command takes over 10 seconds on a reference
+  dump, or twice as long as before your change, that is a bug: fix it or add a row.
+
 # 3. What changes because nobody is watching
 
 These replace every "stop and ask me", "wait for my choice" and "wait for my

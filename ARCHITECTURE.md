@@ -317,9 +317,9 @@ Mnemosyne's architecture is organized into clear layers, separating the concerns
 │  │  hprof/      │ │  graph/      │ │  analysis/   │ │  mapper/     │  │
 │  │              │ │              │ │              │ │  source.rs   │  │
 │  │ parser.rs    │ │ dominator.rs │ │ engine.rs    │ │  (Java/Kt    │  │
-│  │  (streaming  │ │  (Cooper-    │ │  (leak det.  │ │   git blame) │  │
-│  │   summary)   │ │   Harvey-    │ │   heap anal.)│ │              │  │
-│  │              │ │   Kennedy)   │ │              │ ├──────────────┤  │
+│  │  (streaming  │ │  (Lengauer-  │ │  (leak det.  │ │   git blame) │  │
+│  │   summary)   │ │   Tarjan)    │ │   heap anal.)│ │              │  │
+│  │              │ │              │ │              │ ├──────────────┤  │
 │  │ binary_      │ │              │ │ ai.rs        │ │  fix/        │  │
 │  │  parser.rs   │ │ gc_path.rs   │ │  (rules/stub │ │  generator   │  │
 │  │  (object     │ │  (BFS, no    │ │   /provider  │ │  .rs         │  │

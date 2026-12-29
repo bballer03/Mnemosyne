@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """Compare Mnemosyne with Eclipse MAT on the same heap dumps.
 
-Usage: scripts/parity/diff.py [--keep-unreachable] DUMP.hprof [DUMP.hprof ...]
+Usage: scripts/parity/diff.py [options] DUMP.hprof [DUMP.hprof ...]
 
 --keep-unreachable makes both tools keep the unreachable objects.
+--jobs N compares N dumps at the same time (default 4).
+--fresh-mat asks MAT again instead of using its earlier answers.
 
 scripts/parity/dumps.py builds the reference dump set.
 
-Each dump is copied to a temporary directory first, because both tools write
-files beside the dump. MAT is taken from $MAT_HOME (default ../mat-app) and
+MAT's answers and indexes are kept in target/parity-mat, because they depend only
+on the dump, the MAT build and the query, which together name the folder and file.
+Mnemosyne always runs again, on a copy of the dump. MAT is taken from $MAT_HOME (default ../mat-app) and
 Mnemosyne from $MNEMOSYNE_BIN (default target/release/mnemosyne-cli).
 
 Exit status: 0 everything equal, 1 differences, 2 a tool failed.
 """
 
+import argparse
 import csv
+import fcntl
+import hashlib
 import io
 import json
 import os
@@ -23,11 +29,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 MAT = Path(os.environ.get("MAT_HOME", REPO.parent / "mat-app")) / "ParseHeapDump.sh"
 BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"))
+
+MAT_CACHE = REPO / "target/parity-mat"
+# In MAT's log when an OQL query has no rows. It writes no table then.
+NO_ROWS = "OQLQuery$OQLTextResult"
 
 # MAT cuts query output at a UI preference unless told otherwise.
 NO_LIMIT = 100_000_000
@@ -197,22 +208,12 @@ def parse_gc_path(text):
     ]
 
 
-def mat_tree(dump, command, snapshot=None):
+def mat_page(dump, command):
     """MAT's CSV export holds only the top row of a tree; its text page has all of it."""
-    work = dump.parent
-    for old in work.glob("*_Query*"):
-        shutil.rmtree(old) if old.is_dir() else old.unlink()
-    run([str(MAT), str(dump), *KEEP_MAT, "-data", str(work / "workspace"), f"-command={command}",
-         "-format=txt", "-unzip",
-         *([f"-snapshot_identifier={snapshot}"] if snapshot else []),
-         "org.eclipse.mat.api:query"], work / "mat.log")
-    pages = [p for p in work.glob("*_Query/pages/*") if p.is_file()]
-    if len(pages) != 1:
-        log = (work / "mat.log").read_text()
-        if snapshot is None and "Multiple heap dump snapshots" in log:
-            return mat_tree(dump, command, FIRST_SNAPSHOT)
+    page, log = ask_mat(dump, command, ["-format=txt"], "*_Query/pages/*")
+    if page is None:
         raise ToolError(f"MAT gave no tree for {command!r}:\n{log[-2000:]}")
-    return parse_tree(pages[0].read_text())
+    return page
 
 
 # MAT's names for the types of GC root, as ours with the underscores removed.
@@ -225,9 +226,7 @@ MAT_ROOT_KINDS = {
 
 def mat_root_kinds(dump):
     """The types of root MAT lists, which leave out what a thread's stack holds."""
-    work = dump.parent
-    mat_tree(dump, "gc_roots")
-    page = next(p for p in work.glob("*_Query/pages/*") if p.is_file()).read_text()
+    page = mat_page(dump, "gc_roots")
     names = [n.strip() for n in re.findall(r"^([A-Za-z][^|]*?)\s*\|\s*[\d,]+ \|", page, re.M)]
     return {MAT_ROOT_KINDS.get(n, n) for n in names if not n.startswith("Total")}
 
@@ -268,7 +267,8 @@ def diff_paths(dump, classes):
             target = int(row[0])
             # gc-path follows every reference. MAT skips soft and weak ones
             # unless its list of fields to exclude is replaced.
-            expected = first_branch(mat_tree(dump, f"path2gc {target:#x} -excludes none.None:none"))
+            expected = first_branch(
+                parse_tree(mat_page(dump, f"path2gc {target:#x} -excludes none.None:none")))
             out = subprocess.run(
                 [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}"],
                 capture_output=True, text=True)
@@ -394,32 +394,87 @@ def run(command, log):
         raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
 
 
-def mat_query(dump, command, limit=NO_LIMIT, snapshot=None):
-    """Run one MAT query and return its CSV. Later calls reuse MAT's indexes."""
-    work = dump.parent
-    for old in work.glob("*_Query"):
-        shutil.rmtree(old)
-    run(
-        [str(MAT), str(dump), *KEEP_MAT, "-data", str(work / "workspace"), f"-command={command}",
-         "-format=csv", "-unzip", f"-limit={limit}",
-         *([f"-snapshot_identifier={snapshot}"] if snapshot else []),
-         "org.eclipse.mat.api:query"],
-        work / "mat.log",
-    )
-    found = list(work.glob("*_Query/**/*.csv"))
-    if len(found) == 1:
-        return found[0].read_text()
-    log = (work / "mat.log").read_text()
-    if "OQLQuery$OQLTextResult" in log:
-        return ""  # MAT writes no table for an OQL query with no rows.
-    if snapshot is None and "Multiple heap dump snapshots" in log:
-        return mat_query(dump, command, limit, FIRST_SNAPSHOT)
+def mat_query(dump, command, limit=NO_LIMIT):
+    """Run one MAT query and return its CSV."""
+    page, log = ask_mat(dump, command, ["-format=csv", f"-limit={limit}"], "*_Query/**/*.csv")
+    if page is not None:
+        return page
+    if NO_ROWS in log:
+        return ""
     raise ToolError(f"MAT gave no table for {command!r}:\n{log[-2000:]}")
 
 
-def compare(source, work):
+def digest(*parts):
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:24]
+
+
+def mat_build():
+    """Names this MAT: the file names of its plugins hold their versions."""
+    return "\n".join(sorted(p.name for p in (MAT.parent / "plugins").glob("org.eclipse.mat.*")))
+
+
+def ask_mat(dump, command, options, pattern):
+    """(page, log) for one MAT query. The page is None if MAT did not write exactly
+    one file that matches `pattern`."""
+    home = dump.parent / "mat"
+    answer = home / "answers" / f"{digest(command, *options, pattern)}.json"
+    if answer.exists():
+        return json.loads(answer.read_text())
+    marker = home / "several-snapshots"
+    result = run_mat(home, command, options, pattern, marker.exists())
+    if result[0] is None and "Multiple heap dump snapshots" in result[1]:
+        marker.touch()
+        result = run_mat(home, command, options, pattern, True)
+    if result[0] is None and NO_ROWS not in result[1]:
+        return result  # Something went wrong, so ask again next time.
+    answer.parent.mkdir(exist_ok=True)
+    partial = answer.with_suffix(".partial")
+    partial.write_text(json.dumps(result))
+    partial.replace(answer)
+    return result
+
+
+def run_mat(home, command, options, pattern, several_snapshots):
+    home = home.resolve()
+    for old in home.glob("*_Query*"):
+        shutil.rmtree(old) if old.is_dir() else old.unlink()
+    run([str(MAT), str(home / "dump.hprof"), *KEEP_MAT, "-data", str(home / "workspace"),
+         f"-command={command}", *options, "-unzip",
+         *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several_snapshots else []),
+         "org.eclipse.mat.api:query"], home / "mat.log")
+    pages = [p for p in home.glob(pattern) if p.is_file()]
+    log = (home / "mat.log").read_text()
+    return pages[0].read_text() if len(pages) == 1 else None, log
+
+
+def open_mat_home(source, fresh):
+    """The folder with MAT's indexes and answers for this dump, locked."""
+    with open(source, "rb") as file:
+        content = hashlib.file_digest(file, "sha256").hexdigest()
+    home = MAT_CACHE / digest(content, mat_build(), *KEEP_MAT)
+    home.mkdir(parents=True, exist_ok=True)
+    lock = open(MAT_CACHE / f"{home.name}.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    # Without the marker an earlier run was cut off while MAT wrote its indexes.
+    indexed = home / "indexed"
+    if fresh or not indexed.exists():
+        shutil.rmtree(home)
+        home.mkdir()
+        shutil.copyfile(source, home / "dump.hprof")
+    return home, lock
+
+
+def compare(source, work, fresh_mat, show):
     dump = work / "dump.hprof"
     shutil.copyfile(source, dump)
+    home, lock = open_mat_home(source, fresh_mat)
+    (work / "mat").symlink_to(home)
+    with lock:
+        return compare_dump(source, dump, show)
+
+
+def compare_dump(source, dump, show):
+    work = dump.parent
 
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
@@ -427,6 +482,7 @@ def compare(source, work):
     report, no_graph = without_graph(json.loads(out.read_text()))
 
     mat = parse_histogram(mat_query(dump, "histogram"))
+    (work / "mat/indexed").touch()
     ours = our_histogram(report)
 
     # A class's retained size is the retained set of all its instances.
@@ -444,7 +500,7 @@ def compare(source, work):
 
     dominators = parse_dominators(mat_query(dump, "dominator_tree", limit=TOP))
 
-    print(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
+    show(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
     sections = [
         ("totals (MAT, Mnemosyne)", diff_totals(mat, report)),
         ("reachable objects per class", diff_reachable(mat, report)),
@@ -454,7 +510,7 @@ def compare(source, work):
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
     ]
     if KEEP_OURS:
-        print("  instance field values, paths to GC roots: not compared "
+        show("  instance field values, paths to GC roots: not compared "
               "(inspect and gc-path cannot keep unreachable objects)")
     else:
         sections += [
@@ -463,37 +519,49 @@ def compare(source, work):
             ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
         ]
     if no_graph:
-        print("  Mnemosyne built no object graph for this dump")
+        show("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)
     for title, rows in sections:
-        print(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
+        show(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
         for name, expected, actual in rows[:SHOWN]:
-            print(f"    {name}: MAT {expected} / Mnemosyne {actual}")
+            show(f"    {name}: MAT {expected} / Mnemosyne {actual}")
         different += len(rows)
     bad_names = non_java_names(report)
-    print(f"  class names not in Java form: {bad_names}")
+    show(f"  class names not in Java form: {bad_names}")
     return different + bad_names
 
 
-def main(dumps):
-    if "--keep-unreachable" in dumps:
+def compare_one(source, fresh_mat):
+    """(differences or None if a tool failed, report text)"""
+    lines = []
+    with tempfile.TemporaryDirectory(prefix="parity-") as work:
+        try:
+            return compare(source, Path(work), fresh_mat, lines.append), "\n".join(lines)
+        except (ToolError, OSError) as error:
+            return None, "\n".join([*lines, f"== {source}: {error}"])
+
+
+def main(args):
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("--keep-unreachable", action="store_true")
+    parser.add_argument("--fresh-mat", action="store_true")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("dumps", nargs="+", type=Path)
+    args = parser.parse_args(args)
+    if args.keep_unreachable:
         # MAT indexes the dump on its first run, so every run gets the option.
         KEEP_MAT.append("-keep_unreachable_objects")
         KEEP_OURS.append("--keep-unreachable")
-        dumps = [d for d in dumps if d != "--keep-unreachable"]
-    if not dumps:
-        print(__doc__, file=sys.stderr)
-        return 2
     different = 0
     failed = []
-    for source in map(Path, dumps):
-        with tempfile.TemporaryDirectory(prefix="parity-") as work:
-            try:
-                different += compare(source, Path(work))
-            except (ToolError, OSError) as error:
-                print(f"== {source}: {error}", file=sys.stderr)
+    with ThreadPoolExecutor(max(1, args.jobs)) as pool:
+        results = pool.map(lambda dump: compare_one(dump, args.fresh_mat), args.dumps)
+        for source, (count, text) in zip(args.dumps, results):
+            print(text, flush=True)
+            if count is None:
                 failed.append(source)
-        sys.stdout.flush()
+            else:
+                different += count
     if failed:
         print(f"a tool failed on: {', '.join(map(str, failed))}", file=sys.stderr)
         return 2

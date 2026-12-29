@@ -2,8 +2,10 @@
 """Checks that the parity harness can tell equal from different."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "parity"))
 import diff  # noqa: E402
@@ -70,6 +72,105 @@ class ParityDiffTest(unittest.TestCase):
         self.assertIsNone(diff.field_value("ref.@", "null"))
         self.assertEqual(diff.field_value("toString(name)", '"leaf"'), "leaf")
         self.assertEqual(diff.field_value("value", "4"), diff.field_value("value", "4.0"))
+
+
+FAKE_MAT = """#!/bin/sh
+home=$(dirname "$1")
+echo x >> "$home/calls"
+case "$*" in
+  *several*snapshot_identifier*) ;;
+  *several*) echo "Multiple heap dump snapshots"; exit 0 ;;
+  *empty*) echo 'OQLQuery$OQLTextResult'; exit 0 ;;
+  *broken*) echo "no table"; exit 0 ;;
+  *crash*) exit 3 ;;
+esac
+mkdir -p "$home/dump_Query/pages"
+case "$*" in
+  *gc_roots*) echo 'System Class |   1,204 | 9 |' > "$home/dump_Query/pages/x.txt"; exit 0 ;;
+esac
+printf 'a,b,\\n1,2,\\n' > "$home/dump_Query/pages/x.csv"
+"""
+
+
+class MatAnswersTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "app/plugins").mkdir(parents=True)
+        self.plugin = self.root / "app/plugins/org.eclipse.mat.api_1.jar"
+        self.plugin.touch()
+        mat = self.root / "app/ParseHeapDump.sh"
+        mat.write_text(FAKE_MAT)
+        mat.chmod(0o755)
+        for name, value in {"MAT": mat, "MAT_CACHE": self.root / "cache"}.items():
+            patch = mock.patch.object(diff, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.source = self.root / "source.hprof"
+        self.source.write_text("one")
+
+    def open(self, fresh=False, finished=True):
+        """A working copy as `compare` makes it."""
+        work = Path(tempfile.mkdtemp(dir=self.root))
+        home, lock = diff.open_mat_home(self.source, fresh)
+        (work / "mat").symlink_to(home)
+        if finished:
+            (home / "indexed").touch()
+        lock.close()
+        return work / "dump.hprof"
+
+    def calls(self, dump):
+        calls = dump.parent / "mat/calls"
+        return len(calls.read_text().split()) if calls.exists() else 0
+
+    def test_mat_runs_once_for_the_same_question(self):
+        for _ in range(2):
+            dump = self.open()
+            self.assertEqual(diff.mat_query(dump, "histogram"), "a,b,\n1,2,\n")
+        self.assertEqual(self.calls(dump), 1)
+        diff.mat_query(dump, "histogram", limit=5)
+        diff.mat_query(dump, "other")
+        self.assertEqual(self.calls(dump), 3)
+
+    def test_a_text_page_is_kept_too(self):
+        for _ in range(2):
+            dump = self.open()
+            self.assertEqual(diff.mat_root_kinds(dump), {"stickyclass"})
+        self.assertEqual(self.calls(dump), 1)
+
+    def test_another_dump_mat_or_option_starts_over(self):
+        homes = {self.open().parent.joinpath("mat").resolve()}
+        with mock.patch.object(diff, "KEEP_MAT", ["-keep_unreachable_objects"]):
+            homes.add(self.open().parent.joinpath("mat").resolve())
+        self.plugin.rename(self.plugin.with_name("org.eclipse.mat.api_2.jar"))
+        homes.add(self.open().parent.joinpath("mat").resolve())
+        self.source.write_text("two")
+        homes.add(self.open().parent.joinpath("mat").resolve())
+        self.assertEqual(len(homes), 4)
+
+    def test_fresh_or_interrupted_work_is_dropped(self):
+        diff.mat_query(self.open(finished=False), "histogram")
+        self.assertEqual(self.calls(self.open()), 0)
+        diff.mat_query(self.open(), "histogram")
+        self.assertEqual(self.calls(self.open(fresh=True)), 0)
+
+    def test_empty_results_are_kept_and_failures_are_not(self):
+        dump = self.open()
+        for _ in range(2):
+            self.assertEqual(diff.mat_query(dump, "empty"), "")
+        self.assertEqual(self.calls(dump), 1)
+        for command in ("broken", "crash"):
+            for _ in range(2):
+                self.assertRaises(diff.ToolError, diff.mat_query, dump, command)
+        self.assertEqual(self.calls(dump), 5)
+
+    def test_a_file_with_several_dumps_is_asked_for_the_first(self):
+        dump = self.open()
+        self.assertEqual(diff.mat_query(dump, "several"), "a,b,\n1,2,\n")
+        self.assertEqual(self.calls(dump), 2)
+        diff.mat_query(dump, "several again")
+        self.assertEqual(self.calls(dump), 3)
 
 
 if __name__ == "__main__":

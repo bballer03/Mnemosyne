@@ -920,7 +920,7 @@ Default graph-backed runs now keep raw field retention disabled unless thread, s
 - **Rust performance**: Near-C speeds with memory safety guarantees
 - **Overview mode**: `parse` and `--mode overview` can process dumps larger than available RAM; graph-backed analysis cannot
 - **Conditional field retention**: default `analyze`/`leaks` stay on a lean parser path while deeper investigation flags opt into raw field retention only when needed
-- **Dominator tree**: the iterative Cooper-Harvey-Kennedy algorithm (`petgraph`'s `simple_fast`)
+- **Dominator tree**: the Lengauer-Tarjan algorithm, whose time grows with the size of the heap and not with the length of its chains
 
 ---
 
