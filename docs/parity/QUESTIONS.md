@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q41 (2026-12-30) P1-01 split again, cache first (P1-25)
+**Choice:** P1-25 writes the parse cache straight to disk (done), P1-26 holds
+objects as arrays, and P1-01 then puts the arrays on disk (layout B, Q39).
+The cache is now compact JSON, not indented.
+**Reason:** the rest of P1-01 is more than one run, and the cache write was 2.5 GB
+of the 3.8 GB peak on a 206 MB dump. P1-02 replaces the cache format.
+Answer:
+
 ## Q40 (2026-12-30) The library no longer shows the parsed structures (P1-05)
 **Choice:** `ObjectGraph`'s fields and reading methods are private to
 `mnemosyne-core`. Other crates read through the `Snapshot` trait. This breaks

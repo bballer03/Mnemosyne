@@ -64,7 +64,7 @@
 //!   [`SnapshotStore::load_checked`] method on this same store, not inlined
 //!   separately at each CLI call site. Both loud checks (schema version,
 //!   source hash) need the same two inputs (`key`, `heap_path`) and the
-//!   same `sha256_hex` helper this module already owns privately, so a
+//!   same `sha256_of_file` helper this module already owns privately, so a
 //!   shared method avoids duplicating hashing/error-construction logic
 //!   across five CLI command handlers (`analyze`, `leaks`, `gc-path`,
 //!   `inspect`, `query`) plus `snapshot load`. `load` itself remains
@@ -73,7 +73,12 @@
 mod api;
 pub use api::{Object, Snapshot};
 
-use std::{fmt::Write as _, fs, path::PathBuf};
+use std::{
+    fmt::Write as _,
+    fs::{self, File},
+    io::{BufWriter, Read, Write},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -154,6 +159,15 @@ pub struct SnapshotPayload {
     pub dominator_tree: DominatorTree,
 }
 
+/// [`SnapshotPayload`] as written: the same fields, borrowed, so that saving
+/// does not copy the heap.
+#[derive(Serialize)]
+struct PayloadRef<'a> {
+    manifest: &'a SnapshotManifest,
+    object_graph: &'a ObjectGraph,
+    dominator_tree: &'a DominatorTree,
+}
+
 /// On-disk store for snapshot payloads, keyed by heap-file SHA-256 hash.
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
@@ -182,8 +196,7 @@ impl SnapshotStore {
     ) -> CoreResult<SnapshotManifest> {
         self.ensure_root()?;
 
-        let heap_bytes = fs::read(heap_path)?;
-        let heap_sha256 = sha256_hex(&heap_bytes);
+        let heap_sha256 = sha256_of_file(heap_path)?;
 
         let manifest = SnapshotManifest {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
@@ -196,16 +209,18 @@ impl SnapshotStore {
             engine_fingerprint: ENGINE_FINGERPRINT.to_string(),
         };
 
-        let payload = SnapshotPayload {
-            manifest: manifest.clone(),
-            object_graph: graph.clone(),
-            dominator_tree: dominator.clone(),
+        let payload = PayloadRef {
+            manifest: &manifest,
+            object_graph: graph,
+            dominator_tree: dominator,
         };
 
         let target = self.path_for(&heap_sha256);
         let temp = self.root.join(format!("{heap_sha256}.tmp"));
-        let bytes = serde_json::to_vec_pretty(&payload)?;
-        fs::write(&temp, &bytes)?;
+        let mut writer = BufWriter::new(File::create(&temp)?);
+        serde_json::to_writer(&mut writer, &payload)?;
+        writer.flush()?;
+        drop(writer);
         replace_session_file(&temp, &target)?;
 
         Ok(manifest)
@@ -264,8 +279,7 @@ impl SnapshotStore {
     pub fn load_checked(&self, key: &str, heap_path: &str) -> CoreResult<SnapshotPayload> {
         let payload = self.load(key)?;
 
-        let heap_bytes = fs::read(heap_path)?;
-        let current_sha256 = sha256_hex(&heap_bytes);
+        let current_sha256 = sha256_of_file(heap_path)?;
         if payload.manifest.heap_sha256 != current_sha256 {
             return Err(snapshot_error(
                 "snapshot_stale_source",
@@ -345,8 +359,7 @@ impl SnapshotStore {
     /// `heap_path` itself (e.g. it doesn't exist) still propagates as an
     /// error -- that's a problem with the caller's input, not a cache-miss.
     pub fn find_fresh_for_heap(&self, heap_path: &str) -> CoreResult<Option<SnapshotPayload>> {
-        let heap_bytes = fs::read(heap_path)?;
-        let current_sha256 = sha256_hex(&heap_bytes);
+        let current_sha256 = sha256_of_file(heap_path)?;
 
         let path = self.path_for(&current_sha256);
         let bytes = match fs::read(&path) {
@@ -404,13 +417,25 @@ pub(crate) fn test_snapshot_env_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+/// Hex SHA-256 of a file, read in pieces: a dump is too large to hold.
+fn sha256_of_file(path: &str) -> CoreResult<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 16];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(CoreError::Io(err)),
+        }
+    }
+    let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut hex, "{byte:02x}");
     }
-    hex
+    Ok(hex)
 }
 
 fn map_load_error(key: &str, err: std::io::Error) -> CoreError {
