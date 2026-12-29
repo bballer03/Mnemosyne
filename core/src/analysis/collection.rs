@@ -240,7 +240,7 @@ fn build_collection_info(
         size,
         capacity: Some(capacity),
         // No array, so there is no fill ratio to speak of.
-        fill_ratio: (capacity > 0).then(|| size as f64 / capacity as f64),
+        fill_ratio: (capacity > 0).then_some(size as f64 / capacity as f64),
         shallow_bytes: object.shallow_size,
         retained_bytes: dominator.map(|dom| dom.retained_size(object.id)),
         waste_bytes: waste_slots * u64::from(graph.reference_size),
