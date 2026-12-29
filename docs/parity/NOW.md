@@ -1,17 +1,17 @@
 STATE: RUN
-NEXT: SPEC phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** specs for P1-17 and P1-18, then BUILD P1-01 (decision note first), then P1-02
+**Next three rows:** P1-01 (decision note with measurements first), P1-02, P1-03
 **Blocked:** none
 
 ## Last session
-- Wrote specs for P1-09 to P1-16 with MAT's numbers from `generated-compressed.hprof`. No code changed. MAT source was enough; REA was not needed.
-- P1-05 and P1-07 are too big for one session: split them when their turn comes. P1-10 may be too (every desktop command over HTTP).
-- P1-10 needs a new subcommand name (`serve` is MCP). P1-12 choice is Q37. No rows to add or drop.
+- All phase 1 rows now have specs (P1-17 and P1-18 added, reproduced on the release build). No code changed. Choices: Q38.
+- P1-01: choose the index layout with less peak memory (CLAUDE.md). P1-05 and P1-07 need splitting when their turn comes; P1-10 may too.
+- `grep` here skips files that hold NUL bytes: use `command grep -a` on analyze output.
 
 ## Gate 6
 - On b112466, clean build, empty cache, fresh MAT: 18 dumps equal (432 sections; 360 with --keep-unreachable). Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.

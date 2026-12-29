@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q38 (2026-12-30) Thread count column and template fixes (P1-17, P1-18)
+**Choice:** head the thread column `Dominated Objects`, which is what it counts,
+and keep the JSON keys `thread_local_count` and `thread_local_bytes`. `fix`
+gives a template patch only when it found the source file under
+`--project-root`, and uses the same default severity as `leaks`.
+**Reason:** renaming the keys would break readers. A patch for a file that was
+not found (today `java/lang/Class.java`) looks like a result and is not one.
+Answer:
+
 ## Q37 (2026-12-30) A file with several heaps (P1-12)
 **Choice:** keep opening it, read heap `#1` (as the diff harness does with MAT),
 say that there are others and let the user pick another. MAT instead refuses
