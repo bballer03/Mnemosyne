@@ -22,6 +22,7 @@ import csv
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -531,6 +532,27 @@ def diff_object_diff(dump, classes):
     return [(name, size, actual.get(name)) for name, size in classes if actual.get(name) != size]
 
 
+def diff_changed_classes(dump, mat):
+    """[(place, MAT, ours)]: `diff` from the tiny dump lists as changed classes
+    the ten whose shallow size differs most in MAT's histogram, in both modes."""
+    before = dump.parent / "tiny.hprof"
+    tiny_dump(before)
+    # The tiny dump names no class, so every class of this one starts at 0.
+    changed = [(name, 0, shallow) for name, (_, shallow) in mat.items() if shallow]
+    expected = sorted(changed, key=lambda c: (-abs(c[2] - c[1]), c[0]))[:10]
+    log = dump.parent / "class-diff.log"
+    rows = []
+    for mode in ("class", "object"):
+        run([str(BIN), "diff", str(before), str(dump), "--mode", mode, "--format", "json"], log)
+        out = log.read_text()
+        listed = [(d["name"], d["before_bytes"], d["after_bytes"])
+                  for d in json.loads(out[out.index("{"):])["changed_classes"] or []]
+        rows += [(f"{mode} #{n}", want, got)
+                 for n, (want, got) in enumerate(itertools.zip_longest(expected, listed))
+                 if want != got]
+    return rows
+
+
 def diff_threads(dump, report):
     """[(what, MAT, ours)]: all threads together retain MAT's retained set of them.
     None if the dump has no java.lang.Thread."""
@@ -938,6 +960,8 @@ def compare_dump(source, dump, show):
     else:
         sections.append(("policy rules",
                          None if no_graph else diff_policy(dump, [(n, class_sets[n]) for n in sample], len(top_level), report.get("leaks", []))))
+        sections.append(("diff changed classes",
+                         None if no_graph else diff_changed_classes(dump, mat)))
         sections.append(("object diff class retained",
                          None if no_graph else diff_object_diff(
                              # No fingerprint stands for a class without instances.

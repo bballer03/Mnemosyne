@@ -489,11 +489,11 @@ fn heap_diff_json_unchanged_when_object_diff_is_none() {
         after: String::from("after.hprof"),
         delta_bytes: Some(12),
         delta_objects: Some(3),
-        changed_classes: vec![ClassDelta {
+        changed_classes: Some(vec![ClassDelta {
             name: String::from("com.example.Cache"),
             before_bytes: 10,
             after_bytes: 22,
-        }],
+        }]),
         class_diff: None,
         object_diff: None,
     };

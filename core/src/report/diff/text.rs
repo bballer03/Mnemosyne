@@ -28,11 +28,13 @@ pub fn render_text(diff: &HeapDiff) -> String {
             .map_or_else(|| "not available".into(), format_signed_count)
     );
 
-    if diff.changed_classes.is_empty() {
-        let _ = writeln!(out, "  No dominant class or record shifts detected.");
+    if diff.changed_classes.is_none() {
+        let _ = writeln!(out, "  Changed classes: not available");
+    } else if diff.changed_classes.as_ref().is_some_and(Vec::is_empty) {
+        let _ = writeln!(out, "  No class changed its shallow size.");
     } else {
         let _ = writeln!(out, "  Top changes:");
-        for entry in &diff.changed_classes {
+        for entry in diff.changed_classes.iter().flatten() {
             let delta = entry.after_bytes as i64 - entry.before_bytes as i64;
             let _ = writeln!(
                 out,

@@ -42,7 +42,9 @@ pub struct HeapDiff {
     pub delta_bytes: Option<i64>,
     /// `None` unless both dumps gave an object graph.
     pub delta_objects: Option<i64>,
-    pub changed_classes: Vec<ClassDelta>,
+    /// The classes whose shallow size changed most. `None` unless both dumps
+    /// gave an object graph.
+    pub changed_classes: Option<Vec<ClassDelta>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_diff: Option<Vec<ClassLevelDelta>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,11 +279,11 @@ impl HeapDiff {
             after: after.into(),
             delta_bytes: Some(-347_000_000),
             delta_objects: Some(-250_000),
-            changed_classes: vec![ClassDelta {
+            changed_classes: Some(vec![ClassDelta {
                 name: "com.example.UserSession".into(),
                 before_bytes: 385_000_000,
                 after_bytes: 89_000_000,
-            }],
+            }]),
             class_diff: None,
             object_diff: None,
         }

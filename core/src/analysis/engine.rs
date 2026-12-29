@@ -14,8 +14,8 @@ use crate::{
         VIRTUAL_ROOT_ID,
     },
     hprof::{
-        parse_heap, parse_hprof_file_with_options_controlled, ClassDelta, ClassStat, HeapDiff,
-        HeapParseJob, HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions,
+        parse_heap, parse_hprof_file_with_options_controlled, ClassStat, HeapDiff, HeapParseJob,
+        HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions,
     },
     operation::{
         NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
@@ -893,10 +893,10 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
 
     let mut diff = build_heap_diff(before_summary, after_summary);
     if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
-        diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
-            &before_graph,
-            &after_graph,
-        ));
+        let (changed, class_diff) =
+            crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+        diff.changed_classes = Some(changed);
+        diff.class_diff = Some(class_diff);
     }
 
     Ok(diff)
@@ -1302,13 +1302,12 @@ fn severity_from_size(bytes: u64) -> LeakSeverity {
 }
 
 fn build_heap_diff(before: HeapSummary, after: HeapSummary) -> HeapDiff {
-    let changed_classes = collect_changed_classes(&before, &after);
     HeapDiff {
         before: before.heap_path,
         after: after.heap_path,
         delta_bytes: size_delta(before.total_size_bytes, after.total_size_bytes),
         delta_objects: object_delta(before.total_objects, after.total_objects),
-        changed_classes,
+        changed_classes: None,
         class_diff: None,
         object_diff: None,
     }
@@ -1320,69 +1319,6 @@ pub(crate) fn size_delta(before: Option<u64>, after: Option<u64>) -> Option<i64>
 
 pub(crate) fn object_delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
     Some(after? as i64 - before? as i64)
-}
-
-fn collect_changed_classes(before: &HeapSummary, after: &HeapSummary) -> Vec<ClassDelta> {
-    if !before.classes.is_empty() || !after.classes.is_empty() {
-        return diff_named_totals(
-            before
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-            after
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-        );
-    }
-
-    diff_named_totals(
-        before
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-        after
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-    )
-}
-
-fn diff_named_totals<I, J>(before: I, after: J) -> Vec<ClassDelta>
-where
-    I: IntoIterator<Item = (String, u64)>,
-    J: IntoIterator<Item = (String, u64)>,
-{
-    let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
-
-    for (name, bytes) in before {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(bytes);
-    }
-
-    for (name, bytes) in after {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.1 = entry.1.saturating_add(bytes);
-    }
-
-    let mut changed: Vec<ClassDelta> = deltas
-        .into_iter()
-        .filter(|(_, (before_bytes, after_bytes))| before_bytes != after_bytes)
-        .map(|(name, (before_bytes, after_bytes))| ClassDelta {
-            name,
-            before_bytes,
-            after_bytes,
-        })
-        .collect();
-
-    changed.sort_by(|a, b| {
-        let delta_a = (a.after_bytes as i64 - a.before_bytes as i64).abs();
-        let delta_b = (b.after_bytes as i64 - b.before_bytes as i64).abs();
-        delta_b.cmp(&delta_a).then_with(|| a.name.cmp(&b.name))
-    });
-
-    changed.truncate(10);
-    changed
 }
 
 // Additional helper methods live closer to their call sites for clarity.
@@ -1804,44 +1740,8 @@ mod tests {
         let diff = build_heap_diff(before, after);
         assert_eq!(Some(600), diff.delta_bytes);
         assert_eq!(Some(20), diff.delta_objects);
-        assert_eq!(2, diff.changed_classes.len());
-        assert_eq!("com.example.Cache", diff.changed_classes[0].name);
-        assert_eq!(800, diff.changed_classes[0].after_bytes);
-    }
-
-    #[test]
-    fn heap_diff_falls_back_to_record_stats() {
-        let before = summary_with_classes(
-            "before.hprof",
-            500,
-            5,
-            Vec::new(),
-            vec![RecordStat {
-                tag: 0x21,
-                name: "INSTANCE_DUMP".into(),
-                count: 1,
-                bytes: 200,
-            }],
-        );
-
-        let after = summary_with_classes(
-            "after.hprof",
-            250,
-            15,
-            Vec::new(),
-            vec![RecordStat {
-                tag: 0x21,
-                name: "INSTANCE_DUMP".into(),
-                count: 1,
-                bytes: 50,
-            }],
-        );
-
-        let diff = build_heap_diff(before, after);
-        assert_eq!(Some(-250), diff.delta_bytes);
-        assert_eq!(Some(10), diff.delta_objects);
-        assert_eq!(1, diff.changed_classes.len());
-        assert_eq!(50, diff.changed_classes[0].after_bytes);
+        // Summaries say nothing about classes; only object graphs do.
+        assert!(diff.changed_classes.is_none());
     }
 
     // -- graph-backed leak tests -------------------------------------------
@@ -2147,7 +2047,7 @@ mod tests {
         add_class(&mut after_graph, 0x100, "com.example.Root");
         add_class(&mut after_graph, 0x200, "com.example.Cache");
 
-        let diff = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+        let (_, diff) = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
 
         assert_eq!(diff.len(), 2);
         let cache = diff

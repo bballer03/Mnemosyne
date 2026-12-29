@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q29 (2026-12-29) `changed_classes` in diff output (P0-45)
+**Choice:** it now lists real classes with their shallow sizes, ten at most in
+both modes (object mode gave five). Without an object graph it is `null` in
+JSON and MCP, "not available" in text and TOON, instead of record tags.
+**Reason:** an empty list would read as "nothing changed". A reader that needs
+an array there has to handle `null`.
+Answer:
+
 ## Q28 (2026-12-29) How the other formats show the flag reports (P0-43)
 **Choice:** TOON, Markdown, HTML and `--format text -o` now write the threads,
 strings, collections, duplicate arrays and top instances reports from their

@@ -480,7 +480,7 @@ Note `heap_path` in `get_workflow`'s persisted `WorkflowState` is overwritten at
       "retained_changed": []
       // … "match_quality"/"totals" trimmed
     }
-    // … "changed_classes" (raw HPROF record-tag byte deltas) trimmed
+    // … "changed_classes" (shallow size per class, the ten biggest changes) trimmed
   }
 }
 ```

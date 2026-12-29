@@ -698,7 +698,7 @@ What it does:
 
 - validates both dumps
 - prints total delta size and object-count delta
-- prints top changed classes or record categories
+- prints the ten classes whose shallow size changed most ("not available" without an object graph; JSON `changed_classes` is then `null`)
 - prints class-level retained deltas when both heaps build graph-backed diff context successfully
 - with `--mode object`: fingerprints objects in both dumps (HPROF ids are never used as identity — they are not stable across dumps), then reports objects present only in `after` (`added`), only in `before` (`removed`), and present in both with a retained-size delta beyond the threshold (`retained_changed`), each with a dominator-class chain and reference chain, plus a `match_quality` block reporting the fingerprint collision rate
 - with `--mode object --cross-reference-leaks`: additionally runs `detect_leaks()` against the after-heap and annotates any `added`/`retained_changed` entry whose class matches a leak suspect with that suspect's severity — connects "this object grew" with "this object grew *and* is already a flagged leak suspect." Text output appends a `[LEAK: <severity>]` suffix to matching lines; JSON/TOON carry the same data as `leak_severity` on the delta. Off by default, so pre-M10-B `diff --mode object` output is byte-identical when the flag is not passed.

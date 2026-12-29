@@ -31,9 +31,11 @@ pub fn render_toon(diff: &HeapDiff) -> String {
         &mut doc,
         2,
         "changed_class_count",
-        diff.changed_classes.len(),
+        diff.changed_classes
+            .as_ref()
+            .map_or_else(|| "not available".into(), |c| c.len().to_string()),
     );
-    for (idx, delta) in diff.changed_classes.iter().enumerate() {
+    for (idx, delta) in diff.changed_classes.iter().flatten().enumerate() {
         doc.push_str(&format!("  changed_class#{idx}\n"));
         push_kv(&mut doc, 4, "name", &delta.name);
         push_kv(&mut doc, 4, "before_bytes", delta.before_bytes);

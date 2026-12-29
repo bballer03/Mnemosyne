@@ -1,15 +1,10 @@
 pub mod class;
 pub mod object;
 
-use std::collections::HashMap;
-
 use crate::{
     errors::{CoreError, CoreResult},
     graph::build_dominator_tree,
-    hprof::{
-        parse_heap, parse_hprof_file_with_options, ClassDelta, HeapDiff, HeapParseJob, HeapSummary,
-        ParseOptions,
-    },
+    hprof::{parse_heap, parse_hprof_file_with_options, HeapDiff, HeapParseJob, ParseOptions},
 };
 
 pub use class::compute_class_level_diff;
@@ -95,10 +90,10 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
         Some(before_graph.total_shallow_size()),
         Some(after_graph.total_shallow_size()),
     );
-    diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
-        &before_graph,
-        &after_graph,
-    ));
+    let (changed, class_diff) =
+        crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+    diff.changed_classes = Some(changed);
+    diff.class_diff = Some(class_diff);
 
     let mut report = object::engine::diff_object_graphs_with_limit(
         &before_graph,
@@ -151,68 +146,10 @@ fn build_heap_diff_summary(before_path: &str, after_path: &str) -> CoreResult<He
         after: after_summary.heap_path.clone(),
         delta_bytes: None,
         delta_objects: None,
-        changed_classes: collect_changed_classes(&before_summary, &after_summary),
+        changed_classes: None,
         class_diff: None,
         object_diff: None,
     })
-}
-
-fn collect_changed_classes(before: &HeapSummary, after: &HeapSummary) -> Vec<ClassDelta> {
-    if !before.classes.is_empty() || !after.classes.is_empty() {
-        return diff_named_totals(
-            before
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-            after
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-        );
-    }
-
-    diff_named_totals(
-        before
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-        after
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-    )
-}
-
-fn diff_named_totals<I, J>(before: I, after: J) -> Vec<ClassDelta>
-where
-    I: IntoIterator<Item = (String, u64)>,
-    J: IntoIterator<Item = (String, u64)>,
-{
-    let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
-
-    for (name, bytes) in before {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(bytes);
-    }
-
-    for (name, bytes) in after {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.1 = entry.1.saturating_add(bytes);
-    }
-
-    let mut changed: Vec<ClassDelta> = deltas
-        .into_iter()
-        .filter(|(_, (before_bytes, after_bytes))| before_bytes != after_bytes)
-        .map(|(name, (before_bytes, after_bytes))| ClassDelta {
-            name,
-            before_bytes,
-            after_bytes,
-        })
-        .collect();
-
-    changed.sort_by_key(|entry| std::cmp::Reverse(entry.after_bytes.abs_diff(entry.before_bytes)));
-    changed.truncate(5);
-    changed
 }
 
 fn load_object_diff_graph(
