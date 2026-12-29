@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use crate::analysis::{ObjectInspection, ObjectRef};
+use crate::report::format_size;
 
 pub fn render_text(inspection: &ObjectInspection) -> String {
     let mut out = String::new();
@@ -13,12 +14,12 @@ pub fn render_text(inspection: &ObjectInspection) -> String {
 
     let retained_label = inspection
         .retained_size
-        .map(format_bytes_human)
+        .map(format_size)
         .unwrap_or_else(|| "n/a".to_string());
     let _ = writeln!(
         out,
         "  Shallow: {}   Retained: {}",
-        format_bytes_human(inspection.shallow_size),
+        format_size(inspection.shallow_size),
         retained_label
     );
 
@@ -75,25 +76,6 @@ fn join_or_none(entries: &[ObjectRef]) -> String {
 
 fn format_ref(reference: &ObjectRef) -> String {
     format!("{} ({})", reference.object_id, reference.class_name)
-}
-
-/// Human-readable byte size, matching the `48 B` / `1.20 MB` style used by
-/// the design doc's §9 example output.
-fn format_bytes_human(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-
-    let value = bytes as f64;
-    if value >= GIB {
-        format!("{:.2} GB", value / GIB)
-    } else if value >= MIB {
-        format!("{:.2} MB", value / MIB)
-    } else if value >= KIB {
-        format!("{:.2} KB", value / KIB)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 #[cfg(test)]

@@ -49,6 +49,7 @@ use mnemosyne_core::{
             collapse as collapse_flamegraph, render as render_flamegraph, CollapseOptions,
             FlameFormat, FlameRoot,
         },
+        format_size,
         inspect::{render as render_inspect_report, Format as InspectRenderFormat},
         render_overview_report, render_report, ReportArtifact, ReportRequest,
     },
@@ -985,7 +986,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "  {} {}",
                     bold_label("Total retained:"),
-                    format_megabytes(threads.total_thread_retained)
+                    format_size(threads.total_thread_retained)
                 );
                 println!("{}", build_thread_table(threads));
                 print_thread_stacks(threads);
@@ -1011,7 +1012,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "  {} {}",
                     bold_label("Total duplicate waste:"),
-                    format_megabytes(strings.total_duplicate_waste)
+                    format_size(strings.total_duplicate_waste)
                 );
                 println!("{}", build_string_duplicates_table(strings));
             }
@@ -1040,7 +1041,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "  {} {}",
                     bold_label("Total waste:"),
-                    format_megabytes(collections.total_waste_bytes)
+                    format_size(collections.total_waste_bytes)
                 );
                 println!(
                     "  {} {}",
@@ -2873,7 +2874,7 @@ fn build_parse_summary_table(summary: &HeapSummary) -> (Table, Vec<(String, Stri
         table.add_row(vec![
             right_cell(idx + 1),
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(class.total_size_bytes)),
+            right_cell(format_size(class.total_size_bytes)),
             right_cell(format!("{:.1}%", class.percentage)),
             right_cell(class.instances),
         ]);
@@ -2897,7 +2898,7 @@ fn build_record_stats_table(summary: &HeapSummary) -> Table {
                 .set_alignment(CellAlignment::Left),
             right_cell(format!("0x{:02X}", stat.tag)),
             right_cell(stat.count),
-            right_cell(format_megabytes(stat.bytes)),
+            right_cell(format_size(stat.bytes)),
         ]);
     }
 
@@ -2941,7 +2942,7 @@ fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTa
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
             Cell::new(format!("{:?}", leak.leak_kind)).set_alignment(CellAlignment::Left),
             severity_cell(leak.severity),
-            right_cell(format_megabytes(leak.retained_size_bytes)),
+            right_cell(format_size(leak.retained_size_bytes)),
             right_cell(leak.retained_objects_text()),
         ]);
     }
@@ -2962,8 +2963,8 @@ fn build_histogram_table(histogram: &mnemosyne_core::HistogramResult) -> Table {
         table.add_row(vec![
             Cell::new(entry.key.as_str()).set_alignment(CellAlignment::Left),
             right_cell(entry.instance_count),
-            right_cell(format_megabytes(entry.shallow_size)),
-            right_cell(format_megabytes(entry.retained_size)),
+            right_cell(format_size(entry.shallow_size)),
+            right_cell(format_size(entry.retained_size)),
         ]);
     }
 
@@ -2984,8 +2985,8 @@ fn build_top_instances_table(report: &mnemosyne_core::analysis::TopInstancesRepo
         table.add_row(vec![
             right_cell(idx + 1),
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(instance.shallow_size)),
-            right_cell(format_megabytes(
+            right_cell(format_size(instance.shallow_size)),
+            right_cell(format_size(
                 instance.retained_size.unwrap_or(instance.shallow_size),
             )),
         ]);
@@ -3019,7 +3020,7 @@ fn build_referrer_table(report: &mnemosyne_core::analysis::ReferrerReport) -> Ta
             right_cell(
                 entry
                     .retained_size
-                    .map(format_megabytes)
+                    .map(format_size)
                     .unwrap_or_else(|| "n/a".into()),
             ),
             Cell::new(top_classes).set_alignment(CellAlignment::Left),
@@ -3041,7 +3042,7 @@ fn build_thread_table(report: &mnemosyne_core::analysis::ThreadReport) -> Table 
         let name_cell = truncate_for_table(&thread.name, THREAD_NAME_WIDTH);
         table.add_row(vec![
             Cell::new(name_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(thread.retained_bytes)),
+            right_cell(format_size(thread.retained_bytes)),
             right_cell(thread.thread_local_count),
         ]);
     }
@@ -3103,7 +3104,7 @@ fn build_string_duplicates_table(report: &mnemosyne_core::analysis::StringReport
         table.add_row(vec![
             Cell::new(value_cell.display).set_alignment(CellAlignment::Left),
             right_cell(group.count),
-            right_cell(format_megabytes(group.total_wasted_bytes)),
+            right_cell(format_size(group.total_wasted_bytes)),
         ]);
     }
 
@@ -3124,7 +3125,7 @@ fn build_array_duplicates_table(report: &mnemosyne_core::analysis::ArrayReport) 
             Cell::new(format!("{}[]", group.element_type)).set_alignment(CellAlignment::Left),
             right_cell(group.length),
             right_cell(group.count),
-            right_cell(format_megabytes(group.total_wasted_bytes)),
+            right_cell(format_size(group.total_wasted_bytes)),
         ]);
     }
 
@@ -3148,7 +3149,7 @@ fn print_array_duplicates(report: &mnemosyne_core::analysis::ArrayReport) {
     println!(
         "  {} {}",
         bold_label("Total duplicate waste:"),
-        format_megabytes(report.total_duplicate_waste)
+        format_size(report.total_duplicate_waste)
     );
     println!("{}", build_array_duplicates_table(report));
 }
@@ -3173,7 +3174,7 @@ fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -
                 "{:.0}%",
                 collection.fill_ratio.unwrap_or(0.0) * 100.0
             )),
-            right_cell(format_megabytes(collection.waste_bytes)),
+            right_cell(format_size(collection.waste_bytes)),
         ]);
     }
 
@@ -3202,8 +3203,8 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
             right_cell(loader.unique_class_count),
             right_cell(loader.ancestor_chain.len()),
             right_cell(loader.instance_count),
-            right_cell(format_megabytes(loader.total_shallow_bytes)),
-            right_cell(format_megabytes(loader.retained_bytes.unwrap_or(0))),
+            right_cell(format_size(loader.total_shallow_bytes)),
+            right_cell(format_size(loader.retained_bytes.unwrap_or(0))),
         ]);
     }
 
@@ -3303,10 +3304,6 @@ fn right_cell(value: impl ToString) -> Cell {
 fn severity_cell(severity: LeakSeverity) -> Cell {
     let label = format!("{severity:?}");
     Cell::new(label).set_alignment(CellAlignment::Left)
-}
-
-fn format_megabytes(bytes: u64) -> String {
-    format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn format_query_row(row: &[CellValue]) -> String {

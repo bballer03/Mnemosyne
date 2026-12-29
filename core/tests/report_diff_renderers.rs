@@ -149,10 +149,10 @@ fn text_renderer_byte_identical_to_pre_slice_f_class_diff() {
         "    - com.example.Cache: +52.00 MB (before 10.00 MB -> after 62.00 MB)\n",
         "    - com.example.Session: -2.00 MB (before 3.00 MB -> after 1.00 MB)\n",
         "  Class-level retained deltas:\n",
-        "Class               | Instances |         Shallow | Retained Delta\n",
-        "--------------------+-----------+-----------------+---------------\n",
-        "com.example.Cache   |        +2 | 5.00 -> 7.00 MB |      +55.00 MB\n",
-        "com.example.Session |        -1 | 3.00 -> 1.00 MB |       -2.00 MB",
+        "Class               | Instances |            Shallow | Retained Delta\n",
+        "--------------------+-----------+--------------------+---------------\n",
+        "com.example.Cache   |        +2 | 5.00 MB -> 7.00 MB |      +55.00 MB\n",
+        "com.example.Session |        -1 | 3.00 MB -> 1.00 MB |       -2.00 MB",
     );
 
     assert_eq!(render_text(&diff), expected);

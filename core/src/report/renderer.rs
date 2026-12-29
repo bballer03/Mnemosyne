@@ -627,6 +627,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             push_kv(&mut doc, 4, "class", &leak.class_name);
             push_kv(&mut doc, 4, "kind", format!("{:?}", leak.leak_kind));
             push_kv(&mut doc, 4, "severity", format!("{:?}", leak.severity));
+            push_kv(&mut doc, 4, "retained_bytes", leak.retained_size_bytes);
             push_kv(
                 &mut doc,
                 4,
@@ -634,6 +635,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
                 format!("{:.2}", leak.retained_size_bytes as f64 / (1024.0 * 1024.0)),
             );
             if let Some(shallow_size) = leak.shallow_size_bytes {
+                push_kv(&mut doc, 4, "shallow_bytes", shallow_size);
                 push_kv(
                     &mut doc,
                     4,
@@ -836,13 +838,12 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
     if !analysis.leaks.is_empty() {
         body.push_str("\nLeak Details\n------------\n");
         for leak in &analysis.leaks {
-            let retained_mb = leak.retained_size_bytes as f64 / (1024.0 * 1024.0);
             body.push_str(&format!(
-                "[{}] {} ({:?}) → ~{:.2} MB, {} retained objects\n  {}\n",
+                "[{}] {} ({:?}) → ~{}, {} retained objects\n  {}\n",
                 leak.id,
                 leak.class_name,
                 leak.severity,
-                retained_mb,
+                crate::report::format_size(leak.retained_size_bytes),
                 leak.retained_objects_text(),
                 leak.description
             ));
@@ -997,11 +998,11 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     } else {
         for leak in &analysis.leaks {
             doc.push_str(&format!(
-                "- [`{}`] `{}` ({:?}): ~{:.2} MB, {} retained objects — {}\n",
+                "- [`{}`] `{}` ({:?}): ~{}, {} retained objects — {}\n",
                 leak.id,
                 leak.class_name,
                 leak.severity,
-                leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
+                crate::report::format_size(leak.retained_size_bytes),
                 leak.retained_objects_text(),
                 leak.description
             ));
@@ -1165,11 +1166,11 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 })
                 .collect();
             leak_list.push_str(&format!(
-                "<li><strong>{}</strong> [{}]: {:?} (~{:.2} MB, {} retained objects){}</li>",
+                "<li><strong>{}</strong> [{}]: {:?} (~{}, {} retained objects){}</li>",
                 escape_html(&leak.class_name),
                 escape_html(&leak.id),
                 leak.severity,
-                leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
+                crate::report::format_size(leak.retained_size_bytes),
                 leak.retained_objects_text(),
                 prov_spans
             ));

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Text output prints a size below 1 MB in B or KB, not as `0.00 MB`, and a
+  size of 1 GB or more in GB. TOON leak records also give `retained_bytes` and
+  `shallow_bytes`.
 - A leak record describes one object. Its `instances` field is replaced by
   `retained_objects` (the objects in that object's retained set, itself
   included), the new `object_id` names the object, and every record has its own

@@ -1,4 +1,5 @@
 use super::engine::LeakInsight;
+use crate::report::format_size;
 use crate::{
     config::{AiConfig, AiMode, AiTaskDefinition, AiTaskKind},
     hprof::HeapSummary,
@@ -293,9 +294,9 @@ fn generate_stub_ai_insights(
 
     let summary_text = match &top {
         Some(leak) => format!(
-            "{class} is retaining ~{size:.2} MB in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size} in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
-            size = bytes_to_mb(leak.retained_size_bytes),
+            size = format_size(leak.retained_size_bytes),
             retained_objects = leak.retained_objects_text(),
             percent = retained_percent(leak.retained_size_bytes, summary.total_size_bytes.unwrap_or_default()),
         ),
@@ -415,10 +416,10 @@ fn generate_rule_based_chat_insights(
         .max_by_key(|leak| leak.retained_size_bytes);
     let summary_text = match top {
         Some(leak) => format!(
-            "Answering question '{}': {} retains ~{:.2} MB in {} objects and should be investigated first.",
+            "Answering question '{}': {} retains ~{} in {} objects and should be investigated first.",
             question,
             leak.class_name,
-            bytes_to_mb(leak.retained_size_bytes),
+            format_size(leak.retained_size_bytes),
             leak.retained_objects_text(),
         ),
         None => format!(
@@ -506,9 +507,9 @@ fn run_top_leak_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
 
     AiTaskOutput {
         summary_fragment: Some(format!(
-            "{class} is retaining ~{size:.2} MB in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size} in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
-            size = bytes_to_mb(leak.retained_size_bytes),
+            size = format_size(leak.retained_size_bytes),
             retained_objects = leak.retained_objects_text(),
             percent = retained_percent(leak.retained_size_bytes, context.summary.total_size_bytes.unwrap_or_default()),
         )),
@@ -688,6 +689,7 @@ fn build_request_section(
         push_kv(&mut body, 4, "class", &leak.class_name);
         push_kv(&mut body, 4, "kind", format!("{:?}", leak.leak_kind));
         push_kv(&mut body, 4, "severity", format!("{:?}", leak.severity));
+        push_kv(&mut body, 4, "retained_bytes", leak.retained_size_bytes);
         push_kv(
             &mut body,
             4,
@@ -878,6 +880,7 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
             push_kv(&mut body, 4, "class", &leak.class_name);
             push_kv(&mut body, 4, "kind", format!("{:?}", leak.leak_kind));
             push_kv(&mut body, 4, "severity", format!("{:?}", leak.severity));
+            push_kv(&mut body, 4, "retained_bytes", leak.retained_size_bytes);
             push_kv(
                 &mut body,
                 4,
@@ -920,9 +923,9 @@ fn build_toon_response(
                 2,
                 "summary",
                 format!(
-                    "{class} retains ~{size:.2} MB in {retained_objects} objects (severity {severity:?}).",
+                    "{class} retains ~{size} in {retained_objects} objects (severity {severity:?}).",
                     class = leak.class_name,
-                    size = bytes_to_mb(leak.retained_size_bytes),
+                    size = format_size(leak.retained_size_bytes),
                     retained_objects = leak.retained_objects_text(),
                     severity = leak.severity
                 ),

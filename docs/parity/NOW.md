@@ -5,19 +5,18 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** P0-39, P0-40, then the phase 0 gate
+**Next three rows:** P0-40, then the phase 0 gate
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
 1. ~~P0-36: collection sizes and waste~~ verified.
 2. ~~P0-37: leak record counts and ids~~ verified.
 3. ~~P0-38: `--by-referrer` hang~~ verified.
-4. P0-39: small sizes print as 0.00 MB.
+4. ~~P0-39: small sizes print as 0.00 MB~~ verified.
 5. P0-40: a UI test batch is at its memory ceiling, so CI fails now and then (re-run passed on 643d8e1).
 
 ## Last session
-- P0-38 verified: `--by-referrer` is linear and counts incoming references as MAT does (Q25); new harness section "most referenced objects", equal on 18 dumps (also keep-unreachable); Rust 890, clippy, fmt pass. No UI or format change, so the UI suite was not run.
-- New row P1-16: inspect and OQL inbounds leave out the class reference and scan per object.
+- P0-39 verified: one `format_size` for all text output; full dump set equal, Rust 891, clippy, fmt, UI suite pass.
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
 - `ObjectGraph.reference_size` holds 4 under compressed oops.
 - Gate 2 on c2c084d: clean build, fresh MAT: 234/234 sections equal on 18 dumps (keep-unreachable 198/198), Rust 889, session 58, UI, clippy, fmt pass. Harness tests 10/12.

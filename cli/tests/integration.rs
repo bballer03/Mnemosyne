@@ -2669,7 +2669,7 @@ fn test_diff_same_file() {
     cmd.args(["diff", fixture_path.as_str(), fixture_path.as_str()]);
     cmd.assert().success().stdout(
         predicate::str::contains("Heap diff:")
-            .and(predicate::str::contains("Delta size: +0.00 MB"))
+            .and(predicate::str::contains("Delta size: +0 B"))
             .and(predicate::str::contains("Delta objects: +0")),
     );
 }
@@ -3883,4 +3883,20 @@ fn test_invalid_config_file_shows_error() {
     cmd.assert()
         .failure()
         .stderr(predicate::str::contains("TOML").or(predicate::str::contains("config")));
+}
+
+#[test]
+fn text_reports_do_not_round_small_sizes_to_zero() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let (mut command, _sandbox) = cli_command();
+    let output = command
+        .args(["analyze"])
+        .arg(fixture.path())
+        .args(["--top-instances", "--strings", "--threads", "--collections"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("0.00 MB"), "{text}");
+    assert!(text.contains(" B "), "{text}");
 }

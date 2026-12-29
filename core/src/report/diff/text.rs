@@ -1,3 +1,4 @@
+use crate::report::format_size;
 use std::fmt::Write as _;
 
 use crate::{
@@ -18,7 +19,7 @@ pub fn render_text(diff: &HeapDiff) -> String {
         out,
         "  Delta size: {}",
         diff.delta_bytes
-            .map_or_else(|| "not available".into(), format_signed_megabytes)
+            .map_or_else(|| "not available".into(), format_signed_size)
     );
     let _ = writeln!(
         out,
@@ -33,15 +34,13 @@ pub fn render_text(diff: &HeapDiff) -> String {
         let _ = writeln!(out, "  Top changes:");
         for entry in &diff.changed_classes {
             let delta = entry.after_bytes as i64 - entry.before_bytes as i64;
-            let before_mb = entry.before_bytes as f64 / (1024.0 * 1024.0);
-            let after_mb = entry.after_bytes as f64 / (1024.0 * 1024.0);
             let _ = writeln!(
                 out,
-                "    - {}: {} (before {:.2} MB -> after {:.2} MB)",
+                "    - {}: {} (before {} -> after {})",
                 entry.name,
-                format_signed_megabytes(delta),
-                before_mb,
-                after_mb
+                format_signed_size(delta),
+                format_size(entry.before_bytes),
+                format_size(entry.after_bytes)
             );
         }
     }
@@ -74,11 +73,11 @@ fn render_class_diff_table(class_diff: &[ClassLevelDelta]) -> String {
                 entry.class_name.clone(),
                 format_signed_count(instance_delta),
                 format!(
-                    "{:.2} -> {:.2} MB",
-                    entry.before_shallow_bytes as f64 / (1024.0 * 1024.0),
-                    entry.after_shallow_bytes as f64 / (1024.0 * 1024.0)
+                    "{} -> {}",
+                    format_size(entry.before_shallow_bytes),
+                    format_size(entry.after_shallow_bytes)
                 ),
-                format_signed_megabytes(retained_delta),
+                format_signed_size(retained_delta),
             ]
         })
         .collect();
@@ -219,8 +218,9 @@ fn leak_severity_label(severity: LeakSeverity) -> &'static str {
     }
 }
 
-fn format_signed_megabytes(delta_bytes: i64) -> String {
-    format!("{:+.2} MB", delta_bytes as f64 / (1024.0 * 1024.0))
+fn format_signed_size(delta_bytes: i64) -> String {
+    let sign = if delta_bytes < 0 { '-' } else { '+' };
+    format!("{sign}{}", format_size(delta_bytes.unsigned_abs()))
 }
 
 fn format_signed_count(delta: i64) -> String {

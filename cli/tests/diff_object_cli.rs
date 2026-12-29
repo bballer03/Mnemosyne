@@ -491,7 +491,7 @@ fn default_mode_class_text_byte_identical_to_v030() {
     let fixture = write_fixture(&build_simple_fixture());
     let fixture_path = path_arg(fixture.path());
     let expected = format!(
-        "Heap diff: {fixture_path} -> {fixture_path}\n  Delta size: +0.00 MB\n  Delta objects: +0\n  No dominant class or record shifts detected.\n"
+        "Heap diff: {fixture_path} -> {fixture_path}\n  Delta size: +0 B\n  Delta objects: +0\n  No dominant class or record shifts detected.\n"
     );
 
     let (mut cmd, _sandbox) = cli_command();
