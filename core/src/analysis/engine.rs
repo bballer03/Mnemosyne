@@ -351,7 +351,7 @@ fn assemble_graph_backed_analysis(
     ensure_not_cancelled(observer)?;
     let histogram = Some(build_histogram(obj_graph, request.histogram_group_by));
     ensure_not_cancelled(observer)?;
-    let unreachable = Some(obj_graph.unreachable.clone());
+    let unreachable = Some(obj_graph.unreachable().clone());
     ensure_not_cancelled(observer)?;
     let thread_report = request
         .enable_threads
@@ -1034,7 +1034,7 @@ fn try_build_dominator_controlled(
         observer,
     ) {
         Ok(graph) => {
-            if graph.objects.is_empty() {
+            if graph.object_count() == 0 {
                 return empty();
             }
             ensure_not_cancelled(observer)?;
@@ -1498,7 +1498,7 @@ mod tests {
             normalized_analysis_bytes(&response),
             normalized_analysis_bytes(&response_with_graph)
         );
-        assert!(!graph.objects.is_empty());
+        assert!(graph.object_count() > 0);
         assert!(dom.node_count() > 0);
         assert_eq!(response_with_graph.graph.node_count, dom.node_count());
     }

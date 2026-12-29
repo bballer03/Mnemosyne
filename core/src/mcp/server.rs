@@ -1489,12 +1489,7 @@ fn serialize_overview_summary(summary: crate::hprof::OverviewSummary) -> CoreRes
 /// `ProvenanceKind::Partial` marker so a caller cannot mistake this for the
 /// real by-file `HeapSummary`.
 fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
-    let total_shallow_size_bytes: u64 = payload
-        .object_graph
-        .objects
-        .values()
-        .map(|obj| obj.shallow_size)
-        .sum();
+    let total_shallow_size_bytes: u64 = payload.object_graph.total_shallow_size();
 
     let provenance = vec![crate::analysis::ProvenanceMarker::new(
         crate::analysis::ProvenanceKind::Partial,

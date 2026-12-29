@@ -11,6 +11,7 @@
 //! byte-identical to pre-M8-Slice-8.B — enforced here by asserting the
 //! `referrer_report` key is entirely absent from the serialized JSON.
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::{analyze_by_referrer, analyze_heap, AnalyzeRequest, LeakDetectionOptions},
     config::AppConfig,
@@ -21,36 +22,30 @@ use std::io::Write;
 use tempfile::NamedTempFile;
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, references: &[u64]) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -98,7 +93,7 @@ fn hot_object_ranks_first_with_correct_referrer_class_grouping() {
 
     let report = analyze_by_referrer(&graph, Some(&dominator), 10);
 
-    assert_eq!(report.total_objects_considered, graph.objects.len());
+    assert_eq!(report.total_objects_considered, graph.object_count());
     let hot = report
         .entries
         .first()
@@ -125,7 +120,7 @@ fn top_n_zero_returns_empty_entries_but_reports_total_considered() {
     let report = analyze_by_referrer(&graph, Some(&dominator), 0);
 
     assert!(report.entries.is_empty());
-    assert_eq!(report.total_objects_considered, graph.objects.len());
+    assert_eq!(report.total_objects_considered, graph.object_count());
 }
 
 /// Build a minimal but real HPROF-backed fixture via the shared

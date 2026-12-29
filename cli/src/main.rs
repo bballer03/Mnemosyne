@@ -45,6 +45,7 @@ use console::{style, StyledObject};
 mod config_loader;
 use config_loader::{load_app_config, ConfigOrigin, LoadedConfig};
 use indicatif::{ProgressBar, ProgressStyle};
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::{
         analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
@@ -1435,7 +1436,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         let result = match (&args.object_id, &args.by_class) {
             (Some(object_id), None) => {
                 let target_id =
-                    parse_inspect_object_id(object_id).filter(|id| graph.objects.contains_key(id));
+                    parse_inspect_object_id(object_id).filter(|id| graph.object(*id).is_some());
                 let Some(target_id) = target_id else {
                     finish_spinner(&pb, "GC path trace failed.");
                     exit_gc_path_with_error(CoreError::Unsupported(format!(
@@ -1509,7 +1510,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         .object_id
         .clone()
         .ok_or_else(|| anyhow::anyhow!("--object-id is required"))?;
-    let target_id = parse_inspect_object_id(&object_id).filter(|id| graph.objects.contains_key(id));
+    let target_id = parse_inspect_object_id(&object_id).filter(|id| graph.object(*id).is_some());
     let Some(target_id) = target_id else {
         finish_spinner(&pb, "GC path trace failed.");
         exit_gc_path_with_error(CoreError::Unsupported(format!(
@@ -1636,7 +1637,7 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
     };
 
     let target_id =
-        parse_inspect_object_id(&args.object_id).filter(|id| graph.objects.contains_key(id));
+        parse_inspect_object_id(&args.object_id).filter(|id| graph.object(*id).is_some());
 
     let inspection = target_id
         .and_then(|id| inspect_object(&graph, Some(&dominator), id, args.retain_field_data));

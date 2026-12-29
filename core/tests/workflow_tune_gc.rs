@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::inspect_threads,
     graph::build_dominator_tree,
@@ -66,7 +67,7 @@ fn independent_root_kind_breakdown(heap: &str) -> BTreeMap<GcRootKind, (usize, u
     let dominator = build_dominator_tree(&graph);
 
     let mut totals: BTreeMap<GcRootKind, (usize, u64)> = BTreeMap::new();
-    for root in &graph.gc_roots {
+    for root in graph.gc_roots() {
         let kind = classify_root_kind(&root.root_type);
         let entry = totals.entry(kind).or_insert((0, 0));
         entry.0 += 1;
@@ -223,7 +224,7 @@ async fn top_retainers_output_matches_direct_dominator_top_retained_call() {
     assert_eq!(workflow_top_retainers.len(), direct_top.len());
     for (entry, (object_id, retained_bytes)) in workflow_top_retainers.iter().zip(direct_top.iter())
     {
-        let width = graph.identifier_size as usize * 2;
+        let width = graph.identifier_size() as usize * 2;
         assert_eq!(
             entry["object_id"].as_str().unwrap(),
             format!("0x{object_id:0width$X}")

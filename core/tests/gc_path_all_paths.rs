@@ -12,36 +12,30 @@ fn make_graph() -> ObjectGraph {
 }
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, references: &[u64]) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });

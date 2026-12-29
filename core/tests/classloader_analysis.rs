@@ -21,18 +21,15 @@ fn add_class(
     class_loader_id: ObjectId,
     fields: Vec<FieldDescriptor>,
 ) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id,
-            class_loader_id,
-            instance_size: 0,
-            name: Some(name.into()),
-            instance_fields: fields,
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id,
+        class_loader_id,
+        instance_size: 0,
+        name: Some(name.into()),
+        instance_fields: fields,
+        static_references: Vec::new(),
+    });
 }
 
 fn build_classloader_graph() -> ObjectGraph {
@@ -61,55 +58,43 @@ fn build_classloader_graph() -> ObjectGraph {
     add_class(&mut graph, 100, 1, "com.example.PluginA", 5000, Vec::new());
     add_class(&mut graph, 101, 1, "com.example.PluginB", 5000, Vec::new());
 
-    graph.objects.insert(
-        5000,
-        HeapObject {
-            id: 5000,
-            class_id: 3,
-            shallow_size: 64,
-            references: vec![10, 11, 12],
-            field_data: ref_bytes(0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 5000,
+        class_id: 3,
+        shallow_size: 64,
+        references: vec![10, 11, 12],
+        field_data: ref_bytes(0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 5000,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        10,
-        HeapObject {
-            id: 10,
-            class_id: 100,
-            shallow_size: 128,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.objects.insert(
-        11,
-        HeapObject {
-            id: 11,
-            class_id: 100,
-            shallow_size: 64,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.objects.insert(
-        12,
-        HeapObject {
-            id: 12,
-            class_id: 101,
-            shallow_size: 256,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 10,
+        class_id: 100,
+        shallow_size: 128,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_object(HeapObject {
+        id: 11,
+        class_id: 100,
+        shallow_size: 64,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_object(HeapObject {
+        id: 12,
+        class_id: 101,
+        shallow_size: 256,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 
     graph
 }
@@ -146,44 +131,35 @@ fn build_leaky_classloader_graph() -> ObjectGraph {
         Vec::new(),
     );
 
-    graph.objects.insert(
-        7000,
-        HeapObject {
-            id: 7000,
-            class_id: 3,
-            shallow_size: 64,
-            references: vec![20, 21],
-            field_data: ref_bytes(0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 7000,
+        class_id: 3,
+        shallow_size: 64,
+        references: vec![20, 21],
+        field_data: ref_bytes(0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 7000,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        20,
-        HeapObject {
-            id: 20,
-            class_id: 200,
-            shallow_size: 8 * 1024 * 1024,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.objects.insert(
-        21,
-        HeapObject {
-            id: 21,
-            class_id: 200,
-            shallow_size: 2 * 1024 * 1024,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 20,
+        class_id: 200,
+        shallow_size: 8 * 1024 * 1024,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_object(HeapObject {
+        id: 21,
+        class_id: 200,
+        shallow_size: 2 * 1024 * 1024,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 
     graph
 }

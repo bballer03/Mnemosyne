@@ -1,4 +1,5 @@
 use byteorder::{BigEndian, WriteBytesExt};
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     build_dominator_tree,
     hprof::{
@@ -51,18 +52,15 @@ fn add_class(
     name: &str,
     fields: Vec<FieldDescriptor>,
 ) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id,
-            class_loader_id: 0,
-            instance_size: 0,
-            name: Some(name.into()),
-            instance_fields: fields,
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id,
+        class_loader_id: 0,
+        instance_size: 0,
+        name: Some(name.into()),
+        instance_fields: fields,
+        static_references: Vec::new(),
+    });
 }
 
 fn add_string_object(
@@ -71,33 +69,27 @@ fn add_string_object(
     array_id: ObjectId,
     value: &str,
 ) {
-    graph.objects.insert(
-        array_id,
-        HeapObject {
-            id: array_id,
-            class_id: 0,
-            shallow_size: value.len() as u64,
-            references: Vec::new(),
-            field_data: value.as_bytes().to_vec(),
-            kind: ObjectKind::PrimitiveArray {
-                element_type: field_types::BYTE,
-                length: value.len() as u32,
-            },
+    graph.insert_object(HeapObject {
+        id: array_id,
+        class_id: 0,
+        shallow_size: value.len() as u64,
+        references: Vec::new(),
+        field_data: value.as_bytes().to_vec(),
+        kind: ObjectKind::PrimitiveArray {
+            element_type: field_types::BYTE,
+            length: value.len() as u32,
         },
-    );
+    });
 
-    graph.objects.insert(
-        string_id,
-        HeapObject {
-            id: string_id,
-            class_id: 2,
-            shallow_size: 24,
-            references: vec![array_id],
-            field_data: string_field_bytes(array_id, 0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: string_id,
+        class_id: 2,
+        shallow_size: 24,
+        references: vec![array_id],
+        field_data: string_field_bytes(array_id, 0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: string_id,
         root_type: GcRootType::StickyClass,
     });
@@ -112,18 +104,15 @@ fn add_user_object(graph: &mut ObjectGraph, user_id: ObjectId, name_id: ObjectId
         vec![name_id]
     };
 
-    graph.objects.insert(
-        user_id,
-        HeapObject {
-            id: user_id,
-            class_id: 3,
-            shallow_size: 32,
-            references,
-            field_data,
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: user_id,
+        class_id: 3,
+        shallow_size: 32,
+        references,
+        field_data,
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: user_id,
         root_type: GcRootType::StickyClass,
     });
@@ -199,35 +188,29 @@ fn node_projection_field_bytes(
 }
 
 fn add_projection_parent(graph: &mut ObjectGraph, object_id: ObjectId, class_id: ObjectId) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
 }
 
 fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u64) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id: 6,
-            shallow_size,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id: 6,
+        shallow_size,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_projection_node(
@@ -247,18 +230,15 @@ fn add_projection_node(
         references.push(payload_id);
     }
 
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 32,
-            references,
-            field_data: node_projection_field_bytes(parent_id, depth, count, payload_id),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 32,
+        references,
+        field_data: node_projection_field_bytes(parent_id, depth, count, payload_id),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -367,51 +347,42 @@ fn build_multi_hop_objects_graph() -> ObjectGraph {
     );
     add_class(&mut graph, 6, 1, "com.example.Payload", Vec::new());
 
-    graph.objects.insert(
-        0x2100,
-        HeapObject {
-            id: 0x2100,
-            class_id: 2,
-            shallow_size: 16,
-            references: vec![0x7000],
-            field_data: object_ref_bytes(0x7000),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x2100,
+        class_id: 2,
+        shallow_size: 16,
+        references: vec![0x7000],
+        field_data: object_ref_bytes(0x7000),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x2100,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        0x2300,
-        HeapObject {
-            id: 0x2300,
-            class_id: 2,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: object_ref_bytes(0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x2300,
+        class_id: 2,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: object_ref_bytes(0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x2300,
         root_type: GcRootType::StickyClass,
     });
 
     add_projection_payload(&mut graph, 0x6100, 64);
 
-    graph.objects.insert(
-        0x7000,
-        HeapObject {
-            id: 0x7000,
-            class_id: 7,
-            shallow_size: 16,
-            references: vec![0x6100],
-            field_data: object_ref_bytes(0x6100),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 0x7000,
+        class_id: 7,
+        shallow_size: 16,
+        references: vec![0x6100],
+        field_data: object_ref_bytes(0x6100),
+        kind: ObjectKind::Instance,
+    });
 
     add_projection_node(&mut graph, 0x4100, 4, 0x2100, 4, 1, 0x6100);
     add_projection_node(&mut graph, 0x4300, 4, 0x2300, 8, 3, 0);
@@ -420,17 +391,14 @@ fn build_multi_hop_objects_graph() -> ObjectGraph {
 }
 
 fn add_owner_object(graph: &mut ObjectGraph, object_id: ObjectId, class_id: ObjectId) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_gc_root_target(
@@ -439,17 +407,14 @@ fn add_gc_root_target(
     class_id: ObjectId,
     owner_id: ObjectId,
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 32,
-            references: vec![owner_id],
-            field_data: object_ref_bytes(owner_id),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 32,
+        references: vec![owner_id],
+        field_data: object_ref_bytes(owner_id),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn build_gc_root_path_query_graph() -> ObjectGraph {
@@ -477,34 +442,28 @@ fn build_gc_root_path_query_graph() -> ObjectGraph {
     add_class(&mut graph, 5, 1, "com.example.Owner", Vec::new());
     add_class(&mut graph, 6, 1, "com.example.OtherOwner", Vec::new());
 
-    graph.objects.insert(
-        0x7100,
-        HeapObject {
-            id: 0x7100,
-            class_id: 2,
-            shallow_size: 24,
-            references: vec![0x7200],
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.objects.insert(
-        0x7200,
-        HeapObject {
-            id: 0x7200,
-            class_id: 3,
-            shallow_size: 24,
-            references: vec![0x7300],
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 0x7100,
+        class_id: 2,
+        shallow_size: 24,
+        references: vec![0x7200],
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_object(HeapObject {
+        id: 0x7200,
+        class_id: 3,
+        shallow_size: 24,
+        references: vec![0x7300],
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
     add_owner_object(&mut graph, 0x7400, 5);
     add_owner_object(&mut graph, 0x7401, 6);
     add_gc_root_target(&mut graph, 0x7300, 4, 0x7400);
     add_gc_root_target(&mut graph, 0x7301, 4, 0x7401);
 
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 0x7100,
         root_type: GcRootType::JniGlobal,
     });
@@ -1386,7 +1345,7 @@ fn objects_projection_preserves_single_hop_self_reference() {
 
     // Node.parent -> self is a valid single-hop self-reference projection.
     let node_id = 0x4100u64;
-    let node = graph.objects.get_mut(&node_id).expect("node fixture");
+    let node = graph.object_mut(&node_id).expect("node fixture");
     node.field_data = node_projection_field_bytes(node_id, 4, 1, 0x6100);
     node.references = vec![node_id, 0x6100];
 
@@ -1412,13 +1371,11 @@ fn objects_projection_omits_rows_when_multi_hop_cycle_blocks_further_hops() {
 
     // ParentNode.link -> self: hop2 revisits before the final hop, so omit.
     graph
-        .objects
-        .get_mut(&0x2100)
+        .object_mut(&0x2100)
         .expect("parent fixture")
         .field_data = object_ref_bytes(0x2100);
     graph
-        .objects
-        .get_mut(&0x2100)
+        .object_mut(&0x2100)
         .expect("parent fixture")
         .references = vec![0x2100];
 
@@ -2167,19 +2124,16 @@ fn add_traversal_node(
     references: Vec<ObjectId>,
     is_gc_root: bool,
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references,
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references,
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
     if is_gc_root {
-        graph.gc_roots.push(GcRoot {
+        graph.insert_gc_root(GcRoot {
             object_id,
             root_type: GcRootType::StickyClass,
         });
@@ -2226,8 +2180,9 @@ fn outbounds_matches_direct_get_references_call() {
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
     let mut expected: Vec<CellValue> = graph
-        .get_references(1)
-        .into_iter()
+        .object(1)
+        .expect("object 1")
+        .references()
         .map(CellValue::Id)
         .collect();
     expected.sort_by_key(|cell| match cell {
@@ -2247,11 +2202,7 @@ fn inbounds_matches_direct_get_referrers_call() {
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
-    let mut expected: Vec<CellValue> = graph
-        .get_referrers(3)
-        .into_iter()
-        .map(CellValue::Id)
-        .collect();
+    let mut expected: Vec<CellValue> = graph.referrers(3).into_iter().map(CellValue::Id).collect();
     expected.sort_by_key(|cell| match cell {
         CellValue::Id(id) => *id,
         _ => unreachable!(),
@@ -2736,34 +2687,28 @@ fn build_multi_class_from_graph() -> ObjectGraph {
     add_user_object(&mut graph, 0x3000, 0, 1);
     add_user_object(&mut graph, 0x3001, 0, 2);
 
-    graph.objects.insert(
-        0x3100,
-        HeapObject {
-            id: 0x3100,
-            class_id: 4,
-            shallow_size: 24,
-            references: Vec::new(),
-            field_data: int_field_bytes(9),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x3100,
+        class_id: 4,
+        shallow_size: 24,
+        references: Vec::new(),
+        field_data: int_field_bytes(9),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x3100,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        0x3200,
-        HeapObject {
-            id: 0x3200,
-            class_id: 5,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x3200,
+        class_id: 5,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x3200,
         root_type: GcRootType::StickyClass,
     });

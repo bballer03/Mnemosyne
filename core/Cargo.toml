@@ -34,6 +34,8 @@ inferno = { version = "0.12", default-features = false, features = ["nameattr"] 
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
 
 [dev-dependencies]
+# Integration tests build graphs by hand.
+mnemosyne-core = { path = ".", features = ["test-fixtures"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 tempfile.workspace = true
 

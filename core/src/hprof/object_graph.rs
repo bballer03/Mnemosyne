@@ -17,42 +17,42 @@ pub type ClassId = u64;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectGraph {
     /// All heap objects indexed by their object ID.
-    pub objects: HashMap<ObjectId, HeapObject>,
+    pub(crate) objects: HashMap<ObjectId, HeapObject>,
 
     /// Class metadata indexed by class object ID.
-    pub classes: HashMap<ClassId, ClassInfo>,
+    pub(crate) classes: HashMap<ClassId, ClassInfo>,
 
     /// GC root entries — objects directly reachable from the VM root set.
-    pub gc_roots: Vec<GcRoot>,
+    pub(crate) gc_roots: Vec<GcRoot>,
 
     /// String table: HPROF string ID → string value.
     /// Used to resolve class names, field names, etc.
-    pub strings: HashMap<u64, String>,
+    pub(crate) strings: HashMap<u64, String>,
 
     /// LOAD_CLASS entries: class serial → (class_obj_id, name_string_id).
-    pub loaded_classes: HashMap<u32, LoadedClass>,
+    pub(crate) loaded_classes: HashMap<u32, LoadedClass>,
 
     /// Parsed STACK_TRACE records keyed by trace serial.
-    pub stack_traces: HashMap<u32, StackTrace>,
+    pub(crate) stack_traces: HashMap<u32, StackTrace>,
 
     /// Parsed STACK_FRAME records keyed by frame ID.
-    pub stack_frames: HashMap<ObjectId, StackFrame>,
+    pub(crate) stack_frames: HashMap<ObjectId, StackFrame>,
 
     /// The objects no GC root led to. They are gone from `objects` unless the
     /// parse was asked to keep them.
-    pub unreachable: UnreachableSet,
+    pub(crate) unreachable: UnreachableSet,
 
     /// The identifier size from the HPROF header (4 or 8 bytes).
-    pub identifier_size: u8,
+    pub(crate) identifier_size: u8,
 
     /// Bytes per reference on the dumping JVM's heap: the identifier size, or 4
     /// under compressed oops.
-    pub reference_size: u8,
+    pub(crate) reference_size: u8,
 
     /// The byte order of UTF-16 text in `byte[]` strings. It is the dumping
     /// machine's, so little-endian unless the dump says otherwise. `char[]`
     /// elements are always big-endian, like the rest of the file.
-    pub utf16_big_endian: bool,
+    pub(crate) utf16_big_endian: bool,
 }
 
 /// A single heap object (instance, object array, or primitive array).
@@ -402,14 +402,53 @@ impl ObjectGraph {
         }
     }
 
+    /// Add an object, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_object(&mut self, object: HeapObject) {
+        self.objects.insert(object.id, object);
+    }
+
+    /// Add a class, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_class(&mut self, class: ClassInfo) {
+        self.classes.insert(class.class_obj_id, class);
+    }
+
+    /// Change an object, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn object_mut(&mut self, id: &ObjectId) -> Option<&mut HeapObject> {
+        self.objects.get_mut(id)
+    }
+
+    /// Add a stack trace, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_stack_trace(&mut self, trace: StackTrace) {
+        self.stack_traces.insert(trace.serial, trace);
+    }
+
+    /// Add a stack frame, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_stack_frame(&mut self, frame: StackFrame) {
+        self.stack_frames.insert(frame.frame_id, frame);
+    }
+
+    /// Add a GC root record, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_gc_root(&mut self, root: GcRoot) {
+        self.gc_roots.push(root);
+    }
+
     /// Resolve the fully-qualified class name for a given class ID.
-    pub fn class_name(&self, class_id: ClassId) -> Option<&str> {
+    pub(crate) fn class_name(&self, class_id: ClassId) -> Option<&str> {
         self.classes.get(&class_id)?.name.as_deref()
     }
 
     /// Everything that keeps alive from `object`: its class, then its fields,
     /// elements or (for a class object) superclass, loader and statics.
-    pub fn outgoing<'a>(&self, object: &'a HeapObject) -> impl Iterator<Item = ObjectId> + 'a {
+    pub(crate) fn outgoing<'a>(
+        &self,
+        object: &'a HeapObject,
+    ) -> impl Iterator<Item = ObjectId> + 'a {
         // Class id 0 means unknown; object 0 is the system class loader.
         (object.class_id != 0)
             .then_some(object.class_id)
@@ -420,7 +459,7 @@ impl ObjectGraph {
     /// The roots that reachability starts from. A thread's locals and stack
     /// entries are not among them: the thread object references them, so it
     /// dominates them. `gc_roots` still lists every record of the dump.
-    pub fn root_object_ids(&self) -> HashSet<ObjectId> {
+    pub(crate) fn root_object_ids(&self) -> HashSet<ObjectId> {
         self.root_records().map(|root| root.object_id).collect()
     }
 
@@ -454,7 +493,7 @@ impl ObjectGraph {
     /// Returns all objects that reference the given object ID.
     /// Note: this is O(n) over all objects. For frequent use,
     /// an inverted index should be built separately.
-    pub fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
+    pub(crate) fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
         self.objects
             .iter()
             .filter(|(_, obj)| obj.references.contains(&target))
@@ -463,32 +502,13 @@ impl ObjectGraph {
     }
 
     /// Returns the total number of objects in the graph.
-    pub fn object_count(&self) -> usize {
+    pub(crate) fn object_count(&self) -> usize {
         self.objects.len()
     }
 
     /// Returns the total shallow size of all objects.
-    pub fn total_shallow_size(&self) -> u64 {
+    pub(crate) fn total_shallow_size(&self) -> u64 {
         self.objects.values().map(|obj| obj.shallow_size).sum()
-    }
-
-    /// Look up a specific object by ID.
-    pub fn get_object(&self, id: ObjectId) -> Option<&HeapObject> {
-        self.objects.get(&id)
-    }
-
-    /// Returns the outgoing references (objects this object points to).
-    pub fn get_references(&self, id: ObjectId) -> Vec<ObjectId> {
-        self.objects
-            .get(&id)
-            .map(|obj| obj.references.clone())
-            .unwrap_or_default()
-    }
-
-    /// Returns objects that reference the given object ID.
-    /// Delegates to the existing `referrers()` method.
-    pub fn get_referrers(&self, id: ObjectId) -> Vec<ObjectId> {
-        self.referrers(id)
     }
 }
 
@@ -523,76 +543,6 @@ mod tests {
         bytes.push(1);
         bytes.extend_from_slice(&42i32.to_be_bytes());
         bytes
-    }
-
-    fn make_test_graph() -> ObjectGraph {
-        let mut graph = ObjectGraph::new(8);
-
-        graph.objects.insert(
-            1,
-            HeapObject {
-                id: 1,
-                class_id: 100,
-                shallow_size: 32,
-                references: vec![2, 3],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-        graph.objects.insert(
-            2,
-            HeapObject {
-                id: 2,
-                class_id: 100,
-                shallow_size: 16,
-                references: vec![3],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-        graph.objects.insert(
-            3,
-            HeapObject {
-                id: 3,
-                class_id: 100,
-                shallow_size: 8,
-                references: vec![],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-
-        graph
-    }
-
-    #[test]
-    fn get_object_returns_existing() {
-        let graph = make_test_graph();
-        let obj = graph.get_object(1).unwrap();
-        assert_eq!(obj.id, 1);
-        assert_eq!(obj.shallow_size, 32);
-        assert!(graph.get_object(999).is_none());
-    }
-
-    #[test]
-    fn get_references_returns_outgoing() {
-        let graph = make_test_graph();
-        let refs = graph.get_references(1);
-        assert_eq!(refs, vec![2, 3]);
-        let refs2 = graph.get_references(3);
-        assert!(refs2.is_empty());
-        let refs_missing = graph.get_references(999);
-        assert!(refs_missing.is_empty());
-    }
-
-    #[test]
-    fn get_referrers_returns_incoming() {
-        let graph = make_test_graph();
-        let mut referrers = graph.get_referrers(3);
-        referrers.sort();
-        assert_eq!(referrers, vec![1, 2]);
-        let referrers1 = graph.get_referrers(1);
-        assert!(referrers1.is_empty());
     }
 
     #[test]

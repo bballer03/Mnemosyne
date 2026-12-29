@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q40 (2026-12-30) The library no longer shows the parsed structures (P1-05)
+**Choice:** `ObjectGraph`'s fields and reading methods are private to
+`mnemosyne-core`. Other crates read through the `Snapshot` trait. This breaks
+library code that used them; CLI, MCP and desktop behave as before.
+**Reason:** the row asks for it, and P1-01 replaces these structures. To undo,
+make the fields public again. The next release should say the library changed.
+Answer:
+
 ## Q39 (2026-12-30) Index layout and the split of P1-01
 **Choice:** layout B: the parser writes each index array to disk as soon as it
 is made and reads it back only for the step that needs it (A keeps them all in

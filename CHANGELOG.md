@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Library (`mnemosyne-core`): the fields of `ObjectGraph` and its reading
+  methods are private. Read a parsed heap through the `snapshot::Snapshot`
+  trait. `get_object`, `get_references` and `get_referrers` are gone.
 - `--classloaders` no longer counts classes of unreachable class loaders, so a
   class with one live copy is not called a duplicate. It lists every loader:
   `<bootstrap>` (object id 0) and loaders without classes too. Duplicate classes

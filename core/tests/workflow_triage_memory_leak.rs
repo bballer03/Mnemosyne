@@ -19,6 +19,7 @@
 //!    `leak_id`, advancing a completed workflow, and starting an
 //!    unimplemented workflow kind all return clear, structured errors.
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::{
         analyze_by_referrer, detect_leaks, LeakDetectionOptions, LeakInsight, LeakSeverity,
@@ -225,7 +226,7 @@ async fn investigate_suspect_output_matches_direct_gc_path_and_referrer_calls() 
     let graph = parse_hprof_file_with_options(&heap, ParseOptions::default()).unwrap();
     let dominator = build_dominator_tree(&graph);
     let direct_referrer_report =
-        analyze_by_referrer(&graph, Some(&dominator), graph.objects.len().max(1));
+        analyze_by_referrer(&graph, Some(&dominator), graph.object_count().max(1));
     let direct_matching_entries: Vec<_> = direct_referrer_report
         .entries
         .into_iter()

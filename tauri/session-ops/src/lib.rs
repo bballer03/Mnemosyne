@@ -26,6 +26,7 @@ use mnemosyne_core::{
         DEFAULT_SESSION_HISTORY, HARD_MAX_SESSION_HISTORY, MCP_SESSION_VERSION,
     },
     resolve_live_instances_by_class,
+    snapshot::Snapshot,
     snapshot::{SnapshotManifest, SnapshotStore},
     workflow::{self, WorkflowDescription, WorkflowKind, WorkflowState, WorkflowStore},
     AllPathsRequest, AnalysisMode, AppConfig, DominatorTree, GcPathResult, HistogramGroupBy,
@@ -140,12 +141,12 @@ pub fn list_class_instances_for_session(
     let mut matching_ids = resolve_live_instances_by_class(graph, class_key);
     matching_ids.sort_unstable_by(|left_id, right_id| {
         let left_shallow = graph
-            .get_object(*left_id)
-            .map(|object| object.shallow_size)
+            .object(*left_id)
+            .map(|object| object.shallow_size())
             .unwrap_or(0);
         let right_shallow = graph
-            .get_object(*right_id)
-            .map(|object| object.shallow_size)
+            .object(*right_id)
+            .map(|object| object.shallow_size())
             .unwrap_or(0);
 
         dominator
@@ -161,20 +162,18 @@ pub fn list_class_instances_for_session(
         .skip(offset)
         .take(limit)
         .filter_map(|object_id| {
-            graph
-                .get_object(object_id)
-                .map(|object| ClassInstanceEntry {
-                    object_id: format!(
-                        "0x{object_id:0width$X}",
-                        width = usize::from(graph.identifier_size) * 2
-                    ),
-                    class_name: graph
-                        .class_name(object.class_id)
-                        .map(|name| name.replace('/', "."))
-                        .unwrap_or_else(|| "<unknown>".to_string()),
-                    shallow_size: object.shallow_size,
-                    retained_size: dominator.retained_size(object_id),
-                })
+            graph.object(object_id).map(|object| ClassInstanceEntry {
+                object_id: format!(
+                    "0x{object_id:0width$X}",
+                    width = usize::from(graph.identifier_size()) * 2
+                ),
+                class_name: graph
+                    .class_name(object.class_id())
+                    .map(|name| name.replace('/', "."))
+                    .unwrap_or_else(|| "<unknown>".to_string()),
+                shallow_size: object.shallow_size(),
+                retained_size: dominator.retained_size(object_id),
+            })
         })
         .collect::<Vec<_>>();
     let returned = instances.len();
@@ -220,7 +219,7 @@ pub fn dominator_children_for_session(
         .dominated_by(parent_id)
         .iter()
         .copied()
-        .filter(|object_id| graph.get_object(*object_id).is_some())
+        .filter(|object_id| graph.object(*object_id).is_some())
         .filter(|object_id| dominator.retained_size(*object_id) >= min_retained_bytes)
         .collect::<Vec<_>>();
     child_ids.sort_unstable_by(|left_id, right_id| {
@@ -236,19 +235,19 @@ pub fn dominator_children_for_session(
         .skip(offset)
         .take(limit)
         .filter_map(|object_id| {
-            graph.get_object(object_id).map(|object| {
+            graph.object(object_id).map(|object| {
                 let has_children = !dominator.dominated_by(object_id).is_empty();
                 let dominated_count = dominated_descendant_count(dominator, object_id);
                 DominatorChildEntry {
                     object_id: format!(
                         "0x{object_id:0width$X}",
-                        width = usize::from(graph.identifier_size) * 2
+                        width = usize::from(graph.identifier_size()) * 2
                     ),
                     class_name: graph
-                        .class_name(object.class_id)
+                        .class_name(object.class_id())
                         .map(|name| name.replace('/', "."))
                         .unwrap_or_else(|| "<unknown>".to_string()),
-                    shallow_size: object.shallow_size,
+                    shallow_size: object.shallow_size(),
                     retained_size: dominator.retained_size(object_id),
                     dominated_count,
                     has_children,
@@ -297,9 +296,8 @@ pub fn replace_session_analysis(
 
 pub fn graph_has_field_data(graph: &mnemosyne_core::hprof::ObjectGraph) -> bool {
     graph
-        .objects
-        .values()
-        .any(|object| !object.field_data.is_empty())
+        .objects()
+        .any(|object| !object.field_data().is_empty())
 }
 
 /// Session coordinates captured before an out-of-lock field-data reparse.
@@ -367,7 +365,7 @@ pub fn inspect_object_for_session_controlled(
     observer: &dyn OperationObserver,
 ) -> Result<ObjectInspection, String> {
     let target_id = parse_inspect_object_id(object_id)
-        .filter(|id| graph.objects.contains_key(id))
+        .filter(|id| graph.object(*id).is_some())
         .ok_or_else(|| inspect_object_id_not_found(object_id, heap_path))?;
 
     let dominator =
@@ -1154,28 +1152,28 @@ mod tests {
         child: Option<(u64, u64)>,
     ) {
         let mut object = graph
-            .get_object(0x1000)
+            .object_mut(&0x1000)
             .expect("fixture BigCache object")
             .clone();
         object.id = object_id;
         object.shallow_size = shallow_size;
         object.references = child.iter().map(|(id, _)| *id).collect();
-        graph.objects.insert(object_id, object);
+        graph.insert_object(object);
 
         if let Some((child_id, child_size)) = child {
             let mut child_object = graph
-                .get_object(0x2000)
+                .object_mut(&0x2000)
                 .expect("fixture Object child")
                 .clone();
             child_object.id = child_id;
             child_object.shallow_size = child_size;
             child_object.references.clear();
-            graph.objects.insert(child_id, child_object);
+            graph.insert_object(child_object);
         }
 
-        let mut root = graph.gc_roots[0].clone();
+        let mut root = graph.gc_roots()[0].clone();
         root.object_id = object_id;
-        graph.gc_roots.push(root);
+        graph.insert_gc_root(root);
     }
 
     #[test]
@@ -1183,11 +1181,7 @@ mod tests {
         let mut graph = graph_fixture();
         // Make the fixture's own instance (and its child) the smallest.
         for id in [0x1000, 0x2000] {
-            graph
-                .objects
-                .get_mut(&id)
-                .expect("fixture object")
-                .shallow_size = 4;
+            graph.object_mut(&id).expect("fixture object").shallow_size = 4;
         }
         add_rooted_big_cache(&mut graph, 0x3000, 16, None);
         add_rooted_big_cache(&mut graph, 0x4000, 8, Some((0x4100, 16)));
@@ -1328,16 +1322,15 @@ mod tests {
         let mut graph = graph_fixture();
         add_rooted_big_cache(&mut graph, 0x3000, 16, Some((0x3100, 32)));
         let mut grandchild = graph
-            .get_object(0x2000)
+            .object_mut(&0x2000)
             .expect("fixture Object child")
             .clone();
         grandchild.id = 0x3200;
         grandchild.shallow_size = 8;
         grandchild.references.clear();
-        graph.objects.insert(0x3200, grandchild);
+        graph.insert_object(grandchild);
         graph
-            .objects
-            .get_mut(&0x3100)
+            .object_mut(&0x3100)
             .expect("child must exist")
             .references = vec![0x3200];
         let dominator = build_dominator_tree(&graph);
@@ -1898,7 +1891,7 @@ mod tests {
             assert_eq!(manifest.heap_sha256, saved.heap_sha256);
             assert_eq!(manifest.heap_path, heap_path);
             assert_eq!(loaded_graph.object_count(), graph.object_count());
-            assert_eq!(loaded_graph.classes.len(), graph.classes.len());
+            assert_eq!(loaded_graph.class_count(), graph.class_count());
             assert_eq!(manifest.object_count, graph.object_count());
         }
 

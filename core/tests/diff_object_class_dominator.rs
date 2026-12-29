@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     build_dominator_tree,
     diff::object::engine::diff_object_graphs,
@@ -12,18 +13,15 @@ fn make_graph() -> ObjectGraph {
 }
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(
@@ -33,21 +31,18 @@ fn add_object(
     shallow_size: u64,
     references: &[u64],
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -128,7 +123,7 @@ fn collision_rate(graph: &ObjectGraph, strategy: IdentityStrategy, bucket_bits: 
     let dom = build_dominator_tree(graph);
     let mut counts = HashMap::new();
 
-    for &obj_id in graph.objects.keys() {
+    for obj_id in graph.objects().map(|o| o.id()) {
         let fingerprint = ObjectFingerprint::build(graph, &dom, obj_id, strategy, bucket_bits)
             .expect("fingerprint should build");
         *counts.entry(fingerprint).or_insert(0_u64) += 1;

@@ -5,7 +5,7 @@ use std::sync::{
 };
 
 use mnemosyne_core::graph::build_dominator_tree_controlled;
-use mnemosyne_core::snapshot::SnapshotManifest;
+use mnemosyne_core::snapshot::{Snapshot, SnapshotManifest};
 use mnemosyne_core::workflow::WorkflowDescription;
 use mnemosyne_core::{
     analysis::{
@@ -1176,8 +1176,8 @@ async fn load_heap_internal(
         display_name: display_name_for_path(&path),
         source_id,
         object_count: graph.object_count(),
-        class_count: graph.classes.len(),
-        gc_root_count: graph.gc_roots.len(),
+        class_count: graph.class_count(),
+        gc_root_count: graph.gc_roots().len(),
     };
 
     emit_indeterminate(&observer, OperationPhase::Committing, started);
@@ -1271,13 +1271,14 @@ pub async fn get_references(
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
         let references = graph
-            .get_references(object_id_num)
+            .object(object_id_num)
             .into_iter()
+            .flat_map(|object| object.references())
             .map(|id| build_reference_entry(&graph, id))
             .collect();
 
         Ok(ObjectReferencesResult {
-            object_id: format_object_id(object_id_num, graph.identifier_size as usize),
+            object_id: format_object_id(object_id_num, graph.identifier_size() as usize),
             references,
         })
     })
@@ -1295,13 +1296,13 @@ pub async fn get_referrers(
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
         let referrers = graph
-            .get_referrers(object_id_num)
+            .referrers(object_id_num)
             .into_iter()
             .map(|id| build_reference_entry(&graph, id))
             .collect();
 
         Ok(ObjectReferrersResult {
-            object_id: format_object_id(object_id_num, graph.identifier_size as usize),
+            object_id: format_object_id(object_id_num, graph.identifier_size() as usize),
             referrers,
         })
     })
@@ -1338,7 +1339,7 @@ pub async fn query_heap(
                 .into_iter()
                 .map(|row| {
                     row.into_iter()
-                        .map(|cell| query_cell_to_value(cell, graph.identifier_size as usize))
+                        .map(|cell| query_cell_to_value(cell, graph.identifier_size() as usize))
                         .collect()
                 })
                 .collect(),
@@ -2245,15 +2246,15 @@ fn build_reference_entry(
     graph: &mnemosyne_core::hprof::ObjectGraph,
     object_id: u64,
 ) -> ObjectReferenceEntry {
-    let object = graph.get_object(object_id);
+    let object = graph.object(object_id);
     let class_name = object
-        .and_then(|object| graph.class_name(object.class_id))
+        .and_then(|object| graph.class_name(object.class_id()))
         .map(prettify_class_name)
         .unwrap_or_else(|| "<unknown>".to_string());
-    let shallow_size = object.map(|object| object.shallow_size).unwrap_or(0);
+    let shallow_size = object.map(|object| object.shallow_size()).unwrap_or(0);
 
     ObjectReferenceEntry {
-        object_id: format_object_id(object_id, graph.identifier_size as usize),
+        object_id: format_object_id(object_id, graph.identifier_size() as usize),
         class_name,
         shallow_size,
         display_name: None,

@@ -15,6 +15,7 @@
 //! - `save` followed by `load` using the manifest's own `heap_sha256` as the
 //!   key works (the actual intended usage pattern).
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     graph::build_dominator_tree,
     hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectGraph, ObjectKind},
@@ -24,36 +25,30 @@ use std::io::Write;
 use tempfile::NamedTempFile;
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, references: &[u64]) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -107,13 +102,17 @@ fn assert_identical_query_results(
 ) {
     for id in [1u64, 2, 3, 4, 5, 9999 /* miss */] {
         assert_eq!(
-            original_graph.get_object(id).map(|o| o.id),
-            loaded_graph.get_object(id).map(|o| o.id),
+            original_graph.object(id).map(|o| o.id()),
+            loaded_graph.object(id).map(|o| o.id()),
             "get_object mismatch for id {id}"
         );
         assert_eq!(
-            original_graph.get_references(id),
-            loaded_graph.get_references(id),
+            original_graph
+                .object(id)
+                .map(|o| o.references().collect::<Vec<_>>()),
+            loaded_graph
+                .object(id)
+                .map(|o| o.references().collect::<Vec<_>>()),
             "get_references mismatch for id {id}"
         );
         // `get_referrers` is recomputed live by scanning `ObjectGraph.objects`
@@ -122,8 +121,8 @@ fn assert_identical_query_results(
         // copy even though their contents are identical. Compare as sorted
         // sets rather than ordered sequences -- order was never part of the
         // method's contract.
-        let mut original_referrers = original_graph.get_referrers(id);
-        let mut loaded_referrers = loaded_graph.get_referrers(id);
+        let mut original_referrers = original_graph.referrers(id);
+        let mut loaded_referrers = loaded_graph.referrers(id);
         original_referrers.sort_unstable();
         loaded_referrers.sort_unstable();
         assert_eq!(
@@ -168,7 +167,7 @@ fn save_load_round_trip_preserves_all_query_results() {
         .unwrap();
 
     assert_eq!(manifest.schema_version, SNAPSHOT_SCHEMA_VERSION);
-    assert_eq!(manifest.object_count, graph.objects.len());
+    assert_eq!(manifest.object_count, graph.object_count());
     assert!(!manifest.heap_sha256.is_empty());
 
     // The intended usage pattern: load by the manifest's own heap_sha256.
@@ -206,7 +205,7 @@ fn save_is_idempotent_for_the_same_heap_bytes() {
 
     assert_eq!(first.heap_sha256, second.heap_sha256);
     let loaded = store.load(&second.heap_sha256).unwrap();
-    assert_eq!(loaded.object_graph.objects.len(), graph.objects.len());
+    assert_eq!(loaded.object_graph.object_count(), graph.object_count());
 }
 
 #[test]
@@ -256,7 +255,7 @@ fn empty_graph_round_trips_through_snapshot_store() {
     assert_eq!(manifest.object_count, 0);
 
     let loaded = store.load(&manifest.heap_sha256).unwrap();
-    assert_eq!(loaded.object_graph.objects.len(), 0);
+    assert_eq!(loaded.object_graph.object_count(), 0);
     assert_eq!(loaded.dominator_tree.node_count(), 0);
     assert!(loaded.dominator_tree.top_retained(10).is_empty());
 }

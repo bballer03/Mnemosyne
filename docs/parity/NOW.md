@@ -1,21 +1,23 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-05 (what is left of it), P1-01 (the rest of it), P1-02
+**Next three rows:** P1-01 (the rest of it: layout B under Snapshot; split it first), P1-02, P1-03
 **Blocked:** none
 
 ## Last session
-- P1-21 and P1-22 verified: OQL, diffs, dominators, metrics, GC paths, flame graphs and workflows read through `Snapshot`. 18 dumps equal in both modes, outputs unchanged, Rust 902, session 58, clippy (stable and 1.101) and fmt pass.
-- Fixed on the way, to get exact comparisons: P1-23 (object diff) and P1-24 (gc-path) picked at random from hash order.
-- Left for P1-05: CLI, MCP and desktop; then make `ObjectGraph` fields private to the parser, the snapshot cache and the API (engine.rs, plugins and workflows still hold the graph and pass it on).
-- Before and after checks for P1-05: target/p1-20, p1-21 and p1-22 each have `capture.sh BIN OUTDIR` (analyze; OQL and diff; flame graphs, gc-path, histograms). p1-20 and p1-22 need their canon.py, p1-21 is compared with `diff -r`.
-- Both diff.py modes side by side with `--jobs 3` take about 7 minutes.
+- P1-05 verified: `ObjectGraph` fields and reading methods are private to core; CLI, desktop and tests use `Snapshot` (Q40). 18 dumps equal in both modes, outputs unchanged, Rust 899, session 58, UI, clippy (stable and 1.101) and fmt pass.
+- For P1-01: `Object` wraps `&HeapObject`, and `ObjectId` is an address. Both sit behind `core/src/snapshot/api.rs`. Core code outside hprof/ can still reach the fields, so search before changing them; graph/metrics.rs handle_unreachable is part of the parse and does.
+- Tests build graphs with `insert_object`, `insert_class`, `insert_gc_root` (feature `test-fixtures`).
+- `cargo fmt --all` on the tauri manifest rewrites tauri/src/logging/log_redact.rs; revert that file.
 
 ## Earlier
+- P1-21 to P1-24 verified: OQL, diffs, dominators, metrics, GC paths, flame graphs and workflows read through `Snapshot`; object diff and gc-path are stable between runs.
+- Before and after output checks: target/p1-05, p1-21, p1-22 each have `capture.sh BIN OUTDIR`; p1-22/canon.py compares (p1-21 with `diff -r`). The 18 dump names are in target/p1-05/dumps.txt.
+- Both diff.py modes side by side with `--jobs 3` take under 10 minutes.
 - P1-05 is split: P1-20, P1-21, P1-22, P1-05. Add `Snapshot` methods only when a row calls them.
 - P1-01 decided (Q39): index arrays are written to disk as made. It is split; P1-19 (dominator tree as arrays) is verified: 4540 to 3764 MB on a 5 M object dump.
 - What still costs memory: `ObjectGraph.objects`, one hash map entry and two Vecs per object. MAT needs 1253 MB for a 1 GB dump; we need 4.5 GB for 206 MB.
