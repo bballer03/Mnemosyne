@@ -119,6 +119,14 @@ fn edge_label(graph: &ObjectGraph, parent: u64, child: u64) -> Option<String> {
     field.or_else(|| (object.class_id == child).then(|| "<class>".into()))
 }
 
+/// The roots in the order a search starts from them: a set's own order differs
+/// from run to run, and with it the path found.
+fn sorted_roots(root_ids: &HashSet<u64>) -> VecDeque<u64> {
+    let mut roots: Vec<u64> = root_ids.iter().copied().collect();
+    roots.sort_unstable();
+    roots.into()
+}
+
 /// BFS on the full ObjectGraph from GC roots to the target object.
 fn trace_on_object_graph(
     graph: &ObjectGraph,
@@ -159,7 +167,7 @@ fn trace_on_object_graph(
     }
 
     // BFS from roots
-    let mut queue: VecDeque<u64> = root_ids.iter().copied().collect();
+    let mut queue = sorted_roots(&root_ids);
     let mut visited: HashSet<u64> = root_ids.clone();
     // child -> parent
     let mut parents: HashMap<u64, u64> = HashMap::new();
@@ -470,7 +478,7 @@ pub fn enumerate_gc_paths(
     // Forward multi-parent BFS: same shape as `trace_on_object_graph`, but
     // records every parent edge that reaches a node at its established
     // shortest depth, instead of only the first.
-    let mut queue: VecDeque<u64> = root_ids.iter().copied().collect();
+    let mut queue = sorted_roots(&root_ids);
     let mut visited: HashSet<u64> = root_ids.clone();
     let mut depths: HashMap<u64, usize> = root_ids.iter().map(|&r| (r, 0)).collect();
     let mut parents: ParentEdges = HashMap::new();
@@ -626,10 +634,43 @@ mod tests {
     };
     const BASIC_TYPE_OBJECT: u8 = 2;
     use super::*;
+    use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectKind};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
     const ID_SIZE: usize = 4;
+
+    #[test]
+    fn a_path_starts_from_the_lowest_of_equally_near_roots() {
+        let mut graph = ObjectGraph::new(8);
+        let roots: Vec<u64> = (10..30).collect();
+        for &id in &roots {
+            add_referrer(&mut graph, id, &[1]);
+            graph.gc_roots.push(GcRoot {
+                object_id: id,
+                root_type: GcRootType::StickyClass,
+            });
+        }
+        add_referrer(&mut graph, 1, &[]);
+
+        let path = find_gc_path_in_graph(&graph, "test", "1", None).unwrap();
+
+        assert_eq!(path.path[0].object_id, format_object_id(10, 8));
+    }
+
+    fn add_referrer(graph: &mut ObjectGraph, id: u64, references: &[u64]) {
+        graph.objects.insert(
+            id,
+            HeapObject {
+                id,
+                class_id: 0,
+                shallow_size: 16,
+                references: references.to_vec(),
+                field_data: Vec::new(),
+                kind: ObjectKind::Instance,
+            },
+        );
+    }
 
     #[test]
     fn a_dump_without_the_object_gives_no_path() {
