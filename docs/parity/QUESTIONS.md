@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q44 (2026-12-30) The parse cache changed format (P1-02)
+**Choice:** the cache is now `<sha256>.mnidx`, mapped on reopen, in the same
+directory as before. Old `.json` entries are not read, and the next save for the
+same dump deletes its old one. Schema version 2. New crates: `memmap2`,
+`bytemuck` (both can be used under Apache-2.0).
+**Reason:** JSON must be read whole into memory. To undo, revert the P1-02 commit.
+Not tried on Windows: there, saving over an index that another process has open
+can report an error after the new file is in place.
+Answer:
+
 ## Q43 (2026-12-30) Speed of analyze split from P1-01 (P1-28)
 **Choice:** P1-28 moves grouped retained sizes to object numbers (done). P1-01
 keeps the arrays on disk, the inbound arrays and the peak target.
