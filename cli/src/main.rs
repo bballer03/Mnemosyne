@@ -1025,10 +1025,18 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "{}",
                     bold_label(&format!(
-                        "Collection Report ({} collections):",
-                        collections.total_collections
+                        "Collection Report ({} HashMap, HashSet, ArrayList and ConcurrentHashMap \
+                         with capacity {} or more; subclasses are not counted):",
+                        collections.total_collections, collections.min_capacity
                     ))
                 );
+                if collections.unread_collections > 0 {
+                    println!(
+                        "  {} {} (left out of the numbers below)",
+                        bold_label("Size not available:"),
+                        collections.unread_collections
+                    );
+                }
                 println!(
                     "  {} {}",
                     bold_label("Total waste:"),
@@ -1038,6 +1046,11 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                     "  {} {}",
                     bold_label("Empty collections:"),
                     collections.empty_collections
+                );
+                println!(
+                    "  Listed: {} of the {} at most 25% full, most waste first.",
+                    collections.oversized_collections.len().min(10),
+                    collections.oversized_collections.len()
                 );
                 println!("{}", build_collection_table(collections));
             }

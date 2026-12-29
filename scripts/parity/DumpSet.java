@@ -11,6 +11,9 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -68,6 +71,59 @@ public final class DumpSet {
         static final LinkedList<Value> LINKED = new LinkedList<>(values(100));
         static final Object SHARED = new long[4096];
         static final Object[] SHARERS = {new Sharer(), new Sharer()};
+        /** Mostly empty collections, and ones never used. */
+        static final Object[] SPARSE = {
+            fill(new HashMap<>(2048), 10), sparseList(100, 5), sparseSet(512, 3),
+            new HashMap<>(), new ArrayList<>(), contended(),
+        };
+    }
+
+    static Map<Integer, Integer> fill(Map<Integer, Integer> map, int entries) {
+        for (int i = 0; i < entries; i++) {
+            map.put(i, i);
+        }
+        return map;
+    }
+
+    static List<Integer> sparseList(int capacity, int size) {
+        List<Integer> list = new ArrayList<>(capacity);
+        for (int i = 0; i < size; i++) {
+            list.add(i);
+        }
+        return list;
+    }
+
+    static Set<Integer> sparseSet(int capacity, int size) {
+        Set<Integer> set = new HashSet<>(capacity);
+        set.addAll(sparseList(size, size));
+        return set;
+    }
+
+    /** Written by many threads at once, so part of its size is in counterCells. */
+    static Map<Integer, Integer> contended() {
+        Map<Integer, Integer> map = new ConcurrentHashMap<>(10000);
+        Thread[] threads = new Thread[8];
+        for (int t = 0; t < threads.length; t++) {
+            int base = t * 100;
+            threads[t] = new Thread(() -> {
+                for (int i = 0; i < 100_000; i++) {
+                    map.put(-1 - base - i % 100, i);
+                    map.remove(-1 - base - i % 100);
+                }
+                for (int i = 0; i < 100; i++) {
+                    map.put(base + i, i);
+                }
+            });
+            threads[t].start();
+        }
+        try {
+            for (Thread thread : threads) {
+                thread.join();
+            }
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+        return map;
     }
 
     /** Two owners of one object: neither retains it. */

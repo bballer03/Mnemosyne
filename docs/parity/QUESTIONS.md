@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q23 (2026-12-29) ConcurrentHashMap size differs from MAT (P0-36)
+**Choice:** the size is `baseCount` plus `counterCells`, which is what `size()`
+returns. MAT's collection queries read `baseCount` alone and show too few
+entries for maps written by several threads. The collection report JSON (CLI and
+MCP) gains `min_capacity` and `unread_collections`. **Reason:** the MAT number
+is not the map's size; the new fields say what the other numbers leave out.
+Answer:
+
 ## Q22 (2026-12-29) Second phase 0 gate: NO-GO
 **Choice:** wrong values that are shown today (collection report, leak record
 counts, rounding to 0.00 MB), the `--by-referrer` hang and the failing harness

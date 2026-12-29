@@ -45,6 +45,10 @@ pub struct ObjectGraph {
     /// The identifier size from the HPROF header (4 or 8 bytes).
     pub identifier_size: u8,
 
+    /// Bytes per reference on the dumping JVM's heap: the identifier size, or 4
+    /// under compressed oops.
+    pub reference_size: u8,
+
     /// The byte order of UTF-16 text in `byte[]` strings. It is the dumping
     /// machine's, so little-endian unless the dump says otherwise. `char[]`
     /// elements are always big-endian, like the rest of the file.
@@ -393,6 +397,7 @@ impl ObjectGraph {
             stack_frames: HashMap::new(),
             unreachable: UnreachableSet::default(),
             identifier_size,
+            reference_size: identifier_size,
             utf16_big_endian: false,
         }
     }

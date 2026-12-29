@@ -501,6 +501,86 @@ def diff_threads(dump, report):
     return [] if expected == actual else [("total_thread_retained", expected, actual)]
 
 
+CHM = "java.util.concurrent.ConcurrentHashMap"
+
+
+def mat_table(dump, select):
+    return csv_rows(mat_query(dump, f'oql "{select}"'))
+
+
+def mat_elements(dump, array, select):
+    """`select` over what the array at this address refers to. MAT also gives a
+    row of empty values for the array's class."""
+    return mat_table(dump, f"SELECT {select} FROM OBJECTS ( SELECT OBJECTS outbounds(a) "
+                           f"FROM OBJECTS {hex(int(array))} a ) e")
+
+
+def diff_collections(dump, report, classes):
+    """[(what, MAT, ours)] for the collection report: how many there are, the
+    unused slots of each type times the reference size, and the size and capacity
+    of each one listed. The values come from the fields MAT reads. A
+    ConcurrentHashMap's size is what its size() returns, baseCount plus the
+    counterCells: MAT's own collection queries read baseCount alone.
+    None if the dump has none of these classes."""
+    found = report.get("collection_report")
+    if found is None:
+        return None
+    number = lambda text: 0 if text in ("", "null") else int(text, 0)
+    maps = {}  # type name -> {address: (size, capacity)}
+    backing = set()
+    if "java.util.HashSet" in classes:
+        rows = mat_table(dump, "SELECT s.@objectAddress, s.map.size, s.map.table.@length, "
+                               "s.map.@objectAddress FROM java.util.HashSet s")
+        maps["java.util.HashSet"] = {number(r[0]): (number(r[1]), number(r[2])) for r in rows}
+        backing = {number(r[3]) for r in rows}
+    for name, array in (("java.util.HashMap", "table"), ("java.util.ArrayList", "elementData")):
+        if name in classes:
+            rows = mat_table(dump, f"SELECT s.@objectAddress, s.size, s.{array}.@length FROM {name} s")
+            maps[name] = {number(r[0]): (number(r[1]), number(r[2]))
+                          for r in rows if number(r[0]) not in backing}
+    if CHM in classes:
+        # Java 8 and later load the Segment class but make none.
+        segmented = bool(classes.get(f"{CHM}$Segment", (0,))[0])
+        fields = "s.segments.@objectAddress" if segmented else \
+            "s.baseCount, s.table.@length, s.counterCells.@objectAddress"
+        maps[CHM] = {}
+        for address, *values in mat_table(dump, f"SELECT s.@objectAddress, {fields} FROM {CHM} s"):
+            if segmented:
+                parts = [(number(n), number(c)) for n, c, *_ in
+                         mat_elements(dump, values[0], "e.count, e.table.@length")]
+                size, capacity = map(sum, zip(*parts))
+            else:
+                base, capacity, cells = values[:3]
+                size, capacity = number(base), number(capacity)
+                if number(cells):
+                    size += sum(number(v[0]) for v in mat_elements(dump, cells, "e.value"))
+            maps[CHM][number(address)] = (max(size, 0), capacity)
+    if not maps:
+        return None
+    # The reference size, from the size MAT gives a large Object[].
+    length, used = next((number(n), number(u)) for n, u, *_ in mat_table(
+        dump, "SELECT a.@length, a.@usedHeapSize FROM java.lang.Object[] a WHERE a.@length > 64"))
+    reference = 4 if used < 24 + 6 * length else 8
+    rows = []
+    summary = found["summary_by_type"]
+    expected = {name: (len(all_), sum(max(c - n, 0) for n, c in all_.values()) * reference)
+                for name, all_ in maps.items() if all_}
+    for name, (count, waste) in expected.items():
+        ours = summary.get(name, {})
+        for what, mat, actual in (("count", count, ours.get("count")),
+                                  ("waste", waste, ours.get("total_waste"))):
+            if mat != actual:
+                rows.append((f"{name} {what}", mat, actual))
+    listed = {(c["collection_type"], c["object_id"]): (c["size"], c["capacity"])
+              for c in found["oversized_collections"]}
+    for name, all_ in maps.items():
+        for address, (size, capacity) in all_.items():
+            mat = (size, capacity) if capacity and size <= capacity / 4 else None
+            if mat != listed.get((name, address)):
+                rows.append((f"{name} {hex(address)} (size, capacity)", mat, listed.get((name, address))))
+    return rows
+
+
 def diff_reachable(mat, report):
     """[(class, MAT objects, our reachable objects)]."""
     ours = our_counts(report)
@@ -710,6 +790,7 @@ def compare_dump(source, dump, show):
 
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
+         "--collections", "--min-capacity", "0",
          *KEEP_OURS, "--output-file", str(out)], work / "mnemosyne.log")
     report, no_graph = without_graph(json.loads(out.read_text()))
 
@@ -738,6 +819,7 @@ def compare_dump(source, dump, show):
         ("class retained size", retained),
         ("thread retained total",
          None if no_graph or "java.lang.Thread" not in mat else diff_threads(dump, report)),
+        ("collections", None if no_graph else diff_collections(dump, report, mat)),
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
     ]

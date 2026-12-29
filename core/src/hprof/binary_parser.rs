@@ -981,6 +981,7 @@ fn set_shallow_sizes(state: &mut ParserState) {
     let id_size = state.graph.identifier_size;
     let pointer = u64::from(id_size);
     let reference = if state.compressed_oops { 4 } else { pointer };
+    state.graph.reference_size = reference as u8;
     let align = object_alignment(&state.graph);
     let header = pointer + reference;
     let width = |ty: u8| match ty {
