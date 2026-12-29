@@ -4,7 +4,9 @@ NEXT: BUILD phase=0
 # Now
 
 **Phase:** 0 Truth
-**Current row:** P0-20 (one used-heap size everywhere)
+**Current row:** P0-30 (from the owner: build, run the full comparison once, mark it verified)
+**After that:** P0-20 (one used-heap size everywhere)
+**Unfinished:** commit 4389623 holds the started work on the next row. Continue from it
 **Next three rows:** P0-21, P0-22, P0-23 (then P0-24)
 **Blocked:** none
 
