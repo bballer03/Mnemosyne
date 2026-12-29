@@ -6,6 +6,18 @@ pub mod renderer;
 pub use flamegraph::*;
 pub use renderer::*;
 
+/// `bytes / unit` for a `_mb` or `_gb` field: two decimals, or more when those
+/// would show a size that is not zero as `0.00`.
+pub(crate) fn in_unit(bytes: u64, unit: u64) -> String {
+    let value = bytes as f64 / unit as f64;
+    let decimals = if bytes == 0 || value >= 0.005 {
+        2
+    } else {
+        1 + (-value.log10().floor()) as usize
+    };
+    format!("{value:.decimals$}")
+}
+
 /// Byte size for text output: `48 B`, `1.20 KB`, `1.20 MB`, `1.20 GB`.
 /// A small size keeps its own unit, so it never prints as zero.
 pub fn format_size(bytes: u64) -> String {

@@ -3908,4 +3908,14 @@ fn text_reports_do_not_round_small_sizes_to_zero() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(!text.contains("0.00 MB"), "{text}");
     assert!(text.contains(" B "), "{text}");
+
+    for args in [&["parse"][..], &["analyze", "--format", "toon"][..]] {
+        let (mut command, _sandbox) = cli_command();
+        let output = command.args(args).arg(fixture.path()).output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for zero in ["0.00 GB", "0.00 MB", "_gb=0.00\n", "_mb=0.00\n"] {
+            assert!(!text.contains(zero), "{args:?}: {text}");
+        }
+    }
 }

@@ -1,5 +1,5 @@
 use super::engine::LeakInsight;
-use crate::report::format_size;
+use crate::report::{format_size, in_unit};
 use crate::{
     config::{AiConfig, AiMode, AiTaskDefinition, AiTaskKind},
     hprof::HeapSummary,
@@ -694,7 +694,7 @@ fn build_request_section(
             &mut body,
             4,
             "retained_mb",
-            format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
+            in_unit(leak.retained_size_bytes, 1 << 20),
         );
         push_kv(
             &mut body,
@@ -885,7 +885,7 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
                 &mut body,
                 4,
                 "retained_mb",
-                format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
+                in_unit(leak.retained_size_bytes, 1 << 20),
             );
             push_kv(
                 &mut body,
@@ -988,10 +988,6 @@ fn unescape_toon_value(input: &str) -> String {
         }
     }
     out
-}
-
-fn bytes_to_mb(bytes: u64) -> f64 {
-    bytes as f64 / (1024.0 * 1024.0)
 }
 
 fn retained_percent(retained: u64, total: u64) -> f64 {

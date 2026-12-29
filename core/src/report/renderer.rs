@@ -603,10 +603,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
         &mut doc,
         2,
         "size_gb",
-        bytes.map_or_else(
-            || "not available".into(),
-            |n| format!("{:.2}", n as f64 / (1024.0 * 1024.0 * 1024.0)),
-        ),
+        bytes.map_or_else(|| "not available".into(), |n| super::in_unit(n, 1 << 30)),
     );
     push_kv(&mut doc, 2, "graph_nodes", analysis.graph.node_count);
     push_kv(&mut doc, 2, "leak_count", analysis.leaks.len());
@@ -632,7 +629,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
                 &mut doc,
                 4,
                 "retained_mb",
-                format!("{:.2}", leak.retained_size_bytes as f64 / (1024.0 * 1024.0)),
+                super::in_unit(leak.retained_size_bytes, 1 << 20),
             );
             if let Some(shallow_size) = leak.shallow_size_bytes {
                 push_kv(&mut doc, 4, "shallow_bytes", shallow_size);
@@ -640,7 +637,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
                     &mut doc,
                     4,
                     "shallow_mb",
-                    format!("{:.2}", shallow_size as f64 / (1024.0 * 1024.0)),
+                    super::in_unit(shallow_size, 1 << 20),
                 );
             }
             if let Some(score) = leak.suspect_score {
