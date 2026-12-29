@@ -32,6 +32,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 REPO = Path(__file__).resolve().parents[2]
 MAT = Path(os.environ.get("MAT_HOME", REPO.parent / "mat-app")) / "ParseHeapDump.sh"
@@ -45,7 +46,9 @@ NO_ROWS = "OQLQuery$OQLTextResult"
 NO_LIMIT = 100_000_000
 # A file can hold several heap dumps and MAT reads one. We compare with its first.
 FIRST_SNAPSHOT = "#1"
-TOP = 10  # classes and dominator tree entries whose retained size is checked
+# How many of MAT's largest top-level objects the report has to list, and of its
+# largest classes get policy rules: ci-check walks the heap once for each rule.
+TOP = 10
 SHOWN = 15  # differences printed per section
 
 SAMPLE = 3  # instances of each class below whose field values are checked
@@ -163,13 +166,16 @@ def mat_sample(dump, query, size):
 
 
 def diff_fields(dump, classes):
-    """[(instance and field, MAT, ours)] for a few instances of FIELD_CHECKS."""
+    """[(instance and field, MAT, ours)] for a few instances of FIELD_CHECKS,
+    or None if the dump has no instance of those classes."""
     rows = []
+    compared = 0
     for name, fields in FIELD_CHECKS.items():
         if name not in classes:
             continue
         for row in mat_sample(dump, field_query(name, fields), SAMPLE):
             address = hex(int(row[0]))
+            compared += 1
             out = dump.parent / "inspect.json"
             with open(out, "w") as stdout:
                 status = subprocess.run(
@@ -193,7 +199,7 @@ def diff_fields(dump, classes):
                     actual = f"unreadable: {ours.get(key)!r}"
                 if expected != actual:
                     rows.append((f"{name} {address} {field}", expected, actual))
-    return rows
+    return rows if compared else None
 
 
 def java_text(text):
@@ -204,9 +210,10 @@ def java_text(text):
 
 
 def diff_strings(dump, classes):
-    """[(address, MAT, ours)] for every String whose text differs."""
+    """[(address, MAT, ours)] for every String whose text differs, or None if
+    the dump has no String."""
     if "java.lang.String" not in classes:
-        return []
+        return None
     text = mat_query(dump, 'oql "SELECT s.@objectAddress, toString(s) FROM java.lang.String s"')
     mat = {int(row[0]): java_text(row[1]) for row in csv_rows(text)}
     # A CSV cell is empty for "" and for null, so MAT is asked which have no array.
@@ -293,16 +300,55 @@ def diff_flame_roots(dump, kinds):
     return [(f"<gc-root:{k}>", "no such root", f"{found.count(k)} stacks") for k in extra]
 
 
-def our_oql_path(dump, name, address):
-    """(root kind, objects on the path) from OQL's @gcRootPath, for one object:
+# The values of GCRootInfo.getType() in MAT's API, as the names in MAT_ROOT_KINDS.
+MAT_ROOT_TYPES = {
+    1: "unknown", 2: "stickyclass", 4: "jnilocal", 8: "jniglobal", 16: "threadblock",
+    32: "monitorused", 64: "javaframe", 128: "nativestack", 256: "threadobject",
+    2048: "unreachable", 4096: "javaframe",
+}
+
+
+def diff_root_kinds(dump):
+    """[(address, MAT types, ours)] for every object MAT has as a root: ours has
+    no path to it but itself, from a type of root MAT gives it."""
+    columns = ", ".join(f"s.@GCRootInfo[{i}].getType()" for i in range(8))
+    text = mat_query(dump, f'oql "SELECT s.@objectAddress, {columns} FROM INSTANCEOF '
+                           'java.lang.Object s WHERE (s.@GCRootInfo != null)"')
+    mat = {int(row[0]): {MAT_ROOT_TYPES.get(int(v), v) for v in row[1:] if v}
+           for row in csv_rows(text)}
+    ours = {}
+    addresses = sorted(mat)
+    out = dump.parent / "roots.txt"
+    for first in range(0, len(addresses), 500):  # one argument holds 128 KiB
+        where = " OR ".join(f'@objectAddress = "0x{a:08X}"' for a in addresses[first:first + 500])
+        run([str(BIN), "query", str(dump),
+             f'SELECT @objectAddress, @gcRootPath FROM "*" WHERE {where}', *KEEP_OURS], out)
+        for address, path in re.findall(r"^(0x[0-9A-F]+) \| GcRoot/(.*)$", out.read_text(), re.M):
+            ours[int(address, 16)] = "a longer path" if " -> " in path.partition(" -> ")[2] \
+                else path.split(" -> ")[0].lower()
+    return [(hex(a), sorted(mat[a]), ours.get(a)) for a in addresses if ours.get(a) not in mat[a]]
+
+
+def mat_field_names(dump, parent, child):
+    """The names MAT gives the references from `parent` to `child`. Unlike OQL's
+    `s.name`, this tells apart two fields of one name in a class and its parent."""
+    query = f'oql "SELECT s.getOutboundReferences() FROM OBJECTS {parent:#x} s"'
+    found = re.findall(r"0x[0-9a-f]+", csv_rows(mat_query(dump, query))[0][0])
+    indexes = [i for i, address in enumerate(found) if int(address, 16) == child]
+    if not indexes:
+        return []
+    columns = ", ".join(f"s.getOutboundReferences().get({i}).getName()" for i in indexes)
+    query = f'oql "SELECT {columns} FROM OBJECTS {parent:#x} s"'
+    return [name for name in csv_rows(mat_query(dump, query))[0] if name]
+
+
+def our_oql_path_length(dump, name, address):
+    """Objects on the path of OQL's @gcRootPath, for one object:
     every path in a result costs a pass over the whole graph."""
     query = f'SELECT @gcRootPath FROM "{name}" WHERE @objectAddress = "0x{address:08X}"'
     out = subprocess.run([str(BIN), "query", str(dump), query, *KEEP_OURS], capture_output=True, text=True)
     found = re.search(r"^GcRoot/(.*)$", out.stdout, re.M)
-    if not found:
-        return "no path", 0
-    frames = found[1].split(" -> ")
-    return frames[0].lower(), len(frames) - 1
+    return found[1].count(" -> ") if found else 0
 
 
 def deep_target(dump, classes):
@@ -321,7 +367,7 @@ def deep_target(dump, classes):
 
 def diff_paths(dump, classes):
     """[(instance, MAT, ours)]: the shortest path has MAT's length, and MAT knows
-    every reference on ours under the same field name."""
+    every reference on it under the same field name."""
     rows = []
     references = {}
     kinds = mat_root_kinds(dump)
@@ -342,29 +388,21 @@ def diff_paths(dump, classes):
             capture_output=True, text=True)
         path = parse_gc_path(out.stdout)
         what = f"{name} {target:#x}"
-        kind, length = our_oql_path(dump, oql_class, target)
-        if length != len(expected) or (kind not in kinds):
-            rows.append((f"{what} OQL", f"{len(expected)} objects from {sorted(kinds)}",
-                         f"{length} objects from {kind}"))
+        length = our_oql_path_length(dump, oql_class, target)
+        if length != len(expected):
+            rows.append((f"{what} OQL", f"{len(expected)} objects", f"{length} objects"))
         if not expected or len(path) != len(expected):
             rows.append((what, f"{len(expected)} objects", f"{len(path)} objects"))
             continue
         if name == deep[0]:
             continue  # each reference costs two MAT runs, so only the length is compared
         for (parent, _), (child, field) in zip(path, path[1:]):
-            if parent not in references:
-                query = f'oql "SELECT OBJECTS outbounds(s) FROM OBJECTS {parent:#x} s"'
-                references[parent] = {
-                    int(address, 16)
-                    for address in re.findall(r"@ (0x[0-9a-f]+)", mat_query(dump, query))
-                }
-            if child not in references[parent]:
-                rows.append((f"{what} {parent:#x} -> {child:#x}", "no reference", field))
-            elif not field.startswith(("(", "<")):
-                query = f'oql "SELECT s.{field}.@objectAddress FROM OBJECTS {parent:#x} s"'
-                value = [row[0] for row in csv_rows(mat_query(dump, query))]
-                if value != [str(child)]:
-                    rows.append((f"{what} {parent:#x}.{field}", value, child))
+            if (parent, child) not in references:
+                references[parent, child] = mat_field_names(dump, parent, child)
+            names = references[parent, child]
+            # Ours names some references in its own way, in () or <>.
+            if not names or (field not in names and not field.startswith(("(", "<"))):
+                rows.append((f"{what} {parent:#x} -> {child:#x}", names, field))
     return rows + diff_flame_roots(dump, kinds)
 
 
@@ -454,7 +492,8 @@ def diff_object_diff(dump, classes):
 
 
 def diff_threads(dump, report):
-    """[(what, MAT, ours)]: all threads together retain MAT's retained set of them."""
+    """[(what, MAT, ours)]: all threads together retain MAT's retained set of them.
+    None if the dump has no java.lang.Thread."""
     table = parse_histogram(
         mat_query(dump, "show_retained_set SELECT * FROM INSTANCEOF java.lang.Thread;"))
     expected = sum(shallow for _, shallow in table.values())
@@ -497,13 +536,57 @@ def diff_histogram(mat, report):
 
 
 def diff_dominators(mat, report):
-    """[(address, MAT retained, ours or None)] for MAT's top entries."""
+    """[(address, MAT retained or None, ours or None)]: the report lists MAT's
+    largest top-level objects, and lists no other kind, with MAT's sizes."""
+    mat_sizes = dict(mat)
     ours = {
         int(d["object_id"], 16): d.get("retained_size", 0)
         for d in report["graph"]["dominators"]
         if d["immediate_dominator"] is None
     }
-    return [(a, r, ours.get(a)) for a, r in mat if ours.get(a) != r]
+    addresses = dict.fromkeys([a for a, _ in mat[:TOP]] + list(ours))
+    return [(hex(a), mat_sizes.get(a), ours.get(a)) for a in addresses
+            if mat_sizes.get(a) != ours.get(a)]
+
+
+def diff_retained(dump):
+    """[(address, MAT, ours)] for the retained size of every object."""
+    text = mat_query(
+        dump, 'oql "SELECT s.@objectAddress, s.@retainedHeapSize FROM INSTANCEOF java.lang.Object s"')
+    mat = {int(row[0]): int(row[1]) for row in csv_rows(text)}
+    out = dump.parent / "retained.txt"
+    run([str(BIN), "query", str(dump), 'SELECT @objectAddress, @retainedSize FROM "*"',
+         *KEEP_OURS], out)
+    ours = {int(a, 16): int(size) for a, size in
+            re.findall(r"^(0x[0-9A-F]+) \| (\d+)$", out.read_text(), re.M)}
+    differ = sorted((a for a in mat.keys() | ours.keys() if mat.get(a) != ours.get(a)),
+                    key=lambda a: (-abs(mat.get(a, 0) - ours.get(a, 0)), a))
+    return [(hex(a), mat.get(a), ours.get(a)) for a in differ]
+
+
+def mat_class_sets(dump, classes):
+    """{class name: bytes} of MAT's retained set of all instances of each class.
+    One report asks for all of them, so MAT runs once."""
+    names = sorted(classes)
+    # The class name is a regular expression to MAT, which escapes `$` and `[` but
+    # not the `+` of a lambda class.
+    report = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<section name="sets" xmlns="http://www.eclipse.org/mat/report.xsd">\n'
+        f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>\n'
+        + "".join(
+            f'<query name="c{i}_"><command>{escape("show_retained_set " + n.replace("+", "."))}'
+            "</command></query>\n" for i, n in enumerate(names))
+        + "</section>\n")
+    sizes = {}
+    for i, text in ask_mat_report(dump, report, len(names)).items():
+        table = parse_histogram(text)
+        name = names[i]
+        # A set holds at least the instances it starts from.
+        if table.get(name, (0, 0))[0] < classes[name][0]:
+            raise ToolError(f"MAT's retained set of {name} does not hold its instances")
+        sizes[name] = sum(shallow for _, shallow in table.values())
+    return sizes
 
 
 def run(command, log):
@@ -551,6 +634,33 @@ def ask_mat(dump, command, options, pattern):
     partial.write_text(json.dumps(result))
     partial.replace(answer)
     return result
+
+
+def ask_mat_report(dump, report, count):
+    """{query number: CSV} of a report with `count` queries named c<number>_."""
+    home = dump.parent / "mat"
+    answer = home / "answers" / f"{digest(report)}.json"
+    if answer.exists():
+        return {int(number): text for number, text in json.loads(answer.read_text()).items()}
+    xml = home.resolve() / "sets.xml"
+    xml.write_text(report)
+    several = (home / "several-snapshots").exists()
+    for old in home.glob("*_sets*"):
+        shutil.rmtree(old) if old.is_dir() else old.unlink()
+    run([str(MAT), str(home.resolve() / "dump.hprof"), *KEEP_MAT, "-data",
+         str(home.resolve() / "workspace"), "-unzip",
+         *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several else []),
+         str(xml)], home / "mat.log")
+    pages = {int(re.match(r"c(\d+)_", p.name)[1]): p.read_text()
+             for p in home.glob("*_sets/pages/c*.csv")}
+    if len(pages) != count:
+        raise ToolError(f"MAT answered {len(pages)} of {count} report queries:\n"
+                        + (home / "mat.log").read_text()[-2000:])
+    answer.parent.mkdir(exist_ok=True)
+    partial = answer.with_suffix(".partial")
+    partial.write_text(json.dumps(pages))
+    partial.replace(answer)
+    return pages
 
 
 def run_mat(home, command, options, pattern, several_snapshots):
@@ -607,47 +717,52 @@ def compare_dump(source, dump, show):
     (work / "mat/indexed").touch()
     ours = our_histogram(report)
 
-    # A class's retained size is the retained set of all its instances.
-    largest = sorted(mat, key=lambda n: -mat[n][1])[:TOP]
-    claimed = sorted(ours, key=lambda n: -ours[n][2])[:TOP]
-    retained = []
-    class_sets = []
-    for name in sorted(set(largest) | (set(claimed) & set(mat))):
-        table = parse_histogram(mat_query(dump, f"show_retained_set {name}"))
-        expected = sum(s for _, s in table.values())
-        class_sets.append((name, expected))
-        actual = ours[name][2] if name in ours else None
-        if expected != actual:
-            retained.append((name, expected, actual))
-
     top_level = parse_dominators(mat_query(dump, "dominator_tree"))
-    dominators = top_level[:TOP]
 
     show(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
+    # None means that nothing was compared, which is not the same as equal.
+    class_sets = retained = None
+    if not no_graph:
+        # A class's retained size is the retained set of all its instances.
+        class_sets = mat_class_sets(dump, mat)
+        retained = [(name, size, ours[name][2] if name in ours else None)
+                    for name, size in class_sets.items()
+                    if name not in ours or ours[name][2] != size]
+        largest = sorted(mat, key=lambda n: -mat[n][1])[:TOP]
+        claimed = sorted(ours, key=lambda n: -ours[n][2])[:TOP]
+        sample = sorted(set(largest) | (set(claimed) & set(mat)))
     sections = [
         ("totals (MAT, Mnemosyne)", diff_totals(mat, report)),
         ("reachable objects per class", diff_reachable(mat, report)),
         ("histogram (objects, shallow)", diff_histogram(mat, report)),
         ("class retained size", retained),
-        ("thread retained total", [] if no_graph else diff_threads(dump, report)),
-        (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
+        ("thread retained total",
+         None if no_graph or "java.lang.Thread" not in mat else diff_threads(dump, report)),
+        ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
+        ("object retained size", None if no_graph else diff_retained(dump)),
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),
-        ("string values", [] if no_graph else diff_strings(dump, mat)),
-        ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
+        ("string values", None if no_graph else diff_strings(dump, mat)),
+        ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
+        ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),
     ]
     if KEEP_OURS:
         show("  policy rules: not compared (ci-check cannot keep unreachable objects)")
     else:
         sections.append(("policy rules",
-                         [] if no_graph else diff_policy(dump, class_sets, len(top_level), report.get("leaks", []))))
+                         None if no_graph else diff_policy(dump, [(n, class_sets[n]) for n in sample], len(top_level), report.get("leaks", []))))
         sections.append(("object diff class retained",
-                         [] if no_graph else diff_object_diff(dump, class_sets)))
+                         None if no_graph else diff_object_diff(
+                             # No fingerprint stands for a class without instances.
+                             dump, [(name, size) for name, size in sorted(class_sets.items()) if mat[name][0]])))
     if no_graph:
         show("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)
     for title, rows in sections:
+        if rows is None:
+            show(f"  {title}: not compared")
+            continue
         show(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
         for name, expected, actual in rows[:SHOWN]:
             show(f"    {name}: MAT {expected} / Mnemosyne {actual}")
