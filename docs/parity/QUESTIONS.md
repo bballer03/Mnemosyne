@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q22 (2026-12-29) Second phase 0 gate: NO-GO
+**Choice:** wrong values that are shown today (collection report, leak record
+counts, rounding to 0.00 MB), the `--by-referrer` hang and the failing harness
+tests are phase 0 rows (P0-03, P0-36 to P0-39), by the rule of Q19. Leak
+suspect choice, the class loader retained column and memory on large dumps are
+left to P3-01, P4-04 and P1-01. **Reason:** they are redesigns that those rows
+replace. A third failed gate stops the loop: if you would rather move these
+findings to the later phases, say so here.
+Answer:
+
 ## Q21 (2026-12-29) A leak_suspect rule that matches no suspect (P0-34)
 **Choice:** it now fails as "retained size is not available: no leak suspect
 matches"; before, it used 0. **Reason:** only some objects are listed as

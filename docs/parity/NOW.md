@@ -1,18 +1,25 @@
 STATE: RUN
-NEXT: GATE phase=0
+NEXT: BUILD phase=0
 
 # Now
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** the phase 0 gate (2nd attempt)
+**Next three rows:** P0-03, P0-36, P0-37
 **Blocked:** none
 
+## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
+1. P0-03: 2 harness unit tests fail (stale after P0-35), and CI does not run them.
+2. P0-36: collection sizes and waste are wrong.
+3. P0-37: leak records show a retained-set count as "instances", with shared ids.
+4. P0-38: `analyze --by-referrer` does not finish on a 95 MB dump.
+5. P0-39: small sizes print as 0.00 MB.
+
 ## Last session
-- P0-35 verified: diff.py compares every class's and object's retained size and every MAT root's kind. No product code changed; all equal.
-- diff.py runs our side with min severity low.
-- The generated dumps were rebuilt with new strings. `rm target/parity-dumps/generated-*.hprof target/parity-dumps/classes -r` after changing DumpSet.java.
-- Draft PR #132 is open; all four CI jobs passed on 80f92b8, and the desktop session tests ran there (P0-31).
+- Gate 2 on c2c084d: clean build, fresh MAT: 234/234 sections equal on 18 dumps (keep-unreachable 198/198), Rust 889, session 58, UI, clippy, fmt pass. Harness tests 10/12.
+- A new OOM dump (virtual threads, blocked threads, Parallel GC) equals MAT in every section.
+- Gate tools are in target/gate-log (gate.sh, not committed) and target/gate-new (Gate2.java, chm/Chm.java, measure.py).
+- Draft PR #132 is open; CI passed on 80f92b8 (P0-31).
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).
