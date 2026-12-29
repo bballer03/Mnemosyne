@@ -5,13 +5,13 @@ NEXT: SPEC phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** specs for P1-09 to P1-16, then P1-17 and P1-18, then BUILD P1-01 (decision note first)
+**Next three rows:** specs for P1-17 and P1-18, then BUILD P1-01 (decision note first), then P1-02
 **Blocked:** none
 
 ## Last session
-- Applied Q36 and wrote specs for P1-01 to P1-08 (docs/parity/specs/). CI is green on c722f68.
-- P1-05 and P1-07 are too big for one session: split them when their turn comes.
-- MAT's index for the 8.8 MB generated dump is 2.9 MB (54 bytes an object); it reopens in 1.2 s.
+- Wrote specs for P1-09 to P1-16 with MAT's numbers from `generated-compressed.hprof`. No code changed. MAT source was enough; REA was not needed.
+- P1-05 and P1-07 are too big for one session: split them when their turn comes. P1-10 may be too (every desktop command over HTTP).
+- P1-10 needs a new subcommand name (`serve` is MCP). P1-12 choice is Q37. No rows to add or drop.
 
 ## Gate 6
 - On b112466, clean build, empty cache, fresh MAT: 18 dumps equal (432 sections; 360 with --keep-unreachable). Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.

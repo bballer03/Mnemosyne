@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q37 (2026-12-30) A file with several heaps (P1-12)
+**Choice:** keep opening it, read heap `#1` (as the diff harness does with MAT),
+say that there are others and let the user pick another. MAT instead refuses
+until a number is given.
+**Reason:** a command that works today keeps working, and the output says what
+was read.
+Answer:
+
 ## Q36 (2026-12-30) Sixth phase 0 gate: NO-GO, the loop is waiting
 **Question:** every other check passed, but `analyze` lists 12 of 5604 top-level
 dominators in text, Markdown and TOON without saying the list is cut (P0-44 is
