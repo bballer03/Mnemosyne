@@ -1,3 +1,32 @@
+/// `println!` and friends panic when the reader of a pipe has gone, as in
+/// `mnemosyne ... | head`. These drop the output instead, so the command still
+/// finishes its work and keeps its exit code.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        write_or_ignore_closed_pipe(std::io::stdout(), format_args!($($arg)*))
+    };
+}
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        write_or_ignore_closed_pipe(
+            std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        )
+    };
+}
+
+fn write_or_ignore_closed_pipe(mut stream: impl std::io::Write, text: std::fmt::Arguments<'_>) {
+    if let Err(error) = stream.write_fmt(text) {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            panic!("failed to write output: {error}");
+        }
+    }
+}
+
 use std::{
     fs,
     io::{BufWriter, Write},

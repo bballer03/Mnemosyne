@@ -1,14 +1,15 @@
 STATE: RUN
-NEXT: BUILD phase=0
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth (third gate: NO-GO; its fixes are made, see Q26, Q27 and Q31)
 **Current row:** none
-**Next three rows:** P0-49, then GATE
+**Next three rows:** none left in phase 0; GATE (the fourth; a third NO-GO already happened, so see Q26)
 **Blocked:** none
 
 ## Last session
+- P0-49 verified: full set equal, Rust 895, clippy (stable and 1.101), fmt pass. UI suite not run (no ui/, tauri/ or format change).
 - P0-44, P0-48 verified (Q31). Full set: 18 dumps equal, Rust 893, UI 511, clippy (stable), fmt pass. New P0-49 (broken pipe panic).
 - diff.py has a new section, "totals of cut lists". Rebuild target/release before running it.
 - The owner's note (retry blocked rows) is applied: no row was blocked.
