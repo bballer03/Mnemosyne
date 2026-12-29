@@ -215,7 +215,13 @@ fn load_object_diff_graph(
     heap_path: &str,
     retain_field_data: bool,
 ) -> CoreResult<(crate::hprof::ObjectGraph, crate::graph::DominatorTree)> {
-    let graph = parse_hprof_file_with_options(heap_path, ParseOptions { retain_field_data })?;
+    let graph = parse_hprof_file_with_options(
+        heap_path,
+        ParseOptions {
+            retain_field_data,
+            ..Default::default()
+        },
+    )?;
     if graph.objects.is_empty() {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",

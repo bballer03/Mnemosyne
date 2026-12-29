@@ -730,6 +730,7 @@ fn where_retained_size_in_overview_mode_returns_unavailable_error() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -753,6 +754,7 @@ fn where_retained_size_gt_threshold_filters_correctly() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -776,6 +778,7 @@ fn where_retained_size_lt_threshold_filters_correctly() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -799,6 +802,7 @@ fn where_retained_size_eq_threshold_filters_correctly() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -819,6 +823,7 @@ fn where_retained_size_no_match_returns_empty_result() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -839,6 +844,7 @@ fn select_retained_size_projects_into_result_column() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -866,6 +872,7 @@ fn select_retained_size_in_overview_mode_returns_unavailable_error() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -888,6 +895,7 @@ fn where_retained_size_combined_with_instanceof_works() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -912,6 +920,7 @@ fn where_retained_size_combined_with_class_field_eq_works() {
         &build_retained_size_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -933,6 +942,7 @@ fn execute_query_returns_builtin_fields_for_matching_objects() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -968,6 +978,7 @@ fn execute_query_applies_limit_after_matching() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -987,6 +998,7 @@ fn execute_query_matches_from_instanceof_across_superclasses() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -1010,6 +1022,7 @@ fn execute_query_projects_and_filters_instance_fields() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -1035,6 +1048,7 @@ fn execute_query_supports_instanceof_filters_on_instance_fields() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");
@@ -1889,6 +1903,7 @@ fn field_ne_null_matches_non_null_object_ref() {
         &build_graph_fixture(),
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
     )
     .expect("fixture should parse");

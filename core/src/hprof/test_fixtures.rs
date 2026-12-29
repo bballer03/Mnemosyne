@@ -309,6 +309,9 @@ pub fn build_simple_fixture() -> Vec<u8> {
 
     let mut heap = HeapDumpBuilder::new(8);
     heap.add_gc_root_thread_obj(0x1000, 1, 0)
+        .add_gc_root_sticky_class(0x2001)
+        .add_gc_root_sticky_class(0x3000)
+        .add_gc_root_sticky_class(0x4000)
         .add_class_dump(0x100, 0, 0, &[])
         .add_class_dump(0x200, 0x100, 16, &[(3, TYPE_OBJECT), (4, TYPE_INT)])
         .add_instance_dump(0x2001, 0x200, &build_node_instance_bytes(8, 0x2002, 42))
@@ -485,7 +488,6 @@ pub fn build_segment_fixture() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hprof::parse_hprof;
 
     #[test]
     fn test_simple_fixture_is_valid_hprof() {
@@ -497,7 +499,15 @@ mod tests {
     #[test]
     fn test_parse_heap_dump_segment() {
         let bytes = build_segment_fixture();
-        let graph = parse_hprof(&bytes).expect("segment fixture should parse");
+        // The fixture has no GC roots.
+        let graph = crate::hprof::parse_hprof_with_options(
+            &bytes,
+            crate::hprof::ParseOptions {
+                keep_unreachable: true,
+                ..Default::default()
+            },
+        )
+        .expect("segment fixture should parse");
 
         assert!(!graph.objects.is_empty());
 

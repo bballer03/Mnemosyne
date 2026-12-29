@@ -3,6 +3,9 @@
 //! This crate hosts the domain logic shared between the CLI
 //! application and future MCP / IDE integrations.
 
+// The MCP method catalogue is one large `json!` value.
+#![recursion_limit = "256"]
+
 pub mod analysis;
 pub mod config;
 pub mod diff;
@@ -41,10 +44,9 @@ pub use fix::{
 };
 pub use graph::{
     build_dominator_tree, build_histogram, depth_limit, enumerate_gc_paths, find_all_gc_paths,
-    find_gc_path, find_unreachable_objects, resolve_live_instances_by_class, AllPathsRequest,
-    DominatorNode, DominatorTree, GcPathNode, GcPathRequest, GcPathResult, GraphMetrics,
-    HistogramEntry, HistogramGroupBy, HistogramResult, UnreachableClassEntry, UnreachableSet,
-    VIRTUAL_ROOT_ID,
+    find_gc_path, resolve_live_instances_by_class, AllPathsRequest, DominatorNode, DominatorTree,
+    GcPathNode, GcPathRequest, GcPathResult, GraphMetrics, HistogramEntry, HistogramGroupBy,
+    HistogramResult, UnreachableClassEntry, UnreachableSet, VIRTUAL_ROOT_ID,
 };
 pub use hprof::{
     parse_heap, parse_hprof, parse_hprof_file, parse_hprof_file_controlled,

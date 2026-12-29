@@ -41,14 +41,6 @@ class ParityDiffTest(unittest.TestCase):
         )
         self.assertEqual(len(diff.diff_totals(self.mat, report)), 3)
 
-    def test_unreachable_objects_are_not_counted_as_reachable(self):
-        report = ours([("[B", 3, 72, 0), ("java/lang/String", 1, 24, 0)])
-        report["unreachable"] = {"by_class": [{"class_name": "[B", "count": 1, "shallow_size": 24}]}
-        self.assertEqual(diff.diff_reachable(self.mat, report), [])
-        self.assertEqual(diff.diff_histogram(self.mat, report), [])
-        report["unreachable"] = None
-        self.assertEqual(diff.diff_reachable(self.mat, report), [("byte[]", 2, 3)])
-
     def test_jvm_internal_names_match_but_are_counted(self):
         report = ours([("[B", 2, 48, 0), ("java/lang/String", 1, 24, 0)])
         self.assertEqual(diff.diff_histogram(self.mat, report), [])

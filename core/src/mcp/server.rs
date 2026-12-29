@@ -709,6 +709,10 @@ struct AnalyzeHeapParams {
     min_collection_capacity: Option<usize>,
     #[serde(default)]
     min_duplicate_count: Option<usize>,
+    /// Keep the objects no GC root leads to; they are removed by default.
+    /// Cannot be combined with `snapshot`.
+    #[serde(default)]
+    keep_unreachable: bool,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present (and `mode` does not resolve to `overview`, which never
     /// builds an object graph -- there is nothing to snapshot in that mode,
@@ -1389,6 +1393,7 @@ async fn run_ci_check(params: CiCheckParams, config: &AppConfig) -> CoreResult<V
                 top_n: 10,
                 min_collection_capacity: 16,
                 min_duplicate_count: 2,
+                keep_unreachable: false,
             };
 
             let analysis = if let Some(key) = &params.snapshot {
@@ -1536,6 +1541,7 @@ fn tool_catalog() -> Value {
                     { "name": "enable_top_instances", "type": "boolean", "required": false, "description": "Attach the top-instances report." },
                     { "name": "by_referrer", "type": "boolean", "required": false, "description": "Attach the group-by-referrer report (objects ranked by incoming reference count)." },
                     { "name": "enable_duplicate_arrays", "type": "boolean", "required": false, "description": "Attach duplicate primitive-array content detection." },
+                    { "name": "keep_unreachable", "type": "boolean", "required": false, "description": "Keep unreachable objects instead of removing them. Not with snapshot." },
                     { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections." },
                     { "name": "min_collection_capacity", "type": "number", "required": false, "description": "Minimum collection capacity to report." },
                     { "name": "min_duplicate_count", "type": "number", "required": false, "description": "Minimum duplicate string/array count to report." },
@@ -1816,6 +1822,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 &params.heap_path,
                 ParseOptions {
                     retain_field_data: params.retain_field_data,
+                    ..Default::default()
                 },
             )?;
             let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2095,7 +2102,13 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 min_duplicate_count: params
                     .min_duplicate_count
                     .unwrap_or(AnalyzeRequest::default().min_duplicate_count),
+                keep_unreachable: params.keep_unreachable,
             };
+            if params.keep_unreachable && params.snapshot.is_some() {
+                return Err(CoreError::InvalidInput(
+                    "keep_unreachable cannot be used with a snapshot".into(),
+                ));
+            }
 
             // M9 Slice 9.D: mirrors `cli/src/main.rs`'s `resolve_analyze_response`
             // (Slice 9.C) -- an explicit `snapshot` key loads exactly that
@@ -2149,6 +2162,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         retain_field_data: true,
+                        ..Default::default()
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2257,6 +2271,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         retain_field_data: params.retain_field_data,
+                        ..Default::default()
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2284,6 +2299,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 &params.heap_path,
                 ParseOptions {
                     retain_field_data: false,
+                    ..Default::default()
                 },
             )?;
             let duplicates = detect_duplicate_classes(&graph);
@@ -2546,7 +2562,10 @@ mod tests {
     ) -> crate::snapshot::SnapshotManifest {
         let graph = crate::hprof::parse_hprof_file_with_options(
             &heap_file.to_string_lossy(),
-            ParseOptions { retain_field_data },
+            ParseOptions {
+                retain_field_data,
+                ..Default::default()
+            },
         )
         .unwrap();
         let dominator = crate::graph::build_dominator_tree(&graph);

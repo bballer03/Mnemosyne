@@ -434,6 +434,8 @@ async fn analyze_heap_emits_classloader_report_when_enabled() {
         config: AppConfig::default(),
         leak_options: LeakDetectionOptions::default(),
         enable_classloaders: true,
+        // The fixture roots only one of its objects.
+        keep_unreachable: true,
         ..AnalyzeRequest::default()
     })
     .await

@@ -1,3 +1,4 @@
+use crate::graph::UnreachableSet;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,10 @@ pub struct ObjectGraph {
 
     /// Parsed STACK_FRAME records keyed by frame ID.
     pub stack_frames: HashMap<ObjectId, StackFrame>,
+
+    /// The objects no GC root led to. They are gone from `objects` unless the
+    /// parse was asked to keep them.
+    pub unreachable: UnreachableSet,
 
     /// The identifier size from the HPROF header (4 or 8 bytes).
     pub identifier_size: u8,
@@ -177,6 +182,8 @@ pub enum GcRootType {
         thread_serial: u32,
         stack_trace_serial: u32,
     },
+    /// Not in the dump: added so that kept unreachable objects are reachable.
+    Unreachable,
     /// Catch-all for root types we don't specifically handle.
     Unknown(u8),
 }
@@ -379,6 +386,7 @@ impl ObjectGraph {
             loaded_classes: HashMap::new(),
             stack_traces: HashMap::new(),
             stack_frames: HashMap::new(),
+            unreachable: UnreachableSet::default(),
             identifier_size,
         }
     }

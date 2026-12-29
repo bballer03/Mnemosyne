@@ -1550,7 +1550,7 @@ fn flamegraph_explicit_deep_with_large_file_warns_but_proceeds() {
 
 #[test]
 fn flamegraph_min_fraction_truncates_to_other() {
-    let fixture = write_fixture(&build_thread_stack_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let output_path = sandbox.path().join("flame-truncated.json");
@@ -2668,7 +2668,7 @@ fn test_diff_same_file() {
     cmd.assert().success().stdout(
         predicate::str::contains("Heap diff:")
             .and(predicate::str::contains("Delta size: +0.00 MB"))
-            .and(predicate::str::contains("Delta objects: not available")),
+            .and(predicate::str::contains("Delta objects: +0")),
     );
 }
 

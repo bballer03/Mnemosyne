@@ -417,14 +417,12 @@ mod tests {
     // -- test_with_parsed_fixture -------------------------------------------
     #[test]
     fn test_with_parsed_fixture() {
-        // The simple fixture's only GC root (0x1000) has no HeapObject, so
-        // the dominator tree should be empty (no reachable objects).
         let data = crate::test_fixtures::build_simple_fixture();
         let obj_graph = crate::hprof::parse_hprof(&data).expect("parse should succeed");
         let tree = build_dominator_tree(&obj_graph);
 
-        // 0x1000 is a GC root but NOT in objects → nothing is reachable
-        assert_eq!(tree.node_count(), 0);
+        assert_eq!(tree.node_count(), obj_graph.objects.len());
+        assert!(tree.node_count() > 0);
     }
 
     // -- test_multiple_gc_roots ---------------------------------------------

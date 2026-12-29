@@ -953,11 +953,8 @@ fn primitive_array_class_name(element_type: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hprof::{
-        parse_hprof,
-        test_fixtures::{
-            build_segment_fixture, build_thread_stack_fixture, HeapDumpBuilder, HprofBuilder,
-        },
+    use crate::hprof::test_fixtures::{
+        build_segment_fixture, build_thread_stack_fixture, HeapDumpBuilder, HprofBuilder,
     };
     use std::collections::HashSet;
     use std::io::Cursor;
@@ -1188,7 +1185,15 @@ mod tests {
             "segment-fixture.hprof",
         )
         .expect("overview parser should succeed");
-        let graph = parse_hprof(&bytes).expect("deep parser should succeed on the same fixture");
+        // The fixture has no GC roots.
+        let graph = crate::hprof::parse_hprof_with_options(
+            &bytes,
+            crate::hprof::ParseOptions {
+                keep_unreachable: true,
+                ..Default::default()
+            },
+        )
+        .expect("deep parser should succeed on the same fixture");
 
         let overview_classes = summary
             .class_stats

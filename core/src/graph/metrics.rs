@@ -1,10 +1,13 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::group_retained_sizes;
-use crate::hprof::{ClassId, ClassStat, HeapSummary, ObjectGraph, ObjectId, RecordStat};
+use crate::hprof::{
+    ClassId, ClassStat, GcRoot, GcRootType, HeapSummary, ObjectGraph, ObjectId, RecordStat,
+};
 use petgraph::algo::dominators::simple_fast;
-use petgraph::graph::Graph;
+use petgraph::algo::kosaraju_scc;
+use petgraph::graph::{DiGraph, Graph};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 /// Aggregated dominator tree information for reporting.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -58,7 +61,7 @@ pub struct HistogramResult {
     pub total_shallow_size: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UnreachableSet {
     pub total_count: u64,
     pub total_shallow_size: u64,
@@ -162,39 +165,87 @@ pub fn build_histogram(graph: &ObjectGraph, group_by: HistogramGroupBy) -> Histo
     }
 }
 
-pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
-    let mut reachable: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+/// Deal with the objects no GC root leads to, and record them in
+/// `graph.unreachable`. By default they are removed, so no later result counts
+/// them. With `keep`, enough of them become roots that all are reachable.
+pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
+    let mut reachable = HashSet::new();
+    mark(graph, graph.root_object_ids(), &mut reachable);
+    let mut unreachable: Vec<ObjectId> = graph
+        .objects
+        .keys()
+        .copied()
+        .filter(|id| !reachable.contains(id))
+        .collect();
+    unreachable.sort_unstable();
+    graph.unreachable = summarize_objects(graph, &unreachable);
 
-    for id in graph.root_object_ids() {
-        reachable.insert(id);
-        queue.push_back(id);
+    if !keep {
+        for id in &unreachable {
+            graph.objects.remove(id);
+        }
+        return;
     }
+    for object_id in entry_points(graph, &unreachable) {
+        // An earlier entry point may lead here already.
+        if !reachable.contains(&object_id) {
+            graph.gc_roots.push(GcRoot {
+                object_id,
+                root_type: GcRootType::Unreachable,
+            });
+            mark(graph, [object_id], &mut reachable);
+        }
+    }
+}
 
-    while let Some(obj_id) = queue.pop_front() {
-        if let Some(object) = graph.objects.get(&obj_id) {
+fn mark(
+    graph: &ObjectGraph,
+    from: impl IntoIterator<Item = ObjectId>,
+    reached: &mut HashSet<ObjectId>,
+) {
+    let mut queue: Vec<ObjectId> = from.into_iter().filter(|&id| reached.insert(id)).collect();
+    while let Some(id) = queue.pop() {
+        if let Some(object) = graph.objects.get(&id) {
             for reference in graph.outgoing(object) {
-                if graph.objects.contains_key(&reference) && reachable.insert(reference) {
-                    queue.push_back(reference);
+                if graph.objects.contains_key(&reference) && reached.insert(reference) {
+                    queue.push(reference);
                 }
             }
         }
     }
+}
 
+/// One object of each strongly connected component of `ids`, referrers before
+/// what they reference, so that a root is only needed where nothing leads.
+fn entry_points(graph: &ObjectGraph, ids: &[ObjectId]) -> Vec<ObjectId> {
+    let mut edges = DiGraph::<ObjectId, ()>::new();
+    let nodes: HashMap<ObjectId, _> = ids.iter().map(|&id| (id, edges.add_node(id))).collect();
+    for (&id, &node) in &nodes {
+        for reference in graph.outgoing(&graph.objects[&id]) {
+            if let Some(&target) = nodes.get(&reference) {
+                edges.add_edge(node, target, ());
+            }
+        }
+    }
+    // `kosaraju_scc` lists a component before the components that reference it.
+    let mut entries: Vec<ObjectId> = kosaraju_scc(&edges)
+        .into_iter()
+        .filter_map(|component| component.into_iter().map(|node| edges[node]).min())
+        .collect();
+    entries.reverse();
+    entries
+}
+
+fn summarize_objects(graph: &ObjectGraph, ids: &[ObjectId]) -> UnreachableSet {
     let mut grouped: HashMap<String, UnreachableClassEntry> = HashMap::new();
-    let mut total_count = 0_u64;
     let mut total_shallow_size = 0_u64;
 
-    for (&obj_id, obj) in &graph.objects {
-        if reachable.contains(&obj_id) {
-            continue;
-        }
-
+    for id in ids {
+        let obj = &graph.objects[id];
         let class_name = graph
             .class_name(obj.class_id)
             .unwrap_or("<unknown>")
             .to_string();
-        let shallow_size = obj.shallow_size;
         let entry = grouped
             .entry(class_name.clone())
             .or_insert(UnreachableClassEntry {
@@ -203,9 +254,8 @@ pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
                 shallow_size: 0,
             });
         entry.count += 1;
-        entry.shallow_size += shallow_size;
-        total_count += 1;
-        total_shallow_size += shallow_size;
+        entry.shallow_size += obj.shallow_size;
+        total_shallow_size += obj.shallow_size;
     }
 
     let mut by_class: Vec<UnreachableClassEntry> = grouped.into_values().collect();
@@ -217,7 +267,7 @@ pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
     });
 
     UnreachableSet {
-        total_count,
+        total_count: ids.len() as u64,
         total_shallow_size,
         by_class,
     }
@@ -878,41 +928,63 @@ mod tests {
         assert_eq!(truncated.len(), 3);
     }
 
-    #[test]
-    fn finds_unreachable_objects() {
+    /// 1 is a root and holds 2. 5 holds the cycle 3 <-> 4; 6 is a cycle of its own.
+    fn graph_with_garbage() -> ObjectGraph {
         let mut graph = make_test_graph(
             &[
                 (1, 100, 10, &[2]),
                 (2, 200, 20, &[]),
                 (3, 300, 30, &[4]),
-                (4, 300, 40, &[]),
+                (4, 300, 40, &[3, 2]),
+                (5, 300, 50, &[3]),
+                (6, 300, 60, &[6]),
             ],
             &[1],
         );
         add_class(&mut graph, 100, "com.example.Root", 0);
         add_class(&mut graph, 200, "com.example.Live", 0);
         add_class(&mut graph, 300, "com.example.Dead", 0);
+        graph
+    }
 
-        let unreachable = find_unreachable_objects(&graph);
+    #[test]
+    fn unreachable_objects_are_removed_and_recorded() {
+        let mut graph = graph_with_garbage();
 
-        assert_eq!(unreachable.total_count, 2);
-        assert_eq!(unreachable.total_shallow_size, 70);
-        assert_eq!(unreachable.by_class.len(), 1);
-        assert_eq!(unreachable.by_class[0].class_name, "com.example.Dead");
-        assert_eq!(unreachable.by_class[0].count, 2);
-        assert_eq!(unreachable.by_class[0].shallow_size, 70);
+        handle_unreachable(&mut graph, false);
+
+        assert_eq!(graph.objects.len(), 2);
+        assert_eq!(graph.unreachable.total_count, 4);
+        assert_eq!(graph.unreachable.total_shallow_size, 180);
+        assert_eq!(graph.unreachable.by_class.len(), 1);
+        assert_eq!(graph.unreachable.by_class[0].class_name, "com.example.Dead");
+    }
+
+    #[test]
+    fn kept_unreachable_objects_get_roots_only_where_nothing_leads() {
+        let mut graph = graph_with_garbage();
+
+        handle_unreachable(&mut graph, true);
+
+        assert_eq!(graph.objects.len(), 6);
+        let mut added: Vec<ObjectId> = graph
+            .gc_roots
+            .iter()
+            .filter(|root| root.root_type == GcRootType::Unreachable)
+            .map(|root| root.object_id)
+            .collect();
+        added.sort_unstable();
+        assert_eq!(added, [5, 6]);
     }
 
     #[test]
     fn fully_reachable_graph_has_no_unreachable_objects() {
         let mut graph = make_test_graph(&[(1, 100, 10, &[2]), (2, 200, 20, &[])], &[1]);
-        add_class(&mut graph, 100, "com.example.Root", 0);
-        add_class(&mut graph, 200, "com.example.Live", 0);
 
-        let unreachable = find_unreachable_objects(&graph);
+        handle_unreachable(&mut graph, false);
 
-        assert_eq!(unreachable.total_count, 0);
-        assert_eq!(unreachable.total_shallow_size, 0);
-        assert!(unreachable.by_class.is_empty());
+        assert_eq!(graph.objects.len(), 2);
+        assert_eq!(graph.unreachable.total_count, 0);
+        assert!(graph.unreachable.by_class.is_empty());
     }
 }

@@ -40,7 +40,7 @@ fn classify_root_kind(root_type: &GcRootType) -> GcRootKind {
         GcRootType::ThreadBlock { .. } => GcRootKind::ThreadBlock,
         GcRootType::MonitorUsed => GcRootKind::MonitorUsed,
         GcRootType::ThreadObject { .. } => GcRootKind::ThreadObject,
-        GcRootType::Unknown(_) => GcRootKind::Unknown,
+        GcRootType::Unreachable | GcRootType::Unknown(_) => GcRootKind::Unknown,
     }
 }
 

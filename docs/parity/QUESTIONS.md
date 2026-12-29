@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q11 (2026-12-29) Removing unreachable objects (P0-12)
+**Choice:** every command now removes them from its results, as MAT does. The
+option to keep them is `analyze --keep-unreachable` and `keep_unreachable` on
+MCP `analyze_heap` only; such a run uses no snapshot. Parser tests and one
+fixture that had no usable GC root were changed to match. **Reason:** removal
+is what MAT reports; other commands can get the option later (P0-21) without
+breaking anything. This changes CLI and MCP results and adds one flag.
+Answer:
+
 ## Q10 (2026-12-29) Snapshots from another build (P0-11)
 **Choice:** a cached snapshot written by different parser or graph code is
 ignored by auto-discovery and refused by `--snapshot`, `snapshot load` and the

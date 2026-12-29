@@ -10,8 +10,8 @@ use crate::{
     errors::{CoreError, CoreResult},
     graph::{
         build_dominator_tree_controlled, build_graph_metrics_from_dominator, build_histogram,
-        find_unreachable_objects, summarize_graph, DominatorTree, GraphMetrics, HistogramGroupBy,
-        HistogramResult, UnreachableSet, VIRTUAL_ROOT_ID,
+        summarize_graph, DominatorTree, GraphMetrics, HistogramGroupBy, HistogramResult,
+        UnreachableSet, VIRTUAL_ROOT_ID,
     },
     hprof::{
         parse_heap, parse_hprof_file_with_options_controlled, ClassDelta, ClassStat, HeapDiff,
@@ -66,6 +66,9 @@ pub struct AnalyzeRequest {
     pub top_n: usize,
     pub min_collection_capacity: usize,
     pub min_duplicate_count: usize,
+    /// Keep the objects no GC root leads to. Default `false`: they are
+    /// removed from every result. Ignored when the graph comes from a snapshot.
+    pub keep_unreachable: bool,
 }
 
 impl Default for AnalyzeRequest {
@@ -86,6 +89,7 @@ impl Default for AnalyzeRequest {
             top_n: 10,
             min_collection_capacity: 16,
             min_duplicate_count: 2,
+            keep_unreachable: false,
         }
     }
 }
@@ -329,7 +333,7 @@ fn assemble_graph_backed_analysis(
     ensure_not_cancelled(observer)?;
     let histogram = Some(build_histogram(obj_graph, request.histogram_group_by));
     ensure_not_cancelled(observer)?;
-    let unreachable = Some(find_unreachable_objects(obj_graph));
+    let unreachable = Some(obj_graph.unreachable.clone());
     ensure_not_cancelled(observer)?;
     let thread_report = request
         .enable_threads
@@ -408,8 +412,13 @@ async fn analyze_heap_internal(
         || request.enable_duplicate_arrays;
 
     // Attempt graph-backed analysis
-    let dominator_result =
-        try_build_dominator_controlled(&request.heap_path, retain_field_data, observer, start)?;
+    let dominator_result = try_build_dominator_controlled(
+        &request.heap_path,
+        retain_field_data,
+        request.keep_unreachable,
+        observer,
+        start,
+    )?;
     report_indeterminate_phase(observer, OperationPhase::Analyzing, start);
     ensure_not_cancelled(observer)?;
     summary.total_objects = dominator_result
@@ -964,6 +973,7 @@ pub(crate) fn try_build_dominator(
     try_build_dominator_controlled(
         heap_path,
         retain_field_data,
+        false,
         &NoopOperationObserver,
         Instant::now(),
     )
@@ -973,12 +983,16 @@ pub(crate) fn try_build_dominator(
 fn try_build_dominator_controlled(
     heap_path: &str,
     retain_field_data: bool,
+    keep_unreachable: bool,
     observer: &dyn OperationObserver,
     started: Instant,
 ) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {
     match parse_hprof_file_with_options_controlled(
         heap_path,
-        ParseOptions { retain_field_data },
+        ParseOptions {
+            retain_field_data,
+            keep_unreachable,
+        },
         observer,
     ) {
         Ok(graph) => {

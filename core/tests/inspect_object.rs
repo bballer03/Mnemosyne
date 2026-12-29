@@ -152,6 +152,9 @@ fn parse_hprof_file_with_options_from_bytes(
     file.flush().unwrap();
     parse_hprof_file_with_options(
         file.path().to_string_lossy().as_ref(),
-        ParseOptions { retain_field_data },
+        ParseOptions {
+            retain_field_data,
+            ..Default::default()
+        },
     )
 }

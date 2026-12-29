@@ -377,6 +377,7 @@ Run the full analysis pipeline and return the serialized `AnalyzeResponse`.
 ### Params
 
 - `heap_path` string, required
+- `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to. Not allowed with `snapshot`
 - `mode` string, optional, `auto|deep|overview`, defaults to `auto`
 - `min_severity` string, optional
 - `packages` string array, optional
@@ -454,6 +455,7 @@ When mode resolves to `deep` (or `auto` on a small dump), `result` is a serializ
 Notes:
 
 - the field name is `unreachable`, not `unreachable_objects`
+- unreachable objects are removed from every other section; `analyze_heap` with `keep_unreachable: true` keeps them (not allowed with `snapshot`)
 - `ai` is omitted when AI is disabled or unavailable
 - optional report sections are omitted when `None`
 - the server serializes the raw Rust structs directly under `result`

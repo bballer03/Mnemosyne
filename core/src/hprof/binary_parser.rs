@@ -9,6 +9,7 @@ use super::object_graph::{
 };
 use super::tags::*;
 use crate::errors::{CoreError, CoreResult};
+use crate::graph::metrics::handle_unreachable;
 use crate::hprof::java_class_name;
 use crate::operation::{
     NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
@@ -34,6 +35,8 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 #[derive(Debug, Clone, Default)]
 pub struct ParseOptions {
     pub retain_field_data: bool,
+    /// Keep the objects no GC root leads to, instead of removing them.
+    pub keep_unreachable: bool,
 }
 
 /// Parse an HPROF binary from a byte slice into an [`ObjectGraph`].
@@ -253,6 +256,8 @@ fn parse_hprof_reader<R: Read>(
     set_shallow_sizes(&mut state);
     link_thread_locals(&mut state.graph);
     ensure_not_cancelled(observer)?;
+    // Needs every edge and shallow size, so it comes last.
+    handle_unreachable(&mut state.graph, options.keep_unreachable);
     progress.report(total_bytes, true);
 
     Ok(state.graph)
@@ -1110,6 +1115,17 @@ mod tests {
         Mutex,
     };
 
+    /// Most fixtures have no GC roots, so keep every object they hold.
+    fn parse_hprof(data: &[u8]) -> CoreResult<ObjectGraph> {
+        parse_hprof_with_options(
+            data,
+            ParseOptions {
+                keep_unreachable: true,
+                ..Default::default()
+            },
+        )
+    }
+
     #[derive(Default)]
     struct RecordingObserver {
         events: Mutex<Vec<OperationProgressSnapshot>>,
@@ -1177,8 +1193,12 @@ mod tests {
         let legacy = parse_hprof(&data).expect("legacy parse should succeed");
         let observer = RecordingObserver::default();
 
-        let controlled =
-            parse_hprof_controlled(&data, &observer).expect("controlled parse should succeed");
+        let options = ParseOptions {
+            keep_unreachable: true,
+            ..Default::default()
+        };
+        let controlled = parse_hprof_with_options_controlled(&data, options, &observer)
+            .expect("controlled parse should succeed");
         let events = observer.events();
         let parsing = events
             .iter()
@@ -1353,6 +1373,7 @@ mod tests {
             &data,
             ParseOptions {
                 retain_field_data: true,
+                keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
@@ -1390,6 +1411,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 retain_field_data: true,
+                keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
@@ -1444,6 +1466,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 retain_field_data: true,
+                keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
@@ -1463,6 +1486,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 retain_field_data: true,
+                keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
@@ -1483,6 +1507,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 retain_field_data: true,
+                keep_unreachable: true,
             },
         )
         .expect("parse should succeed");

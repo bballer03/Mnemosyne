@@ -165,6 +165,10 @@ struct AnalyzeArgs {
     output: Option<PathBuf>,
     #[arg(long)]
     ai: bool,
+    /// Keep the objects no GC root leads to; they are removed by default.
+    /// Such a run reads and writes no snapshot.
+    #[arg(long = "keep-unreachable", conflicts_with = "snapshot")]
+    keep_unreachable: bool,
     /// Enable thread inspection
     #[arg(long)]
     threads: bool,
@@ -911,6 +915,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
         enable_top_instances,
         enable_by_referrer,
         enable_duplicate_arrays,
+        keep_unreachable: args.keep_unreachable,
         top_n,
         min_collection_capacity: min_capacity,
         min_duplicate_count: 2,
@@ -1104,6 +1109,7 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
         enable_top_instances: false,
         enable_by_referrer: false,
         enable_duplicate_arrays: false,
+        keep_unreachable: false,
         top_n: 10,
         min_collection_capacity: 16,
         min_duplicate_count: 2,
@@ -1309,6 +1315,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
         false,
     ) {
@@ -1518,6 +1525,7 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             retain_field_data: args.retain_field_data,
+            ..Default::default()
         },
         args.retain_field_data,
     ) {
@@ -1617,6 +1625,7 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             retain_field_data: true,
+            ..Default::default()
         },
         true,
     ) {
@@ -2072,6 +2081,11 @@ async fn resolve_analyze_response(
     refresh: bool,
     request: AnalyzeRequest,
 ) -> CoreResult<AnalyzeResponse> {
+    // A cached graph has the unreachable objects already removed.
+    if request.keep_unreachable {
+        return analyze_heap(request).await;
+    }
+
     let store = snapshot_store();
 
     if !refresh {
@@ -2417,6 +2431,7 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
                 enable_top_instances: false,
                 enable_by_referrer: false,
                 enable_duplicate_arrays: false,
+                keep_unreachable: false,
                 top_n: 10,
                 min_collection_capacity: 16,
                 min_duplicate_count: 2,

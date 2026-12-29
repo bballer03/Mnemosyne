@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compare Mnemosyne with Eclipse MAT on the same heap dumps.
 
-Usage: scripts/parity/diff.py DUMP.hprof [DUMP.hprof ...]
+Usage: scripts/parity/diff.py [--keep-unreachable] DUMP.hprof [DUMP.hprof ...]
+
+--keep-unreachable makes both tools keep the unreachable objects.
 
 scripts/parity/dumps.py builds the reference dump set.
 
@@ -56,6 +58,10 @@ PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double
 
 class ToolError(RuntimeError):
     pass
+
+
+KEEP_MAT = []
+KEEP_OURS = []
 
 
 def java_name(name):
@@ -196,7 +202,7 @@ def mat_tree(dump, command):
     work = dump.parent
     for old in work.glob("*_Query*"):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
-    run([str(MAT), str(dump), "-data", str(work / "workspace"), f"-command={command}",
+    run([str(MAT), str(dump), *KEEP_MAT, "-data", str(work / "workspace"), f"-command={command}",
          "-format=txt", "-unzip", "org.eclipse.mat.api:query"], work / "mat.log")
     pages = [p for p in work.glob("*_Query/pages/*") if p.is_file()]
     if len(pages) != 1:
@@ -254,23 +260,14 @@ def non_java_names(report):
     return sum(e["key"] != java_name(e["key"]) for e in report["histogram"]["entries"])
 
 
-def our_reachable(report):
-    """{class name: (objects, shallow)} without the unreachable, which MAT drops."""
-    ours = {name: v[:2] for name, v in our_histogram(report).items()}
-    for entry in (report.get("unreachable") or {}).get("by_class", []):
-        name = java_name(entry["class_name"])
-        objects, shallow = ours.get(name, (0, 0))
-        objects, shallow = objects - entry["count"], shallow - entry["shallow_size"]
-        if objects or shallow:
-            ours[name] = (objects, shallow)
-        else:
-            ours.pop(name, None)
-    return ours
+def our_counts(report):
+    """{class name: (objects, shallow)}"""
+    return {name: v[:2] for name, v in our_histogram(report).items()}
 
 
 def diff_reachable(mat, report):
     """[(class, MAT objects, our reachable objects)]."""
-    ours = our_reachable(report)
+    ours = our_counts(report)
     rows = []
     for name in mat.keys() | ours.keys():
         expected, actual = mat.get(name, (0, 0))[0], ours.get(name, (0, 0))[0]
@@ -281,7 +278,7 @@ def diff_reachable(mat, report):
 
 def diff_totals(mat, report):
     """[(what, MAT, Mnemosyne)] for the object count and the used heap."""
-    ours = our_reachable(report)
+    ours = our_counts(report)
     pairs = [
         ("objects", sum(n for n, _ in mat.values()), report["summary"]["total_objects"]),
         ("graph nodes", sum(n for n, _ in mat.values()), report["graph"].get("node_count")),
@@ -292,7 +289,7 @@ def diff_totals(mat, report):
 
 def diff_histogram(mat, report):
     """[(class, MAT (objects, shallow), ours)], biggest shallow difference first."""
-    ours = our_reachable(report)
+    ours = our_counts(report)
     rows = [
         (name, mat.get(name), ours.get(name))
         for name in mat.keys() | ours.keys()
@@ -304,7 +301,7 @@ def diff_histogram(mat, report):
 def diff_dominators(mat, report):
     """[(address, MAT retained, ours or None)] for MAT's top entries."""
     ours = {
-        int(d["object_id"], 16): d["retained_size"]
+        int(d["object_id"], 16): d.get("retained_size", 0)
         for d in report["graph"]["dominators"]
         if d["immediate_dominator"] is None
     }
@@ -324,7 +321,7 @@ def mat_query(dump, command, limit=NO_LIMIT, snapshot=None):
     for old in work.glob("*_Query"):
         shutil.rmtree(old)
     run(
-        [str(MAT), str(dump), "-data", str(work / "workspace"), f"-command={command}",
+        [str(MAT), str(dump), *KEEP_MAT, "-data", str(work / "workspace"), f"-command={command}",
          "-format=csv", "-unzip", f"-limit={limit}",
          *([f"-snapshot_identifier={snapshot}"] if snapshot else []),
          "org.eclipse.mat.api:query"],
@@ -347,7 +344,7 @@ def compare(source, work):
 
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh",
-         "--output-file", str(out)], work / "mnemosyne.log")
+         *KEEP_OURS, "--output-file", str(out)], work / "mnemosyne.log")
     report, no_graph = without_graph(json.loads(out.read_text()))
 
     mat = parse_histogram(mat_query(dump, "histogram"))
@@ -373,9 +370,15 @@ def compare(source, work):
         ("histogram (objects, shallow)", diff_histogram(mat, report)),
         ("class retained size", retained),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
-        ("instance field values", diff_fields(dump, mat)),
-        ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
     ]
+    if KEEP_OURS:
+        print("  instance field values, paths to GC roots: not compared "
+              "(inspect and gc-path cannot keep unreachable objects)")
+    else:
+        sections += [
+            ("instance field values", diff_fields(dump, mat)),
+            ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
+        ]
     if no_graph:
         print("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)
@@ -390,6 +393,11 @@ def compare(source, work):
 
 
 def main(dumps):
+    if "--keep-unreachable" in dumps:
+        # MAT indexes the dump on its first run, so every run gets the option.
+        KEEP_MAT.append("-keep_unreachable_objects")
+        KEEP_OURS.append("--keep-unreachable")
+        dumps = [d for d in dumps if d != "--keep-unreachable"]
     if not dumps:
         print(__doc__, file=sys.stderr)
         return 2
