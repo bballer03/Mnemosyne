@@ -56,6 +56,28 @@ public final class DumpSet {
         }
     }
 
+    /** Named like a String's array, but not text. */
+    static final class ByteValue {
+        final byte[] value = {0, 0};
+    }
+
+    static final class CharValue {
+        final char[] value = "not text".toCharArray();
+    }
+
+    /** What is shown as text besides a String, and what only looks like it. */
+    static final class Texts {
+        final Object byteValue = new ByteValue();
+        final Object charValue = new CharValue();
+        // Room to spare, so the array is longer than the text.
+        final StringBuilder builder = new StringBuilder(64).append("built \u00e9\n\u6f22");
+        final StringBuffer buffer = new StringBuffer("buffered");
+        final StringBuilder unused = new StringBuilder();
+        final char[] chars = "characters \u6f22".toCharArray();
+        final char[] longChars = "0123456789".repeat(200).toCharArray();
+        final char[] zeros = new char[8];
+    }
+
     static final class Value {
         final byte[] bytes = new byte[64];
     }
@@ -169,6 +191,7 @@ public final class DumpSet {
             StaticHolder.HASH_MAP.put(i, new Value());
         }
 
+        ROOTS.add(new Texts());
         ROOTS.add(new boolean[101]);
         ROOTS.add(new byte[102]);
         ROOTS.add(new char[103]);

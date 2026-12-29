@@ -1,5 +1,5 @@
 use super::types::CellValue;
-use crate::analysis::string_analysis::extract_string_value;
+use crate::analysis::string_analysis::{char_array_text, extract_string_value, TEXT_CLASSES};
 use crate::hprof::ObjectGraph;
 
 /// MAT's limit, in UTF-16 units, so OQL gives the same text as in MAT.
@@ -13,8 +13,9 @@ pub(crate) fn synth_to_string(graph: &ObjectGraph, object_id: u64) -> CellValue 
         return CellValue::Null;
     };
 
-    if class_name == "java.lang.String" {
+    if class_name == "char[]" || TEXT_CLASSES.contains(&class_name.as_str()) {
         return extract_string_value(graph, object_id)
+            .or_else(|| char_array_text(graph, object_id))
             .map(truncate_string)
             .map(CellValue::Str)
             .unwrap_or(CellValue::Null);

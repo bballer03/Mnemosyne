@@ -1,4 +1,4 @@
-use super::string_analysis::extract_string_value;
+use super::string_analysis::{char_array_text, extract_string_value};
 use crate::graph::group_retained_sizes;
 use crate::graph::DominatorTree;
 use crate::hprof::{read_field, FieldValue, GcRootType, ObjectGraph, ObjectId};
@@ -240,7 +240,8 @@ fn resolve_thread_name(graph: &ObjectGraph, object_id: ObjectId) -> Option<Strin
         FieldValue::ObjectRef(Some(name_id)) => name_id,
         _ => return None,
     };
-    extract_string_value(graph, name_id)
+    // Up to JDK 6 the name is a `char[]`, not a String.
+    extract_string_value(graph, name_id).or_else(|| char_array_text(graph, name_id))
 }
 
 fn resolve_stack_trace(

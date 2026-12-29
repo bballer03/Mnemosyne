@@ -117,6 +117,36 @@ pub fn analyze_strings(
     }
 }
 
+/// The classes that keep their text in a `value` array. Any other class may use
+/// that name for an array that is not text.
+pub(crate) const TEXT_CLASSES: [&str; 3] = [
+    "java.lang.String",
+    "java.lang.StringBuilder",
+    "java.lang.StringBuffer",
+];
+
+/// The text of a `char[]`. As in MAT, it is empty where the first 1024
+/// characters are all zero.
+pub(crate) fn char_array_text(graph: &ObjectGraph, array_id: ObjectId) -> Option<String> {
+    let object = graph.objects.get(&array_id)?;
+    let ObjectKind::PrimitiveArray {
+        element_type: field_types::CHAR,
+        length,
+    } = object.kind
+    else {
+        return None;
+    };
+    // No data for an array that has elements means it was not retained.
+    if object.field_data.is_empty() && length != 0 {
+        return None;
+    }
+    let units = utf16_units(&object.field_data, true);
+    if units.iter().take(1024).all(|&unit| unit == 0) {
+        return Some(String::new());
+    }
+    Some(String::from_utf16_lossy(&units))
+}
+
 pub(crate) fn extract_string_value(graph: &ObjectGraph, string_id: ObjectId) -> Option<String> {
     let object = graph.objects.get(&string_id)?;
     let (value, _) = decode_string_object(graph, object)?;
@@ -124,6 +154,9 @@ pub(crate) fn extract_string_value(graph: &ObjectGraph, string_id: ObjectId) -> 
 }
 
 fn decode_string_object(graph: &ObjectGraph, object: &HeapObject) -> Option<(String, u64)> {
+    if !TEXT_CLASSES.contains(&graph.class_name(object.class_id)?) {
+        return None;
+    }
     let field = |name| read_field(object, &graph.classes, name, graph.identifier_size);
     let value_ref = match field("value")? {
         FieldValue::ObjectRef(Some(array_id)) => array_id,
@@ -349,6 +382,14 @@ mod tests {
         );
 
         graph
+    }
+
+    #[test]
+    fn only_text_classes_are_text() {
+        let mut graph = make_graph();
+        assert!(extract_string_value(&graph, 10).is_some());
+        graph.classes.get_mut(&2).unwrap().name = Some("java.util.LinkedHashMap$Entry".into());
+        assert_eq!(extract_string_value(&graph, 10), None);
     }
 
     #[test]

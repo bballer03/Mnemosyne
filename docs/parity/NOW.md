@@ -5,16 +5,15 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
 **Current row:** none
-**Next three rows:** P0-51, P0-52 (then GATE)
+**Next three rows:** P0-52 (then GATE)
 **Blocked:** none
 
 ## Fixes from the failed gate
-1. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
-2. P0-52: direct dominator children are called "descendants".
+1. P0-52: direct dominator children are called "descendants".
 
 ## Last session
-- P0-50 verified: leak records on the 60000-link dump take under 1 s (before: killed). P0-53 (new, verified): tied leak suspects came out in a different order on each run.
-- `analyze` has no --min-severity flag; set MNEMOSYNE_MIN_SEVERITY=low.
+- P0-51 verified: only String, StringBuilder, StringBuffer and char[] are shown as text; JDK 6 thread names now show.
+- The blocked rows were tried again: the ledger has none blocked now, so the owner note is removed.
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.
@@ -32,8 +31,3 @@ NEXT: BUILD phase=0
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.

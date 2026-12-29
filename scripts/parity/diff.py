@@ -61,6 +61,7 @@ FIELD_CHECKS = {
                      "baseRef.@", "middleRef.@", "leafRef.@"],
     "DumpSet$Value": ["bytes.@"],
     "DumpSet$Empty": ["baseLong", "baseByte", "baseRef.@", "toString(name)"],
+    "DumpSet$Texts": ["byteValue.@", "charValue.@"],
     "java.util.ArrayList": ["size", "modCount", "elementData.@"],
     "java.util.LinkedHashMap": ["size", "modCount", "threshold", "head.@", "tail.@", "table.@"],
 }
@@ -210,19 +211,20 @@ def java_text(text):
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
-def diff_strings(dump, classes):
-    """[(address, MAT, ours)] for every String whose text differs, or None if
-    the dump has no String."""
-    if "java.lang.String" not in classes:
+def diff_strings(dump, classes, name="java.lang.String"):
+    """[(address, MAT, ours)] for every object of `name` whose text differs, or
+    None if the dump has none."""
+    if name not in classes:
         return None
-    text = mat_query(dump, 'oql "SELECT s.@objectAddress, toString(s) FROM java.lang.String s"')
+    text = mat_query(dump, f'oql "SELECT s.@objectAddress, toString(s) FROM {name} s"')
     mat = {int(row[0]): java_text(row[1]) for row in csv_rows(text)}
     # A CSV cell is empty for "" and for null, so MAT is asked which have no array.
-    text = mat_query(dump, 'oql "SELECT s.@objectAddress FROM java.lang.String s WHERE (s.value = null)"')
-    mat.update((int(row[0]), "null") for row in csv_rows(text))
+    if name != "char[]":
+        text = mat_query(dump, f'oql "SELECT s.@objectAddress FROM {name} s WHERE (s.value = null)"')
+        mat.update((int(row[0]), "null") for row in csv_rows(text))
     out = subprocess.run(
         [str(BIN), "query", str(dump),
-         'SELECT @objectAddress, @toString FROM "java.lang.String"', *KEEP_OURS],
+         f'SELECT @objectAddress, @toString FROM "{name}"', *KEEP_OURS],
         capture_output=True, check=True)
     # A string can hold line breaks, so rows are split where the next one starts.
     parts = re.split(r"^0x([0-9A-F]{8,16}) \| ", out.stdout.decode(), flags=re.M)
@@ -974,6 +976,8 @@ def compare_dump(source, dump, show):
     sections += [
         ("instance field values", diff_fields(dump, mat)),
         ("string values", None if no_graph else diff_strings(dump, mat)),
+        *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
+          for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),
