@@ -1,19 +1,16 @@
 STATE: RUN
-NEXT: BUILD phase=0
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
 **Current row:** none
-**Next three rows:** P0-52 (then GATE)
+**Next three rows:** none in phase 0; next step is the fifth gate
 **Blocked:** none
 
-## Fixes from the failed gate
-1. P0-52: direct dominator children are called "descendants".
-
 ## Last session
-- P0-51 verified: only String, StringBuilder, StringBuffer and char[] are shown as text; JDK 6 thread names now show.
-- The blocked rows were tried again: the ledger has none blocked now, so the owner note is removed.
+- P0-52 verified: the dominator count is now labelled "immediately dominates N objects" (Q33). All phase 0 rows are verified; the four findings of gate 4 are fixed. Rust 898, session 58, UI, clippy, fmt pass.
+- diff.py has a new section, so the gate's --fresh-mat run also covers it.
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.

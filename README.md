@@ -646,7 +646,7 @@ section dominators
   dominator#0
     name=com.example.UserSessionCache
     parent=<heap-root>
-    descendants=642
+    immediately_dominates=642
     retained_mb=512.00
 section ai
   source=built-in rules (no model)

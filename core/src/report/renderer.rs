@@ -580,6 +580,10 @@ fn render_json(analysis: &AnalyzeResponse) -> CoreResult<String> {
     Ok(to_string_pretty(analysis)?)
 }
 
+fn object_count(count: usize) -> String {
+    format!("{count} object{}", if count == 1 { "" } else { "s" })
+}
+
 fn render_toon(analysis: &AnalyzeResponse) -> String {
     let mut doc = String::new();
     doc.push_str("TOON v1\n");
@@ -777,7 +781,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             push_kv(&mut doc, 4, "name", &dom.name);
             push_kv(&mut doc, 4, "parent", parent);
-            push_kv(&mut doc, 4, "descendants", dom.dominates);
+            push_kv(&mut doc, 4, "immediately_dominates", dom.dominates);
         }
     }
 
@@ -1026,8 +1030,10 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             body.push_str(&format!(
-                "{} dominated by {} ({} descendants)\n",
-                dom.name, parent, dom.dominates
+                "{} dominated by {} (immediately dominates {})\n",
+                dom.name,
+                parent,
+                object_count(dom.dominates)
             ));
         }
     }
@@ -1197,8 +1203,10 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             doc.push_str(&format!(
-                "- `{}` immediately dominated by `{}` ({} descendants)\n",
-                dom.name, parent, dom.dominates
+                "- `{}` immediately dominated by `{}` (immediately dominates {})\n",
+                dom.name,
+                parent,
+                object_count(dom.dominates)
             ));
         }
     }
@@ -1814,6 +1822,28 @@ mod tests {
             text.contains("response provenance"),
             "response provenance detail missing"
         );
+    }
+
+    #[test]
+    fn dominator_counts_are_not_called_descendants() {
+        let mut response = sample_referrer_response();
+        response.graph.dominators = [1, 2]
+            .map(|dominates| crate::graph::DominatorNode {
+                name: "Node".into(),
+                class_name: "Node".into(),
+                object_id: "0x1".into(),
+                dominates,
+                immediate_dominator: None,
+                retained_size: 24,
+                shallow_size: 16,
+            })
+            .into();
+
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(text.contains("(immediately dominates 1 object)"), "{text}");
+            assert!(text.contains("(immediately dominates 2 objects)"), "{text}");
+        }
+        assert!(render_toon(&response).contains("immediately_dominates=2\n"));
     }
 
     #[test]

@@ -715,6 +715,20 @@ def diff_dominators(mat, report):
             if mat_sizes.get(a) != ours.get(a)]
 
 
+def diff_dominated(dump, report):
+    """[(address, MAT, ours)] for how many objects each listed dominator
+    immediately dominates."""
+    rows = []
+    for d in report["graph"]["dominators"]:
+        address = d["object_id"]
+        mat = len(csv_rows(mat_query(
+            dump, "oql \"SELECT x.@objectAddress FROM OBJECTS "
+            f"( SELECT OBJECTS dominators(s) FROM OBJECTS {address} s ) x\"")))
+        if mat != d["dominates"]:
+            rows.append((address, mat, d["dominates"]))
+    return rows
+
+
 def diff_retained(dump):
     """[(address, MAT, ours)] for the retained size of every object."""
     text = mat_query(
@@ -969,6 +983,7 @@ def compare_dump(source, dump, show):
         ("collections", None if no_graph else diff_collections(dump, report, mat)),
         ("totals of cut lists", None if no_graph else diff_cut_lists(dump, mat, report)),
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
+        ("objects immediately dominated", None if no_graph else diff_dominated(dump, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),

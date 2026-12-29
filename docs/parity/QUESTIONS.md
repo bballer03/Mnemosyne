@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q33 (2026-12-29) Label for the dominator count (P0-52)
+**Choice:** text and Markdown say "(immediately dominates N objects)". In TOON
+the key `descendants` is now `immediately_dominates`. JSON and MCP keep
+`dominates`.
+**Reason:** the number counts direct dominator children only. Keeping the old
+key would keep the wrong label for TOON readers.
+Answer:
+
 ## Q32 (2026-12-29) Fourth phase 0 gate: NO-GO, the loop is waiting
 **Question:** the compared numbers match MAT on 18 reference dumps, but the gate
 found a failing desktop test with red CI (P0-46, P0-25), a quadratic leak
