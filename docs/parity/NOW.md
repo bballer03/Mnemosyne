@@ -1,11 +1,11 @@
 STATE: RUN
-NEXT: BUILD phase=0
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** P0-41, then the phase 0 gate (the third: a NO-GO means STATE: WAITING)
+**Next three rows:** the phase 0 gate (the third: a NO-GO means STATE: WAITING)
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
@@ -14,9 +14,11 @@ NEXT: BUILD phase=0
 3. ~~P0-38: `--by-referrer` hang~~ verified.
 4. ~~P0-39: small sizes print as 0.00 MB~~ verified.
 5. ~~P0-40: a UI test batch at its memory ceiling~~ verified.
-6. P0-41: CI's Clippy fails on one line (`collection.rs:243`), so the Rust job is red.
+6. ~~P0-41: CI's Clippy failure~~ verified.
 
 ## Last session
+- P0-41 verified: CI is green on all four jobs.
+- To run CI's Clippy here: `RUSTUP_HOME=$PWD/target/rustup-ci cargo +1.101 clippy --workspace --all-targets --keep-going -- -D warnings` with its own CARGO_TARGET_DIR. Installing it also self-updated ~/.cargo/bin/rustup to 1.29.4; add `--no-self-update` next time.
 - P0-40 verified: one failing DOM matcher inside `waitFor` caused the memory spike; assert booleans there. UI suite and tsc pass on Bun 1.2.5 (`npm i bun@1.2.5` in a temp dir). No Rust change.
 - P0-39 verified: one `format_size` for all text output; full dump set equal, Rust 891, clippy, fmt, UI suite pass.
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
