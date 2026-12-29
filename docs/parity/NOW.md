@@ -1,12 +1,17 @@
 STATE: RUN
-NEXT: GATE phase=0
+NEXT: SPEC phase=1
 
 # Now
 
-**Phase:** 0 Truth (sixth gate: NO-GO, see Q36)
+**Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** none in phase 0 (all verified). Gate 7, or what Q36 says if it is answered
+**Next three rows:** specs for P1-09 to P1-16, then P1-17 and P1-18, then BUILD P1-01 (decision note first)
 **Blocked:** none
+
+## Last session
+- Applied Q36 and wrote specs for P1-01 to P1-08 (docs/parity/specs/). CI is green on c722f68.
+- P1-05 and P1-07 are too big for one session: split them when their turn comes.
+- MAT's index for the 8.8 MB generated dump is 2.9 MB (54 bytes an object); it reopens in 1.2 s.
 
 ## Gate 6
 - On b112466, clean build, empty cache, fresh MAT: 18 dumps equal (432 sections; 360 with --keep-unreachable). Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.
@@ -21,10 +26,6 @@ NEXT: GATE phase=0
 - Both diff.py modes can run at the same time with `--jobs 3` each, next to the Rust tests: 7 minutes in all this time.
 - Run the UI suite on its own: next to a diff.py run, QueryConsolePanel tests pass their 5 s limit and the batch fails. Alone it takes 21 s.
 - The drop and gate5 dumps for extra checks are in target/gate5-new.
-
-## Gate 5
-- On 25bf04c, clean build, empty cache, fresh MAT: 18 dumps equal; one finding, P0-54.
-- Time and peak memory, 522 MB dump: 1.2 s / 523 MB, MAT 1.6 s / 243 MB (memory is P1-01).
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.

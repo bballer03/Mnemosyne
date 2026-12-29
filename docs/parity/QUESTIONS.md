@@ -17,7 +17,14 @@ first line to `STATE: RUN`.
 Status: no answer yet, but your note in NOW.md said to fix a failed gate's
 findings first, so P0-44 is fixed and verified. The next step is gate 7, unless
 you answer here that phase 0 passes on its own proof.
-Answer:
+Answer: Fix P0-44 and prove it. Then pass phase 0 on its own proof, without a
+seventh gate, set NOW.md to phase 1 and start it. If a gate is already done when
+you read this, fix a wrong number, a crash or red CI first, and put its other
+findings in rows of later phases. This is for phase 0 only: the gates of later
+phases stay as they are.
+Applied 2026-12-30: P0-44 was already verified (c722f68), gate 6 had no wrong
+number or crash left, and its other findings are P1-18. Phase 0 is passed on its
+own proof and NOW.md is at phase 1.
 
 ## Q35 (2026-12-29) What the class loader report lists (P0-54)
 **Choice:** every live loader, now also `<bootstrap>` (object id 0) and loaders
