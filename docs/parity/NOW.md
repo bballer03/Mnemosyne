@@ -16,7 +16,7 @@ NEXT: BUILD phase=1 HARD
 
 ## Earlier sessions
 - P1-05 verified: `ObjectGraph` fields and reading methods are private to core; CLI, desktop and tests use `Snapshot` (Q40). 18 dumps equal in both modes, outputs unchanged, Rust 899, session 58, UI, clippy (stable and 1.101) and fmt pass.
-- For P1-01: `Object` wraps `&HeapObject`, and `ObjectId` is an address. Both sit behind `core/src/snapshot/api.rs`. Core code outside hprof/ can still reach the fields, so search before changing them; graph/metrics.rs handle_unreachable is part of the parse and does.
+- `ObjectId` is an address, behind `core/src/snapshot/api.rs`. Core code outside hprof/ can still reach the fields, so search before changing them; graph/metrics.rs handle_unreachable is part of the parse and does.
 - Tests build graphs with `insert_object`, `insert_class`, `insert_gc_root` (feature `test-fixtures`).
 - `cargo fmt --all` on the tauri manifest rewrites tauri/src/logging/log_redact.rs; revert that file.
 
@@ -26,7 +26,6 @@ NEXT: BUILD phase=1 HARD
 - Both diff.py modes side by side with `--jobs 3` take under 10 minutes.
 - P1-05 is split: P1-20, P1-21, P1-22, P1-05. Add `Snapshot` methods only when a row calls them.
 - P1-01 decided (Q39): index arrays are written to disk as made. It is split; P1-19 (dominator tree as arrays) is verified: 4540 to 3764 MB on a 5 M object dump.
-- What still costs memory: `ObjectGraph.objects`, one hash map entry and two Vecs per object. MAT needs 1253 MB for a 1 GB dump; we need 4.5 GB for 206 MB.
 - Measuring tool and dump makers: target/p1-01/proto.rs (`rustc -O`, `proto DUMP a|b`) and Big.java (`java Big OUT.hprof 2700000` for 1 GB, 500000 for 206 MB). Not committed.
 - P1-07 also needs splitting when its turn comes; P1-10 may.
 - The design folder (docs/parity/design/README.md) is there now, so phase 2 UI rows are not blocked.
