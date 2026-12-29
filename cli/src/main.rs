@@ -51,7 +51,7 @@ use mnemosyne_core::{
         },
         format_size,
         inspect::{render as render_inspect_report, Format as InspectRenderFormat},
-        render_overview_report, render_report, ReportArtifact, ReportRequest,
+        render_extra_reports, render_overview_report, render_report, ReportArtifact, ReportRequest,
     },
     snapshot::{SnapshotManifest, SnapshotPayload, SnapshotStore, SNAPSHOT_SCHEMA_VERSION},
     CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, ParseOptions, Policy,
@@ -882,6 +882,25 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
             );
         }
 
+        let not_shown: Vec<&str> = [
+            (enable_threads, "--threads"),
+            (enable_strings, "--strings"),
+            (enable_collections, "--collections"),
+            (enable_classloaders, "--classloaders"),
+            (enable_top_instances, "--top-instances"),
+            (enable_by_referrer, "--by-referrer"),
+            (enable_duplicate_arrays, "--duplicate-arrays"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, flag)| enabled.then_some(flag))
+        .collect();
+        if !not_shown.is_empty() {
+            eprintln!(
+                "Not shown in overview mode: {}. Use --mode deep.",
+                not_shown.join(", ")
+            );
+        }
+
         let overview_options = OverviewOptions {
             top_n_classes: top_n,
             top_n_instances: top_n,
@@ -942,10 +961,16 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
     finish_spinner(&pb, "Analysis complete.");
 
     let output_format = config.output.clone();
-    let report = render_report(&ReportRequest {
+    let mut report = render_report(&ReportRequest {
         analysis: response.clone(),
         format: output_format.clone(),
     })?;
+    // On the terminal the tables below show these.
+    if args.output.is_some() && matches!(output_format, OutputFormat::Text) {
+        report
+            .contents
+            .push_str(&render_extra_reports(&response, &OutputFormat::Text));
+    }
 
     if emit_report(&report, args.output.as_deref())? {
         println!("{}", report.contents);

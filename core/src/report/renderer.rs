@@ -6,13 +6,12 @@ use crate::{
     plugin::PluginRegistry,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::to_string_pretty;
+use serde_json::{to_string_pretty, Map, Value};
 use std::fmt::Write as _;
 
 const OVERVIEW_BANNER: &str = "Overview mode (streaming, no object graph)";
 const OVERVIEW_LIMITATION_NOTE: &str =
     "Approximate shallow sizes only. Retained sizes, dominator tree, and leak suspects are not available.";
-
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -809,6 +808,8 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
         }
     }
 
+    doc.push_str(&render_extra_reports(analysis, &OutputFormat::Toon));
+
     doc
 }
 
@@ -818,6 +819,149 @@ fn push_kv<T: std::fmt::Display>(buf: &mut String, indent: usize, key: &str, val
     }
     let raw = value.to_string();
     let _ = writeln!(buf, "{}={}", key, escape_toon_value(&raw));
+}
+
+/// The reports that only some flags ask for, written from their serialized
+/// form so that no format drops a field. `Text` gives the Markdown layout; the
+/// CLI adds it to text reports written to a file.
+pub fn render_extra_reports(analysis: &AnalyzeResponse, format: &OutputFormat) -> String {
+    let reports = [
+        ("thread_report", "Threads", json(&analysis.thread_report)),
+        ("string_report", "Strings", json(&analysis.string_report)),
+        (
+            "collection_report",
+            "Collections",
+            json(&analysis.collection_report),
+        ),
+        (
+            "array_report",
+            "Duplicate Arrays",
+            json(&analysis.array_report),
+        ),
+        (
+            "top_instances",
+            "Top Instances",
+            json(&analysis.top_instances),
+        ),
+    ];
+    let mut doc = String::new();
+    for (key, title, report) in reports {
+        let Some(Value::Object(fields)) = report else {
+            continue;
+        };
+        match format {
+            OutputFormat::Toon => {
+                doc.push_str(&format!("section {key}\n"));
+                toon_fields(&mut doc, 2, &fields);
+            }
+            OutputFormat::Html => {
+                doc.push_str(&format!("<section><h2>{title}</h2>"));
+                html_fields(&mut doc, &fields);
+                doc.push_str("</section>");
+            }
+            _ => {
+                doc.push_str(&format!("\n## {title}\n\n"));
+                markdown_fields(&mut doc, &fields);
+            }
+        }
+    }
+    doc
+}
+
+fn json<T: serde::Serialize>(report: &Option<T>) -> Option<Value> {
+    report
+        .as_ref()
+        .and_then(|report| serde_json::to_value(report).ok())
+}
+
+fn cell(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "not available".into(),
+        other => other.to_string(),
+    }
+}
+
+/// The rows of a list of records, with every column that any row has.
+fn table(value: &Value) -> Option<(Vec<&String>, Vec<&Map<String, Value>>)> {
+    let rows: Vec<_> = value
+        .as_array()?
+        .iter()
+        .map(Value::as_object)
+        .collect::<Option<_>>()?;
+    let mut columns: Vec<&String> = Vec::new();
+    for key in rows.iter().flat_map(|row| row.keys()) {
+        if !columns.contains(&key) {
+            columns.push(key);
+        }
+    }
+    (!rows.is_empty()).then_some((columns, rows))
+}
+
+fn toon_fields(doc: &mut String, indent: usize, fields: &Map<String, Value>) {
+    for (key, value) in fields {
+        match table(value) {
+            Some((_, rows)) => {
+                for (idx, row) in rows.iter().enumerate() {
+                    doc.push_str(&format!("{:indent$}{key}#{idx}\n", ""));
+                    toon_fields(doc, indent + 2, row);
+                }
+            }
+            None => push_kv(doc, indent, key, cell(value)),
+        }
+    }
+}
+
+fn markdown_fields(doc: &mut String, fields: &Map<String, Value>) {
+    let escape = |value: &Value| cell(value).replace('|', "\\|").replace(['\n', '\r'], " ");
+    for (key, value) in fields.iter().filter(|(_, value)| table(value).is_none()) {
+        doc.push_str(&format!("- {key}: {}\n", escape(value)));
+    }
+    for (key, (columns, rows)) in fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, table(value)?)))
+    {
+        doc.push_str(&format!("\n### {key}\n\n|"));
+        for column in &columns {
+            doc.push_str(&format!(" {column} |"));
+        }
+        doc.push_str(&format!("\n|{}\n", "---|".repeat(columns.len())));
+        for row in rows {
+            doc.push('|');
+            for column in &columns {
+                let value = row.get(*column).unwrap_or(&Value::Null);
+                doc.push_str(&format!(" {} |", escape(value)));
+            }
+            doc.push('\n');
+        }
+    }
+}
+
+fn html_fields(doc: &mut String, fields: &Map<String, Value>) {
+    doc.push_str("<ul>");
+    for (key, value) in fields.iter().filter(|(_, value)| table(value).is_none()) {
+        doc.push_str(&format!("<li>{key}: {}</li>", escape_html(&cell(value))));
+    }
+    doc.push_str("</ul>");
+    for (key, (columns, rows)) in fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, table(value)?)))
+    {
+        doc.push_str(&format!("<h3>{key}</h3><table><tr>"));
+        for column in &columns {
+            doc.push_str(&format!("<th>{column}</th>"));
+        }
+        doc.push_str("</tr>");
+        for row in rows {
+            doc.push_str("<tr>");
+            for column in &columns {
+                let value = row.get(*column).unwrap_or(&Value::Null);
+                doc.push_str(&format!("<td>{}</td>", escape_html(&cell(value))));
+            }
+            doc.push_str("</tr>");
+        }
+        doc.push_str("</table>");
+    }
 }
 
 fn render_text(analysis: &AnalyzeResponse) -> String {
@@ -1136,6 +1280,8 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         }
     }
 
+    doc.push_str(&render_extra_reports(analysis, &OutputFormat::Markdown));
+
     doc
 }
 
@@ -1356,6 +1502,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             {unreachable_block}
             {classloader_block}
             {referrer_block}
+            {extra_block}
       {ai_block}
             {provenance_block}
 </section>"#,
@@ -1369,6 +1516,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
         unreachable_block = unreachable_block,
         classloader_block = classloader_block,
         referrer_block = referrer_block,
+        extra_block = render_extra_reports(analysis, &OutputFormat::Html),
         provenance_block = provenance_block
     )
 }

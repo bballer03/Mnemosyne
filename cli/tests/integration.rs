@@ -3919,3 +3919,84 @@ fn text_reports_do_not_round_small_sizes_to_zero() {
         }
     }
 }
+
+#[test]
+fn analyze_writes_every_requested_report_in_every_format() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let dir = tempfile::tempdir().unwrap();
+    let flags = [
+        "--threads",
+        "--strings",
+        "--collections",
+        "--duplicate-arrays",
+        "--top-instances",
+    ];
+    for (format, headings) in [
+        (
+            "toon",
+            [
+                "section thread_report",
+                "section string_report",
+                "section collection_report",
+                "section array_report",
+                "section top_instances",
+            ],
+        ),
+        (
+            "markdown",
+            [
+                "## Threads",
+                "## Strings",
+                "## Collections",
+                "## Duplicate Arrays",
+                "## Top Instances",
+            ],
+        ),
+        (
+            "html",
+            [
+                "<h2>Threads",
+                "<h2>Strings",
+                "<h2>Collections",
+                "<h2>Duplicate Arrays",
+                "<h2>Top Instances",
+            ],
+        ),
+        (
+            "text",
+            [
+                "## Threads",
+                "## Strings",
+                "## Collections",
+                "## Duplicate Arrays",
+                "## Top Instances",
+            ],
+        ),
+    ] {
+        let path = dir.path().join(format);
+        let (mut command, _sandbox) = cli_command();
+        command
+            .arg("analyze")
+            .arg(fixture.path())
+            .args(flags)
+            .args(["--format", format, "-o"])
+            .arg(&path)
+            .assert()
+            .success();
+        let report = fs::read_to_string(&path).unwrap();
+        for heading in headings {
+            assert!(report.contains(heading), "{format} {heading}: {report}");
+        }
+        assert!(report.contains("object_id"), "{format}: {report}");
+    }
+
+    let (mut command, _sandbox) = cli_command();
+    command
+        .arg("analyze")
+        .arg(fixture.path())
+        .args(flags)
+        .args(["--mode", "overview"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Not shown in overview mode"));
+}

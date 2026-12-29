@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q28 (2026-12-29) How the other formats show the flag reports (P0-43)
+**Choice:** TOON, Markdown, HTML and `--format text -o` now write the threads,
+strings, collections, duplicate arrays and top instances reports from their
+serialized form: every field, exact byte numbers, stack traces as JSON in one
+cell. Overview mode cannot build them and says so on stderr.
+**Reason:** one writer shows every field of every report; layouts designed per
+report belong to the query registry and the UI.
+Answer:
+
 ## Q27 (2026-12-29) What a flame graph shows and leaves out (P0-42)
 **Choice:** the dominator graph merges objects of one class under the same
 parents and counts every object's own size. All three graphs now end with a
