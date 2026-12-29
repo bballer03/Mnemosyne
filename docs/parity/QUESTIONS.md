@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q30 (2026-12-29) Rule-based insights name no model (P0-46)
+**Choice:** `model` and `confidence` are left out of insights JSON (CLI and MCP)
+unless a provider wrote the answer. Text, Markdown, HTML and TOON say "Source:
+built-in rules (no model)" (TOON key `source`, replacing `model` and
+`confidence_pct`). Stub mode counts as rules.
+**Reason:** no model ran, and the percentage came from a formula over the leak
+count and temperature.
+Answer:
+
 ## Q29 (2026-12-29) `changed_classes` in diff output (P0-45)
 **Choice:** it now lists real classes with their shallow sizes, ten at most in
 both modes (object mode gave five). Without an object graph it is `null` in

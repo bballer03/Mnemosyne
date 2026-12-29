@@ -174,8 +174,6 @@ Fixture: `build_graph_fixture()` — a small heap with a `com.example.BigCache` 
   ],
   "step_result": {
     "summary": "com.example.BigCache is retaining ~0.00 MB in 2 objects; prioritize freeing it to reclaim 1.3% of the heap.",
-    "confidence": 0.7039999961853027,
-    "model": "gpt-4.1-mini",
     "recommendations": [
       "Guard com.example.BigCache lifetimes: ensure cleanup hooks dispose unused entries.",
       "Add targeted instrumentation (counters, timers) around the suspected allocation sites."

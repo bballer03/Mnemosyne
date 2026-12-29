@@ -777,13 +777,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
 
     doc.push_str("section ai\n");
     if let Some(ai) = &analysis.ai {
-        push_kv(&mut doc, 2, "model", &ai.model);
-        push_kv(
-            &mut doc,
-            2,
-            "confidence_pct",
-            format!("{:.0}", ai.confidence * 100.0),
-        );
+        push_kv(&mut doc, 2, "source", ai.source_label());
         push_kv(&mut doc, 2, "summary", &ai.summary);
         if ai.recommendations.is_empty() {
             push_kv(&mut doc, 2, "recommendations", "none");
@@ -1093,12 +1087,7 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
 
     if let Some(ai) = &analysis.ai {
         body.push_str("\nAI Insights\n-----------\n");
-        body.push_str(&format!(
-            "Model {} (confidence {:.0}%)\n{}\n",
-            ai.model,
-            ai.confidence * 100.0,
-            ai.summary
-        ));
+        body.push_str(&format!("Source: {}\n{}\n", ai.source_label(), ai.summary));
         for rec in &ai.recommendations {
             body.push_str(&format!("- {rec}\n"));
         }
@@ -1256,11 +1245,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     if let Some(ai) = &analysis.ai {
         doc.push_str("\n## AI Insights\n");
-        doc.push_str(&format!(
-            "- Model `{}` confidence {:.0}%\n",
-            ai.model,
-            ai.confidence * 100.0
-        ));
+        doc.push_str(&format!("- Source: {}\n", ai.source_label()));
         doc.push_str(&format!("  {}\n", ai.summary));
         if !ai.recommendations.is_empty() {
             doc.push_str("  ### Recommendations\n");
@@ -1335,9 +1320,8 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 format!("<ul>{items}</ul>")
             };
             format!(
-                "<section><h2>AI Insights</h2><p><strong>Model:</strong> {model} (confidence {confidence:.0}%)</p><p>{summary}</p>{recs}</section>",
-                model = escape_html(&ai.model),
-                confidence = ai.confidence * 100.0,
+                "<section><h2>AI Insights</h2><p><strong>Source:</strong> {source}</p><p>{summary}</p>{recs}</section>",
+                source = escape_html(&ai.source_label()),
                 summary = escape_html(&ai.summary),
                 recs = recs,
             )

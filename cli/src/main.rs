@@ -1745,12 +1745,7 @@ async fn handle_explain(args: ExplainArgs, base_config: &AppConfig) -> Result<()
     let ai = generate_ai_insights_async(&response.summary, &targeted, &config.ai).await?;
     finish_spinner(&pb, "Explanation complete.");
 
-    println!(
-        "{} {} (confidence {:.0}%)",
-        bold_label("Model:"),
-        ai.model,
-        ai.confidence * 100.0
-    );
+    println!("{} {}", bold_label("Source:"), ai.source_label());
     println!("{}", ai.summary);
     if !ai.recommendations.is_empty() {
         println!("{}", bold_label("Recommendations:"));

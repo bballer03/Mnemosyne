@@ -922,7 +922,7 @@ mnemosyne-cli explain heap.hprof --min-severity high --package com.example
 Expected output pattern:
 
 ```text
-Model: rules (confidence 83%)
+Source: built-in rules (no model)
 The dominant retained set is rooted in a long-lived cache that still references request-scoped state.
 Recommendations:
 - Bound the cache.

@@ -1897,11 +1897,19 @@ fn test_analyze_json_with_ai_includes_ai_section() {
         .get("ai")
         .and_then(Value::as_object)
         .expect("ai object");
-    assert!(ai.contains_key("model"));
     assert!(ai.contains_key("summary"));
-    assert!(ai.contains_key("recommendations"));
-    assert!(ai.contains_key("confidence"));
     assert!(ai.contains_key("wire"));
+    // Built-in rules call no model, so they report none and no confidence.
+    assert!(!ai.contains_key("model"));
+    assert!(!ai.contains_key("confidence"));
+    let response = ai["wire"]["response"].as_str().unwrap();
+    assert!(!response.contains("model=") && !response.contains("confidence_pct="));
+    let recommendations = ai["recommendations"].as_array().unwrap();
+    let mut seen = Vec::new();
+    for item in recommendations {
+        assert!(!seen.contains(&item), "{recommendations:?}");
+        seen.push(item);
+    }
 }
 
 #[test]

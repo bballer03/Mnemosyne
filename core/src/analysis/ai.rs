@@ -22,11 +22,29 @@ fn escape_toon_value(input: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiInsights {
-    pub model: String,
+    /// The model that wrote the text. `None` when built-in rules wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub summary: String,
     pub recommendations: Vec<String>,
-    pub confidence: f32,
+    /// What the model says about its own answer, from 0 to 1. `None` when it
+    /// did not say, and for built-in rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     pub wire: AiWireExchange,
+}
+
+impl AiInsights {
+    /// Who wrote the text, for reports.
+    pub fn source_label(&self) -> String {
+        match (&self.model, self.confidence) {
+            (None, _) => "built-in rules (no model)".into(),
+            (Some(model), None) => format!("model {model}"),
+            (Some(model), Some(confidence)) => {
+                format!("model {model}, confidence {:.0}%", confidence * 100.0)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,7 +110,7 @@ pub fn generate_ai_insights(
     config: &AiConfig,
 ) -> CoreResult<AiInsights> {
     match config.mode {
-        AiMode::Stub => Ok(generate_stub_ai_insights(summary, leaks, config)),
+        AiMode::Stub => Ok(generate_stub_ai_insights(summary, leaks)),
         AiMode::Rules => Ok(generate_rule_based_ai_insights(summary, leaks, config)),
         AiMode::Provider => generate_provider_ai_insights(summary, leaks, config),
     }
@@ -282,11 +300,7 @@ fn redact_toon_key(prompt: &str, key: &str, replacement: &str) -> String {
         .join("\n")
 }
 
-fn generate_stub_ai_insights(
-    summary: &HeapSummary,
-    leaks: &[LeakInsight],
-    config: &AiConfig,
-) -> AiInsights {
+fn generate_stub_ai_insights(summary: &HeapSummary, leaks: &[LeakInsight]) -> AiInsights {
     let top = leaks
         .iter()
         .max_by_key(|leak| leak.retained_size_bytes)
@@ -323,17 +337,15 @@ fn generate_stub_ai_insights(
         recs.push("Capture a heap dump under load to validate steady-state behavior.".into());
     }
 
-    let confidence = (0.55 + leaks.len() as f32 * 0.05 - config.temperature * 0.1).clamp(0.3, 0.92);
-
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text,
         recommendations: recs,
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt: build_toon_prompt(summary, leaks),
-            response: build_toon_response(summary, &top, confidence, config),
+            response: build_toon_response(summary, &top),
         },
     }
 }
@@ -351,12 +363,10 @@ fn generate_rule_based_ai_insights(
         summary,
         leaks,
         top_leak: top.clone(),
-        config,
     };
 
     let mut summary_text = String::new();
     let mut recommendations = Vec::new();
-    let mut confidence = (0.52 - config.temperature * 0.08).clamp(0.3, 0.9);
 
     for task in &config.tasks {
         if !task.enabled {
@@ -369,8 +379,12 @@ fn generate_rule_based_ai_insights(
                 summary_text = fragment;
             }
         }
-        recommendations.extend(output.recommendations);
-        confidence = (confidence + output.confidence_delta).clamp(0.3, 0.92);
+        for recommendation in output.recommendations {
+            // Two tasks can give the same advice.
+            if !recommendations.contains(&recommendation) {
+                recommendations.push(recommendation);
+            }
+        }
     }
 
     if summary_text.is_empty() {
@@ -382,14 +396,14 @@ fn generate_rule_based_ai_insights(
     }
 
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text,
         recommendations,
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt: build_toon_prompt(summary, leaks),
-            response: build_toon_response(summary, &top, confidence, config),
+            response: build_toon_response(summary, &top),
         },
     }
 }
@@ -435,17 +449,15 @@ fn generate_rule_based_chat_insights(
     } else {
         vec!["Capture another heap under load to confirm the healthy-heap baseline.".into()]
     };
-    let confidence = 0.68;
-
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text.clone(),
         recommendations: recommendations.clone(),
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt,
-            response: build_chat_toon_response(&summary_text, &recommendations, confidence, config),
+            response: build_chat_toon_response(&summary_text, &recommendations),
         },
     }
 }
@@ -458,34 +470,18 @@ fn generate_stub_chat_insights(
     focus_leak_id: Option<&str>,
     config: &AiConfig,
 ) -> AiInsights {
-    let mut ai =
-        generate_rule_based_chat_insights(summary, leaks, question, history, focus_leak_id, config);
-    ai.confidence = 0.55;
-    let leak_context = focus_leaks(leaks, focus_leak_id);
-    ai.wire.prompt = build_chat_toon_prompt(
-        summary,
-        &leak_context,
-        question,
-        history,
-        focus_leak_id,
-        config,
-    );
-    ai.wire.response =
-        build_chat_toon_response(&ai.summary, &ai.recommendations, ai.confidence, config);
-    ai
+    generate_rule_based_chat_insights(summary, leaks, question, history, focus_leak_id, config)
 }
 
 struct AiTaskContext<'a> {
     summary: &'a HeapSummary,
     leaks: &'a [LeakInsight],
     top_leak: Option<LeakInsight>,
-    config: &'a AiConfig,
 }
 
 struct AiTaskOutput {
     summary_fragment: Option<String>,
     recommendations: Vec<String>,
-    confidence_delta: f32,
 }
 
 fn run_rule_task(task: &AiTaskDefinition, context: &AiTaskContext<'_>) -> AiTaskOutput {
@@ -501,7 +497,6 @@ fn run_top_leak_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations: Vec::new(),
-            confidence_delta: 0.0,
         };
     };
 
@@ -514,7 +509,6 @@ fn run_top_leak_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
             percent = retained_percent(leak.retained_size_bytes, context.summary.total_size_bytes.unwrap_or_default()),
         )),
         recommendations: Vec::new(),
-        confidence_delta: 0.12,
     }
 }
 
@@ -523,7 +517,6 @@ fn run_healthy_heap_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations: Vec::new(),
-            confidence_delta: 0.0,
         };
     }
 
@@ -535,7 +528,6 @@ fn run_healthy_heap_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         recommendations: vec![
             "Capture a heap dump under load to validate steady-state behavior.".into(),
         ],
-        confidence_delta: 0.05,
     }
 }
 
@@ -559,7 +551,6 @@ fn run_remediation_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations,
-            confidence_delta: 0.08,
         };
     }
 
@@ -568,7 +559,6 @@ fn run_remediation_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         recommendations: vec![
             "Capture a heap dump under load to validate steady-state behavior.".into(),
         ],
-        confidence_delta: 0.03,
     }
 }
 
@@ -589,10 +579,7 @@ fn default_rule_summary(context: &AiTaskContext<'_>) -> String {
 
 fn default_rule_recommendation(context: &AiTaskContext<'_>) -> String {
     if context.top_leak.is_some() {
-        format!(
-            "Review the enabled AI task set for model `{}` to include a remediation-oriented rule.",
-            context.config.model
-        )
+        "Review the enabled AI task set to include a remediation-oriented rule.".into()
     } else {
         "Capture another heap sample under representative load before changing the AI task set."
             .into()
@@ -758,21 +745,9 @@ fn push_chat_history(buf: &mut String, history: &[AiChatTurn], config: &AiConfig
     }
 }
 
-fn build_chat_toon_response(
-    summary_text: &str,
-    recommendations: &[String],
-    confidence: f32,
-    config: &AiConfig,
-) -> String {
+fn build_chat_toon_response(summary_text: &str, recommendations: &[String]) -> String {
     let mut body = String::from("TOON v1\n");
     body.push_str("section response\n");
-    push_kv(&mut body, 2, "model", &config.model);
-    push_kv(
-        &mut body,
-        2,
-        "confidence_pct",
-        format!("{:.0}", confidence * 100.0),
-    );
     push_kv(&mut body, 2, "summary", summary_text);
     body.push_str("section recommendations\n");
     for (idx, item) in recommendations.iter().enumerate() {
@@ -842,11 +817,10 @@ fn parse_provider_toon_response(
         }
     }
 
-    let model = model.unwrap_or_else(|| config.model.clone());
+    let model = Some(model.unwrap_or_else(|| config.model.clone()));
     let summary = summary.ok_or_else(|| {
         CoreError::InvalidInput("provider TOON output missing response summary".into())
     })?;
-    let confidence = confidence.unwrap_or(0.5);
 
     Ok(AiInsights {
         model,
@@ -900,21 +874,9 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
     body
 }
 
-fn build_toon_response(
-    summary: &HeapSummary,
-    top: &Option<LeakInsight>,
-    confidence: f32,
-    config: &AiConfig,
-) -> String {
+fn build_toon_response(summary: &HeapSummary, top: &Option<LeakInsight>) -> String {
     let mut body = String::from("TOON v1\n");
     body.push_str("section response\n");
-    push_kv(&mut body, 2, "model", &config.model);
-    push_kv(
-        &mut body,
-        2,
-        "confidence_pct",
-        format!("{:.0}", confidence * 100.0),
-    );
 
     match top {
         Some(leak) => {
@@ -1066,7 +1028,7 @@ mod tests {
         let insights = generate_ai_insights(&summary, &[leak], &config).unwrap();
         assert!(insights.summary.contains("com.example.Leak"));
         assert!(insights.recommendations.len() >= 2);
-        assert!(insights.confidence > 0.5);
+        assert!(insights.model.is_none() && insights.confidence.is_none());
         assert!(insights.wire.prompt.starts_with("TOON v1"));
         assert!(insights.wire.response.contains("section response"));
     }
@@ -1227,13 +1189,13 @@ mod tests {
         std::env::set_var("MNEMOSYNE_TEST_AI_LOCAL_KEY", "dummy-key");
 
         let insights = generate_ai_insights(&summary, &[], &config).unwrap();
-        assert_eq!(insights.model, "test-provider");
+        assert_eq!(insights.model.as_deref(), Some("test-provider"));
         assert_eq!(insights.summary, "Provider-backed summary");
         assert_eq!(
             insights.recommendations,
             vec!["Do the cleanup", "Add instrumentation"]
         );
-        assert!((insights.confidence - 0.81).abs() < f32::EPSILON);
+        assert!((insights.confidence.unwrap() - 0.81).abs() < f32::EPSILON);
         assert_eq!(insights.wire.response, "TOON v1\nsection response\n  model=test-provider\n  confidence_pct=81\n  summary=Provider-backed summary\nsection recommendations\n  item#0=Do the cleanup\n  item#1=Add instrumentation\n");
 
         std::env::remove_var("MNEMOSYNE_TEST_AI_LOCAL_KEY");
@@ -1291,7 +1253,7 @@ mod tests {
         std::env::set_var("MNEMOSYNE_TEST_ANTHROPIC_KEY", "dummy-key");
 
         let insights = generate_ai_insights(&summary, &[], &config).unwrap();
-        assert_eq!(insights.model, "claude-test");
+        assert_eq!(insights.model.as_deref(), Some("claude-test"));
         assert_eq!(insights.summary, "Anthropic-backed summary");
         assert_eq!(
             insights.recommendations,
@@ -1300,7 +1262,7 @@ mod tests {
                 "Add request lifecycle instrumentation"
             ]
         );
-        assert!((insights.confidence - 0.79).abs() < f32::EPSILON);
+        assert!((insights.confidence.unwrap() - 0.79).abs() < f32::EPSILON);
 
         std::env::remove_var("MNEMOSYNE_TEST_ANTHROPIC_KEY");
         server.join().unwrap();

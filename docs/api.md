@@ -427,12 +427,10 @@ When mode resolves to `deep` (or `auto` on a small dump), `result` is a serializ
     "dominators": []
   },
   "ai": {
-    "model": "gpt-4.1-mini",
     "summary": "Top leak is retaining a large share of the heap.",
     "recommendations": [
       "Review cleanup and ownership boundaries."
     ],
-    "confidence": 0.74,
     "wire": {
       "format": "Toon",
       "prompt": "...",
@@ -775,16 +773,14 @@ When `session_id` is used and `leak_id` is omitted, Mnemosyne reuses the persist
 
 ### Result Shape
 
-`result` is the raw `AiInsights` object:
+`result` is the raw `AiInsights` object. `model` and `confidence` appear only when a provider wrote the answer; built-in rules call no model:
 
 ```json
 {
-  "model": "gpt-4.1-mini",
   "summary": "Top leak is retaining a large share of the heap.",
   "recommendations": [
     "Review cleanup and ownership boundaries."
   ],
-  "confidence": 0.74,
   "wire": {
     "format": "Toon",
     "prompt": "...",

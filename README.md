@@ -458,7 +458,7 @@ mnemosyne-cli explain heap.hprof --leak-id com.example.UserSessionCache::deadbee
 
 **Example output:**
 ```
-Model: gpt-4.1-mini (confidence 78%)
+Source: built-in rules (no model)
 com.example.UserSessionCache is retaining ~512.00 MB via 125432 instances; prioritize freeing it to reclaim 21.0% of the heap.
 Recommendations:
 - Guard com.example.UserSessionCache lifetimes: ensure cleanup hooks dispose unused entries.
@@ -649,8 +649,7 @@ section dominators
     descendants=642
     retained_mb=512.00
 section ai
-  model=gpt-4.1-mini
-  confidence_pct=78
+  source=built-in rules (no model)
   summary=UserSessionCache retains ~512 MB because cleanup threads stalled; freeing it would reclaim 21% of the heap.
   rec#0
     text=Guard UserSessionCache lifetimes with auto-expire entries
