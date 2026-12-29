@@ -124,67 +124,68 @@ pub(crate) fn extract_string_value(graph: &ObjectGraph, string_id: ObjectId) -> 
 }
 
 fn decode_string_object(graph: &ObjectGraph, object: &HeapObject) -> Option<(String, u64)> {
-    let value_ref = match read_field(object, &graph.classes, "value", graph.identifier_size)? {
+    let field = |name| read_field(object, &graph.classes, name, graph.identifier_size);
+    let value_ref = match field("value")? {
         FieldValue::ObjectRef(Some(array_id)) => array_id,
         _ => return None,
     };
     let array_object = graph.objects.get(&value_ref)?;
-    if array_object.field_data.is_empty() {
+    let ObjectKind::PrimitiveArray {
+        element_type,
+        length,
+    } = array_object.kind
+    else {
+        return None;
+    };
+    // No data for an array that has elements means it was not retained.
+    if array_object.field_data.is_empty() && length != 0 {
         return None;
     }
 
-    let coder = match read_field(object, &graph.classes, "coder", graph.identifier_size) {
+    let coder = match field("coder") {
         Some(FieldValue::Byte(value)) => Some(value),
         Some(FieldValue::Int(value)) => i8::try_from(value).ok(),
         _ => None,
     };
+    let data = &array_object.field_data;
+    let units: Vec<u16> = match element_type {
+        field_types::CHAR => utf16_units(data, true),
+        field_types::BYTE if coder == Some(1) => utf16_units(data, graph.utf16_big_endian),
+        // Latin-1: one byte per character.
+        field_types::BYTE => data.iter().map(|&byte| u16::from(byte)).collect(),
+        _ => return None,
+    };
 
-    decode_backing_array(array_object, coder)
-}
-
-fn decode_backing_array(array_object: &HeapObject, coder: Option<i8>) -> Option<(String, u64)> {
-    match array_object.kind {
-        ObjectKind::PrimitiveArray {
-            element_type: field_types::CHAR,
-            ..
-        } => Some((
-            decode_utf16_bytes(&array_object.field_data),
-            (array_object.field_data.len() / 2) as u64,
-        )),
-        ObjectKind::PrimitiveArray {
-            element_type: field_types::BYTE,
-            ..
-        } => {
-            let value = if coder == Some(1) {
-                decode_utf16_bytes(&array_object.field_data)
-            } else {
-                decode_latin1_bytes(&array_object.field_data)
+    // Before JDK 7u6 strings could share an array and name their part of it.
+    let units = match field("count") {
+        Some(FieldValue::Int(count)) => {
+            let offset = match field("offset") {
+                Some(FieldValue::Int(offset)) => offset,
+                _ => 0,
             };
-            let byte_length = if coder == Some(1) {
-                (array_object.field_data.len() / 2) as u64
-            } else {
-                array_object.field_data.len() as u64
-            };
-            Some((value, byte_length))
+            let rest = units.get(usize::try_from(offset).ok()?..)?;
+            &rest[..rest.len().min(usize::try_from(count).ok()?)]
         }
-        _ => None,
-    }
+        _ => &units[..],
+    };
+
+    Some((String::from_utf16_lossy(units), units.len() as u64))
 }
 
 // `as_chunks` is unstable on our pinned MSRV toolchain; suppress the newer
 // clippy lint (only fires on toolchains where it's stabilized) rather than
 // adopting an API not available everywhere this crate builds.
 #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
-fn decode_utf16_bytes(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
+fn utf16_units(bytes: &[u8], big_endian: bool) -> Vec<u16> {
+    let unit = if big_endian {
+        u16::from_be_bytes
+    } else {
+        u16::from_le_bytes
+    };
+    bytes
         .chunks_exact(2)
-        .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
-fn decode_latin1_bytes(bytes: &[u8]) -> String {
-    bytes.iter().map(|&byte| char::from(byte)).collect()
+        .map(|chunk| unit([chunk[0], chunk[1]]))
+        .collect()
 }
 
 #[cfg(test)]

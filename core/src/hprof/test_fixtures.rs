@@ -205,6 +205,25 @@ impl HeapDumpBuilder {
         self
     }
 
+    /// A class whose only content is one static `int`.
+    #[cfg(test)]
+    pub(crate) fn add_class_dump_with_static_int(
+        &mut self,
+        class_obj_id: u64,
+        name_string_id: u64,
+        value: i32,
+    ) -> &mut Self {
+        self.add_class_dump(class_obj_id, 0, 0, &[]);
+        // Rewrite the empty static and instance field counts that end the record.
+        self.buf.truncate(self.buf.len() - 4);
+        self.buf.write_u16::<BigEndian>(1).unwrap();
+        HprofBuilder::write_id(&mut self.buf, name_string_id, self.id_size);
+        self.buf.write_u8(TYPE_INT).unwrap();
+        self.buf.write_i32::<BigEndian>(value).unwrap();
+        self.buf.write_u16::<BigEndian>(0).unwrap();
+        self
+    }
+
     pub(crate) fn add_instance_dump(
         &mut self,
         obj_id: u64,

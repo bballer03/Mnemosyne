@@ -2,7 +2,8 @@ use super::types::CellValue;
 use crate::analysis::string_analysis::extract_string_value;
 use crate::hprof::ObjectGraph;
 
-const MAX_SYNTH_TO_STRING_CHARS: usize = 256;
+/// MAT's limit, in UTF-16 units, so OQL gives the same text as in MAT.
+const MAX_SYNTH_TO_STRING_UNITS: usize = 1024;
 
 pub(crate) fn synth_to_string(graph: &ObjectGraph, object_id: u64) -> CellValue {
     let Some(object) = graph.get_object(object_id) else {
@@ -23,13 +24,18 @@ pub(crate) fn synth_to_string(graph: &ObjectGraph, object_id: u64) -> CellValue 
 }
 
 fn truncate_string(value: String) -> String {
-    let mut chars = value.chars();
-    let truncated: String = chars.by_ref().take(MAX_SYNTH_TO_STRING_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{truncated}\u{2026}")
-    } else {
-        value
+    if value
+        .encode_utf16()
+        .nth(MAX_SYNTH_TO_STRING_UNITS)
+        .is_none()
+    {
+        return value;
     }
+    let units: Vec<u16> = value
+        .encode_utf16()
+        .take(MAX_SYNTH_TO_STRING_UNITS)
+        .collect();
+    format!("{}...", String::from_utf16_lossy(&units))
 }
 
 #[cfg(test)]
@@ -146,10 +152,10 @@ mod tests {
                 class_id: 0,
                 shallow_size: 260,
                 references: Vec::new(),
-                field_data: vec![b'a'; 300],
+                field_data: vec![b'a'; 1100],
                 kind: ObjectKind::PrimitiveArray {
                     element_type: field_types::BYTE,
-                    length: 300,
+                    length: 1100,
                 },
             },
         );
@@ -172,9 +178,7 @@ mod tests {
             panic!("expected string cell value");
         };
 
-        assert_eq!(value.chars().count(), 257);
-        assert!(value.starts_with(&"a".repeat(256)));
-        assert!(value.ends_with('\u{2026}'));
+        assert_eq!(value, format!("{}...", "a".repeat(1024)));
     }
 
     #[test]

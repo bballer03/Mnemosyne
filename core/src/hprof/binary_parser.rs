@@ -21,7 +21,6 @@ use std::io::{BufReader, Cursor, Read};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-const MAX_RETAINED_PRIMITIVE_ARRAY_BYTES: u64 = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const CANCELLATION_CHECK_INTERVAL: usize = 1024;
 
@@ -602,9 +601,15 @@ fn parse_class_dump<R: Read>(
     let mut static_references = Vec::new();
     let (mut static_ref_count, mut static_primitive_bytes) = (0, 0);
     for _ in 0..sf_count {
-        let _name_id = read_id(reader, id_size)?;
+        let name_id = read_id(reader, id_size)?;
         let ty = reader.read_u8()?;
-        if ty == field_types::OBJECT {
+        // java.lang.StringUTF16 says which byte order its `byte[]` strings use.
+        let is_byte_order = ty == field_types::INT
+            && state.graph.strings.get(&name_id).map(String::as_str) == Some("HI_BYTE_SHIFT");
+        if is_byte_order {
+            static_primitive_bytes += 4;
+            state.graph.utf16_big_endian = reader.read_u32::<BigEndian>()? == 8;
+        } else if ty == field_types::OBJECT {
             static_ref_count += 1;
             let ref_id = read_id(reader, id_size)?;
             if ref_id != 0 {
@@ -806,9 +811,8 @@ fn parse_prim_array_dump<R: Read>(
 
     let elem_width = field_value_size(element_type, id_size).unwrap_or(0) as u64;
     let total_data = num_elements as u64 * elem_width;
-    let retain_data = state.retain_field_data
-        && matches!(element_type, field_types::BYTE | field_types::CHAR)
-        && total_data <= MAX_RETAINED_PRIMITIVE_ARRAY_BYTES;
+    let retain_data =
+        state.retain_field_data && matches!(element_type, field_types::BYTE | field_types::CHAR);
     let field_data = if retain_data {
         let mut data = vec![0u8; total_data as usize];
         reader.read_exact(&mut data)?;
@@ -1610,24 +1614,18 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_oversized_byte_array_skips_field_data() {
-        let oversized = vec![0xAB; (MAX_RETAINED_PRIMITIVE_ARRAY_BYTES as usize) + 1];
-        let mut builder = HprofBuilder::new(8);
-        let mut heap = HeapDumpBuilder::new(8);
-        heap.add_prim_array_dump_bytes(0x5001, &oversized);
-        builder.add_heap_dump(heap.build());
+    fn test_parse_reads_utf16_byte_order_from_string_utf16() {
+        for (hi_byte_shift, big_endian) in [(8, true), (0, false)] {
+            let mut builder = HprofBuilder::new(8);
+            builder.add_string(1, "HI_BYTE_SHIFT");
+            let mut heap = HeapDumpBuilder::new(8);
+            heap.add_class_dump_with_static_int(0x100, 1, hi_byte_shift);
+            builder.add_heap_dump(heap.build());
 
-        let graph = parse_hprof_with_options(
-            &builder.build(),
-            ParseOptions {
-                retain_field_data: true,
-                keep_unreachable: true,
-            },
-        )
-        .expect("parse should succeed");
-        let array = graph.objects.get(&0x5001).expect("byte array should exist");
+            let graph = parse_hprof(&builder.build()).expect("parse should succeed");
 
-        assert!(array.field_data.is_empty());
+            assert_eq!(graph.utf16_big_endian, big_endian);
+        }
     }
 
     #[test]

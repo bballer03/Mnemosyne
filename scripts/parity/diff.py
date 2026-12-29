@@ -77,6 +77,9 @@ class ToolError(RuntimeError):
     pass
 
 
+# A string of a few megabytes is one field.
+csv.field_size_limit(sys.maxsize)
+
 KEEP_MAT = []
 KEEP_OURS = []
 
@@ -191,6 +194,39 @@ def diff_fields(dump, classes):
                 if expected != actual:
                     rows.append((f"{name} {address} {field}", expected, actual))
     return rows
+
+
+def java_text(text):
+    """One form for a string: MAT writes anything outside ASCII as \\uXXXX."""
+    text = re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), text)
+    # Joins surrogate pairs; a lone one becomes U+FFFD, as in Mnemosyne.
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def diff_strings(dump, classes):
+    """[(address, MAT, ours)] for every String whose text differs."""
+    if "java.lang.String" not in classes:
+        return []
+    text = mat_query(dump, 'oql "SELECT s.@objectAddress, toString(s) FROM java.lang.String s"')
+    mat = {int(row[0]): java_text(row[1]) for row in csv_rows(text)}
+    # A CSV cell is empty for "" and for null, so MAT is asked which have no array.
+    text = mat_query(dump, 'oql "SELECT s.@objectAddress FROM java.lang.String s WHERE (s.value = null)"')
+    mat.update((int(row[0]), "null") for row in csv_rows(text))
+    out = subprocess.run(
+        [str(BIN), "query", str(dump),
+         'SELECT @objectAddress, @toString FROM "java.lang.String"', *KEEP_OURS],
+        capture_output=True, check=True)
+    # A string can hold line breaks, so rows are split where the next one starts.
+    parts = re.split(r"^0x([0-9A-F]{8,16}) \| ", out.stdout.decode(), flags=re.M)
+    ours = {int(a, 16): java_text(v.removesuffix("\n")) for a, v in zip(parts[1::2], parts[2::2])}
+    # MAT sign-extends a Latin-1 byte, so it shows e-acute (e9) as U+FFE9. Undone
+    # only where our whole string is Latin-1, so other text is compared as it is.
+    for address, value in ours.items():
+        if address in mat and all(c < "\u0100" for c in value):
+            mat[address] = re.sub("[\uff80-\uffff]", lambda m: chr(ord(m[0]) & 0xff), mat[address])
+    short = lambda v: v if v is None else f"{len(v)} chars {v[:40]!r}"
+    return [(hex(a), short(mat.get(a)), short(ours.get(a)))
+            for a in sorted(mat.keys() | ours.keys()) if mat.get(a) != ours.get(a)]
 
 
 def parse_tree(text):
@@ -575,6 +611,7 @@ def compare_dump(source, dump, show):
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),
+        ("string values", [] if no_graph else diff_strings(dump, mat)),
         ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
     ]
     if KEEP_OURS:

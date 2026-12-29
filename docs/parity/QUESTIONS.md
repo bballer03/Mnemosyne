@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q20 (2026-12-29) Long strings and large arrays (P0-32, P0-33)
+**Choice:** `@toString` now cuts a string after 1024 characters and adds `...`,
+as MAT does (before: 256 and `…`). The 1 MiB limit on keeping `byte[]` and
+`char[]` contents is removed. **Reason:** it gives MAT's text, and string and
+duplicate-array analysis no longer leave big ones out without saying so. It
+changes CLI and MCP `query` output, and uses up to the size of those arrays in
+extra memory; P1-01 decides how contents are kept.
+Answer:
+
 ## Q19 (2026-12-29) Where the phase 0 gate findings go
 **Choice:** wrong values (string decoding, large strings, a policy rule passing
 on 0, harness gaps) are new phase 0 rows P0-32 to P0-35. OQL `dominators(x)`

@@ -126,6 +126,14 @@ public final class DumpSet {
         ROOTS.add(new String[][] {{"a", "b"}, {null}});
         ROOTS.add("latin-1 text ".repeat(100));
         ROOTS.add("\u03bb utf-16 text ".repeat(100));
+        // Both byte orders differ, a surrogate pair, a line break, no characters.
+        ROOTS.add(new String("box-0 \u00e9\u6f22 \ud83d\ude00"));
+        ROOTS.add(new String("caf\u00e9\nsecond line"));
+        ROOTS.add(new String(""));
+        ROOTS.add(new String(new char[0]));
+        // Arrays over 1 MiB in both encodings.
+        ROOTS.add("long latin ".repeat(150_000));
+        ROOTS.add("\u6f22 wide ".repeat(100_000));
 
         ReferenceQueue<Object> queue = new ReferenceQueue<>();
         Value strong = new Value();
