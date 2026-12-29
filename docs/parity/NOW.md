@@ -1,32 +1,30 @@
-STATE: RUN
-NEXT: GATE phase=0
+STATE: WAITING
+NEXT: BUILD phase=0
 
 # Now
 
-**Phase:** 0 Truth
+**Phase:** 0 Truth (third gate: NO-GO, so the loop waits for an answer to Q26)
 **Current row:** none
-**Next three rows:** the phase 0 gate (the third: a NO-GO means STATE: WAITING)
-**Blocked:** none
+**Next three rows:** P0-42, P0-39, P0-43
+**Blocked:** none; waiting on Q26 in QUESTIONS.md
 
-## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
-1. ~~P0-36: collection sizes and waste~~ verified.
-2. ~~P0-37: leak record counts and ids~~ verified.
-3. ~~P0-38: `--by-referrer` hang~~ verified.
-4. ~~P0-39: small sizes print as 0.00 MB~~ verified.
-5. ~~P0-40: a UI test batch at its memory ceiling~~ verified.
-6. ~~P0-41: CI's Clippy failure~~ verified.
+## Fixes from the failed phase 0 gate (3rd NO-GO)
+1. P0-42: dominator flame graph loses 18% of the heap.
+2. P0-39 (sent back): `parse` and TOON still print 0.00 GB.
+3. P0-43: HTML, Markdown and TOON drop requested reports.
+4. P0-45: diff lists record tags as classes.
+5. P0-46: made-up model and confidence in rule-based insights.
+6. P0-44: cut lists do not say how many rows there are.
+7. P0-47: a core test fails about 1 run in 100.
 
 ## Last session
-- P0-41 verified: CI is green on all four jobs.
+- Gate 3 on ead3bda: clean build, empty cache, fresh MAT: 18 dumps equal (and with --keep-unreachable). Rust 891, session 58, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
+- New JDK 17 dump (Serial GC, class loaders with equal class names) equals MAT in every section. analyze 0.3 s / 130 MB, MAT 1.6 s / 241 MB.
+- NO-GO is on values outside the harness (rows above). Large-dump memory stays with P1-01.
 - To run CI's Clippy here: `RUSTUP_HOME=$PWD/target/rustup-ci cargo +1.101 clippy --workspace --all-targets --keep-going -- -D warnings` with its own CARGO_TARGET_DIR. Installing it also self-updated ~/.cargo/bin/rustup to 1.29.4; add `--no-self-update` next time.
-- P0-40 verified: one failing DOM matcher inside `waitFor` caused the memory spike; assert booleans there. UI suite and tsc pass on Bun 1.2.5 (`npm i bun@1.2.5` in a temp dir). No Rust change.
-- P0-39 verified: one `format_size` for all text output; full dump set equal, Rust 891, clippy, fmt, UI suite pass.
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
 - `ObjectGraph.reference_size` holds 4 under compressed oops.
-- Gate 2 on c2c084d: clean build, fresh MAT: 234/234 sections equal on 18 dumps (keep-unreachable 198/198), Rust 889, session 58, UI, clippy, fmt pass. Harness tests 10/12.
-- A new OOM dump (virtual threads, blocked threads, Parallel GC) equals MAT in every section.
-- Gate tools are in target/gate-log (gate.sh, not committed) and target/gate-new (Gate2.java, chm/Chm.java, measure.py).
-- Draft PR #132 is open; CI passed on 80f92b8 (P0-31).
+- Gate tools are in target/gate3-log (gate.sh, not committed), target/gate3-new (Gate3.java) and target/gate-new (Gate2.java, measure.py).
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).

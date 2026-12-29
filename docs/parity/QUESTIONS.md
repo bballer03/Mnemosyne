@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q26 (2026-12-29) Third phase 0 gate: NO-GO, the loop is waiting
+**Question:** the engine numbers match MAT, but commands the diff harness does
+not compare still show wrong or cut output (P0-39 and P0-42 to P0-47). Fix
+them and gate once more, or pass phase 0 and move them to later phases?
+**Choice:** stopped with STATE: WAITING, as the rule for a third failed gate
+says. My recommendation: fix them (they are small), then gate once more. To
+resume, write the answer and set NOW.md's first line to `STATE: RUN` if your
+loop does not start a run while it is WAITING. **Reason:** a flame graph that
+loses 18% of the heap is a wrong number in the phase about right numbers.
+Answer:
+
 ## Q25 (2026-12-29) `--by-referrer` counts class references (P0-38)
 **Choice:** the ranking now counts the same references as the dominator tree and
 MAT's inbounds: an instance counts for its class object too. Class objects of
