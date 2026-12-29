@@ -300,6 +300,46 @@ def diff_flame_roots(dump, kinds):
     return [(f"<gc-root:{k}>", "no such root", f"{found.count(k)} stacks") for k in extra]
 
 
+def flame_stacks(dump, root, *options):
+    """[(frames, bytes)] of a flame graph, and its "<not shown>" bytes."""
+    folded = dump.parent / "total.folded"
+    run([str(BIN), "flamegraph", str(dump), "--root", root, "--format", "folded-stack",
+         "--mode", "deep", *options, "-o", str(folded)], dump.parent / "flame.log")
+    rows = [line.rsplit(" ", 1) for line in folded.read_text().splitlines()]
+    return ([(frames.split(";"), int(size)) for frames, size in rows if frames != "<not shown>"],
+            sum(int(size) for frames, size in rows if frames == "<not shown>"))
+
+
+def diff_flame_totals(dump, mat):
+    """Every flame graph adds up to MAT's used heap, and the widths of the top
+    frames of the dominator graph are the retained sizes MAT has per class."""
+    heap = sum(size for _, size in mat.values())
+    rows = []
+    for root in ("dominator", "class-hierarchy", "gc-root-path"):
+        stacks, hidden = flame_stacks(dump, root)
+        total = sum(size for _, size in stacks) + hidden
+        if total != heap:
+            rows.append((f"--root {root}", heap, total))
+
+    expected = {}
+    for row in csv_rows(mat_query(dump, "dominator_tree -groupBy BY_CLASS")):
+        expected[row[0]] = expected.get(row[0], 0) + int(row[3])
+    # Long lists have too many stacks to write all of them, so what is hidden
+    # has to account exactly for what the top frames lack.
+    stacks, hidden = flame_stacks(dump, "dominator", "--min-fraction", "0",
+                                  "--max-frames", "200000")
+    shown = {}
+    for frames, size in stacks:
+        name = java_name(frames[1])
+        shown[name] = shown.get(name, 0) + size
+    rows += [(f"top frame {name}", expected.get(name), size) for name, size in shown.items()
+             if size > expected.get(name, 0)]
+    lacking = sum(expected.values()) - sum(shown.values())
+    if lacking != hidden:
+        rows.append(("bytes the top frames lack", lacking, hidden))
+    return rows
+
+
 # The values of GCRootInfo.getType() in MAT's API, as the names in MAT_ROOT_KINDS.
 MAT_ROOT_TYPES = {
     1: "unknown", 2: "stickyclass", 4: "jnilocal", 8: "jniglobal", 16: "threadblock",
@@ -890,6 +930,7 @@ def compare_dump(source, dump, show):
         ("instance field values", diff_fields(dump, mat)),
         ("string values", None if no_graph else diff_strings(dump, mat)),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
+        ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),
     ]
     if KEEP_OURS:

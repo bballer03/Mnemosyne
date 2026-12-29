@@ -60,6 +60,7 @@ mod tests {
                     weight: 1,
                 },
             ],
+            1_001,
         );
 
         let budgeted = apply_budget(stacks, 0.01, usize::MAX);
@@ -87,6 +88,7 @@ mod tests {
                     weight: 5,
                 },
             ],
+            755,
         );
 
         let budgeted = apply_budget(stacks, 0.0, 4);

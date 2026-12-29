@@ -40,7 +40,8 @@ mod tests {
     fn sample_stacks() -> FoldedStacks {
         FoldedStacks {
             strategy: FlameRoot::Dominator,
-            total_weight: 42,
+            heap_bytes: 49,
+            total_weight: 49,
             truncated_to_other: 7,
             frame_count: 7,
             stacks: vec![

@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q27 (2026-12-29) What a flame graph shows and leaves out (P0-42)
+**Choice:** the dominator graph merges objects of one class under the same
+parents and counts every object's own size. All three graphs now end with a
+`<not shown>` frame, and their JSON has the new `heap_bytes` and `not_shown`.
+Also: Q26 has no answer, but NOW.md was set to RUN with your note to fix the
+gate findings first, so I took that as "fix them, then gate once more".
+**Reason:** without the frame, a graph that leaves out small stacks looks like
+the whole heap. Tools that read the folded text see one more line.
+Answer:
+
 ## Q26 (2026-12-29) Third phase 0 gate: NO-GO, the loop is waiting
 **Question:** the engine numbers match MAT, but commands the diff harness does
 not compare still show wrong or cut output (P0-39 and P0-42 to P0-47). Fix

@@ -3,22 +3,22 @@ NEXT: BUILD phase=0 HARD
 
 # Now
 
-**Phase:** 0 Truth (third gate: NO-GO, so the loop waits for an answer to Q26)
+**Phase:** 0 Truth (third gate: NO-GO; its fixes are being made, see Q26 and Q27)
 **Current row:** none
-**Next three rows:** P0-42, P0-39, P0-43
-**Blocked:** none; waiting on Q26 in QUESTIONS.md
+**Next three rows:** P0-39, P0-43, P0-45
+**Blocked:** none
 
 ## Fixes from the failed phase 0 gate (3rd NO-GO)
-1. P0-42: dominator flame graph loses 18% of the heap.
-2. P0-39 (sent back): `parse` and TOON still print 0.00 GB.
-3. P0-43: HTML, Markdown and TOON drop requested reports.
-4. P0-45: diff lists record tags as classes.
-5. P0-46: made-up model and confidence in rule-based insights.
-6. P0-44: cut lists do not say how many rows there are.
-7. P0-47: a core test fails about 1 run in 100.
+1. P0-39 (sent back): `parse` and TOON still print 0.00 GB.
+2. P0-43: HTML, Markdown and TOON drop requested reports.
+3. P0-45: diff lists record tags as classes.
+4. P0-46: made-up model and confidence in rule-based insights.
+5. P0-44: cut lists do not say how many rows there are.
+6. P0-47: a core test fails about 1 run in 100.
 
 ## Last session
-- Gate 3 on ead3bda: clean build, empty cache, fresh MAT: 18 dumps equal (and with --keep-unreachable). Rust 891, session 58, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
+- P0-42 verified: every flame graph adds up to MAT's used heap on all 18 dumps. New harness section 'flame graph sizes'.
+- Before that, gate 3 on ead3bda: clean build, empty cache, fresh MAT: 18 dumps equal (and with --keep-unreachable). Rust 891, session 58, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
 - New JDK 17 dump (Serial GC, class loaders with equal class names) equals MAT in every section. analyze 0.3 s / 130 MB, MAT 1.6 s / 241 MB.
 - NO-GO is on values outside the harness (rows above). Large-dump memory stays with P1-01.
 - To run CI's Clippy here: `RUSTUP_HOME=$PWD/target/rustup-ci cargo +1.101 clippy --workspace --all-targets --keep-going -- -D warnings` with its own CARGO_TARGET_DIR. Installing it also self-updated ~/.cargo/bin/rustup to 1.29.4; add `--no-self-update` next time.

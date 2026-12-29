@@ -20,7 +20,7 @@ pub fn render_svg(
     title: Option<&str>,
     w: &mut impl Write,
 ) -> CoreResult<()> {
-    if stacks.stacks.is_empty() || stacks.total_weight == 0 {
+    if stacks.heap_bytes == 0 {
         return render_empty_svg(title.unwrap_or(DEFAULT_TITLE), w);
     }
 
@@ -77,6 +77,7 @@ mod tests {
     fn sample_stacks() -> FoldedStacks {
         FoldedStacks {
             strategy: FlameRoot::GcRootPath,
+            heap_bytes: 60,
             total_weight: 60,
             truncated_to_other: 0,
             frame_count: 9,
@@ -115,6 +116,7 @@ mod tests {
 
         FoldedStacks {
             strategy: FlameRoot::Dominator,
+            heap_bytes: stacks.iter().map(|stack| stack.weight).sum(),
             total_weight: stacks.iter().map(|stack| stack.weight).sum(),
             truncated_to_other: 0,
             frame_count: stacks.iter().map(|stack| stack.frames.len()).sum(),
@@ -157,6 +159,7 @@ mod tests {
         let mut out = Vec::new();
         let empty = FoldedStacks {
             strategy: FlameRoot::Dominator,
+            heap_bytes: 0,
             total_weight: 0,
             truncated_to_other: 0,
             frame_count: 0,

@@ -28,7 +28,11 @@ pub fn collapse_class_hierarchy(graph: &ObjectGraph, opts: &CollapseOptions) -> 
             .then_with(|| left.frames.join(";").cmp(&right.frames.join(";")))
     });
 
-    let collapsed = FoldedStacks::new(FlameRoot::ClassHierarchy, stacks);
+    let collapsed = FoldedStacks::new(
+        FlameRoot::ClassHierarchy,
+        stacks,
+        graph.total_shallow_size(),
+    );
     apply_budget(collapsed, opts.min_fraction, opts.max_frames)
 }
 

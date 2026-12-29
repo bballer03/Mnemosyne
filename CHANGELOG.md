@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `flamegraph --root dominator` counts every object, not only those that
+  dominate nothing, and merges objects of one class. Every flame graph adds up
+  to the used heap: a `<not shown>` frame holds what is left out, and the JSON
+  has the new `heap_bytes` and `not_shown`.
 - Text output prints a size below 1 MB in B or KB, not as `0.00 MB`, and a
   size of 1 GB or more in GB. TOON leak records also give `retained_bytes` and
   `shallow_bytes`.

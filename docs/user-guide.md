@@ -479,15 +479,17 @@ What it does:
 
 Rooting strategies:
 
-- `dominator` (default): best for "what holds memory"; the folded stacks follow the dominator chain and reflect retained-size structure
+- `dominator` (default): best for "what holds memory"; the stacks follow the dominator tree with objects of one class merged, every object counts once, and a frame is as wide as the retained size of its objects
 - `class-hierarchy`: best for class-family aggregation; stacks follow the inheritance chain and weight classes by their aggregate shallow bytes
-- `gc-root-path`: best for "why is this still reachable"; stacks follow shortest GC-root paths for leak suspects and the highest-retained objects
+- `gc-root-path`: best for "why is this still reachable"; stacks follow the shortest GC-root paths of the largest objects that dominate nothing. It is a selection, so most of the heap can be under `<not shown>`
 
 Output formats:
 
 - `svg`: interactive browser-openable flame graph rendered through `inferno`
 - `folded-stack`: plain text compatible with `inferno`, `flamegraph.pl`, and other folded-stack tooling
-- `json`: pretty JSON envelope with `{ tool, subcommand, version, strategy, total_weight, truncated_to_other, frame_count, stacks }`
+- `json`: pretty JSON envelope with `{ tool, subcommand, version, strategy, heap_bytes, not_shown, total_weight, truncated_to_other, frame_count, stacks }`
+
+Every format adds up to the used heap. What the stacks leave out (because of `--min-fraction`, `--max-frames` or the strategy) is the `<not shown>` frame in SVG and folded-stack output, and `not_shown` in JSON.
 
 Mode and exit behavior:
 

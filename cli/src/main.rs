@@ -1150,13 +1150,15 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
     finish_spinner(&pb, "Flame graph complete.");
 
     println!(
-        "flame graph written: {} (strategy={}, format={}, frames={}, total_bytes={}, truncated_to_other={})",
+        "flame graph written: {} (strategy={}, format={}, frames={}, total_bytes={}, truncated_to_other={}, heap_bytes={}, not_shown={})",
         args.output.display(),
         flame_root_label(stacks.strategy),
         flame_format_label(format),
         stacks.frame_count,
         stacks.total_weight,
         stacks.truncated_to_other,
+        stacks.heap_bytes,
+        stacks.not_shown(),
     );
 
     Ok(())

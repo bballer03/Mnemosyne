@@ -35,7 +35,7 @@ pub fn collapse_gc_root_path(
             .then_with(|| left.frames.join(";").cmp(&right.frames.join(";")))
     });
 
-    let collapsed = FoldedStacks::new(FlameRoot::GcRootPath, stacks);
+    let collapsed = FoldedStacks::new(FlameRoot::GcRootPath, stacks, graph.total_shallow_size());
     apply_budget(collapsed, opts.min_fraction, opts.max_frames)
 }
 

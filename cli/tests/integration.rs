@@ -1406,6 +1406,15 @@ fn flamegraph_format_json_writes_envelope() {
         json.get("frame_count").and_then(Value::as_u64).is_some(),
         "{json}"
     );
+    let bytes = |field: &str| json.get(field).and_then(Value::as_u64).unwrap();
+    let shown: u64 = json["stacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stack| stack["weight"].as_u64().unwrap())
+        .sum();
+    assert_eq!(shown + bytes("not_shown"), bytes("heap_bytes"), "{json}");
+    assert_eq!(bytes("total_weight"), bytes("heap_bytes"), "{json}");
 }
 
 #[test]

@@ -66,20 +66,29 @@ impl FoldedStack {
 pub struct FoldedStacks {
     pub strategy: FlameRoot,
     pub stacks: Vec<FoldedStack>,
+    /// The used heap, which the graph is a part of.
+    pub heap_bytes: u64,
     pub total_weight: u64,
     pub truncated_to_other: u64,
     pub frame_count: usize,
 }
 
 impl FoldedStacks {
-    pub fn new(strategy: FlameRoot, stacks: Vec<FoldedStack>) -> Self {
+    pub fn new(strategy: FlameRoot, stacks: Vec<FoldedStack>, heap_bytes: u64) -> Self {
         Self {
             strategy,
+            heap_bytes,
             total_weight: stacks.iter().map(|stack| stack.weight).sum(),
             frame_count: stacks.iter().map(|stack| stack.frames.len()).sum(),
             stacks,
             truncated_to_other: 0,
         }
+    }
+
+    /// The bytes of the used heap that no stack stands for.
+    pub fn not_shown(&self) -> u64 {
+        let shown = self.stacks.iter().map(|stack| stack.weight).sum();
+        self.heap_bytes.saturating_sub(shown)
     }
 }
 

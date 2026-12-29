@@ -1,51 +1,99 @@
+use std::{cmp::Reverse, collections::HashMap};
+
 use crate::{
     graph::{DominatorTree, VIRTUAL_ROOT_ID},
-    hprof::ObjectGraph,
-    report::flamegraph::{apply_budget, CollapseOptions, FlameRoot, FoldedStack, FoldedStacks},
+    hprof::{ClassId, ObjectGraph, ObjectId},
+    report::flamegraph::{CollapseOptions, FlameRoot, FoldedStack, FoldedStacks},
 };
 
+/// All objects with the same classes on their way down the dominator tree.
+struct Node {
+    parent: usize,
+    object_id: ObjectId,
+    depth: usize,
+    shallow: u64,
+}
+
+/// One stack per path of classes, weighing the shallow size of the objects at
+/// its end, so that a frame is as wide as its objects' retained size.
 pub fn collapse_dominator(
     graph: &ObjectGraph,
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> FoldedStacks {
-    let mut stacks = graph
-        .objects
-        .keys()
-        .copied()
-        .filter(|&object_id| dom.dominated_by(object_id).is_empty())
-        .map(|leaf_id| FoldedStack {
-            frames: build_frames(graph, dom, leaf_id),
-            weight: dom.retained_size(leaf_id),
-        })
-        .collect::<Vec<_>>();
+    let nodes = merge_by_class_path(graph, dom);
+    let heap_bytes = graph.total_shallow_size();
+    let threshold = heap_bytes as f64 * opts.min_fraction.max(0.0);
 
-    stacks.sort_by(|left, right| {
-        right
-            .weight
-            .cmp(&left.weight)
-            .then_with(|| left.frames.join(";").cmp(&right.frames.join(";")))
+    // Choose before building any names: a linked list has a path per element,
+    // and all of them together are too long to write out.
+    let mut order = (1..nodes.len())
+        .filter(|&index| nodes[index].shallow > 0 && nodes[index].shallow as f64 >= threshold)
+        .collect::<Vec<_>>();
+    order.sort_by_key(|&index| (Reverse(nodes[index].shallow), nodes[index].depth, index));
+    let mut frames_left = opts.max_frames;
+    order.retain(|&index| {
+        let fits = nodes[index].depth <= frames_left;
+        if fits {
+            frames_left -= nodes[index].depth;
+        }
+        fits
     });
 
-    let collapsed = FoldedStacks::new(FlameRoot::Dominator, stacks);
-    apply_budget(collapsed, opts.min_fraction, opts.max_frames)
+    let stacks = order
+        .into_iter()
+        .map(|index| FoldedStack {
+            frames: build_frames(graph, &nodes, index),
+            weight: nodes[index].shallow,
+        })
+        .collect();
+
+    let mut collapsed = FoldedStacks::new(FlameRoot::Dominator, stacks, heap_bytes);
+    collapsed.total_weight = nodes.iter().map(|node| node.shallow).sum();
+    collapsed.truncated_to_other = collapsed.not_shown();
+    collapsed
 }
 
-fn build_frames(graph: &ObjectGraph, dom: &DominatorTree, leaf_id: u64) -> Vec<String> {
-    let mut frames = Vec::new();
-    let mut current = Some(leaf_id);
+/// The dominator tree with siblings of one class merged. Entry 0 is the root.
+fn merge_by_class_path(graph: &ObjectGraph, dom: &DominatorTree) -> Vec<Node> {
+    let mut nodes = vec![Node {
+        parent: 0,
+        object_id: VIRTUAL_ROOT_ID,
+        depth: 1,
+        shallow: 0,
+    }];
+    let mut merged: HashMap<(usize, ClassId), usize> = HashMap::new();
+    let mut pending = vec![(VIRTUAL_ROOT_ID, 0)];
 
-    while let Some(object_id) = current {
-        frames.push(frame_name_for_object(graph, object_id));
-        current = match dom.immediate_dominator(object_id) {
-            Some(VIRTUAL_ROOT_ID) => {
-                frames.push(String::from("<gc-root>"));
-                None
-            }
-            other => other,
-        };
+    while let Some((parent_id, parent)) = pending.pop() {
+        for &object_id in dom.dominated_by(parent_id) {
+            let Some(object) = graph.objects.get(&object_id) else {
+                continue;
+            };
+            let index = *merged.entry((parent, object.class_id)).or_insert_with(|| {
+                nodes.push(Node {
+                    parent,
+                    object_id,
+                    depth: nodes[parent].depth + 1,
+                    shallow: 0,
+                });
+                nodes.len() - 1
+            });
+            nodes[index].shallow += object.shallow_size;
+            pending.push((object_id, index));
+        }
     }
 
+    nodes
+}
+
+fn build_frames(graph: &ObjectGraph, nodes: &[Node], mut index: usize) -> Vec<String> {
+    let mut frames = Vec::with_capacity(nodes[index].depth);
+    while index != 0 {
+        frames.push(frame_name_for_object(graph, nodes[index].object_id));
+        index = nodes[index].parent;
+    }
+    frames.push(String::from("<gc-root>"));
     frames.reverse();
     frames
 }
@@ -159,9 +207,14 @@ mod tests {
                     ],
                     weight: 10,
                 },
+                FoldedStack {
+                    frames: vec!["<gc-root>".into(), "com.example.Root".into()],
+                    weight: 5,
+                },
             ]
         );
-        assert_eq!(collapsed.total_weight, 30);
+        assert_eq!(collapsed.total_weight, 35);
+        assert_eq!(collapsed.heap_bytes, 35);
     }
 
     #[test]
