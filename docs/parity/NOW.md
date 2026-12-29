@@ -1,5 +1,5 @@
-STATE: WAITING
-NEXT: BUILD phase=0
+STATE: RUN
+NEXT: BUILD phase=0 HARD
 
 # Now
 
@@ -30,3 +30,8 @@ NEXT: BUILD phase=0
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
+
+## Note from the owner
+Try every blocked row again with a different approach. Split a row that is too
+big. If a gate failed, fix its findings first. Never weaken the proof. Remove
+this note when done.
