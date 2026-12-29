@@ -1020,7 +1020,8 @@ mod tests {
             retained_size_bytes: retained_size,
             shallow_size_bytes: Some(retained_size / 2),
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
             description: format!("{class_name} retains {retained_size} bytes"),
             provenance: Vec::new(),
         }

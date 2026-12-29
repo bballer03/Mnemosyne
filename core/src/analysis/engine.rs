@@ -220,11 +220,24 @@ pub struct LeakInsight {
     pub shallow_size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspect_score: Option<f64>,
-    pub instances: u64,
+    /// The one object this record is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<u64>,
+    /// Objects in that object's retained set, itself included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_objects: Option<u64>,
     pub description: String,
     /// Provenance markers for this individual leak (e.g. synthetic / fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provenance: Vec<ProvenanceMarker>,
+}
+
+impl LeakInsight {
+    /// The retained object count as report text.
+    pub fn retained_objects_text(&self) -> String {
+        self.retained_objects
+            .map_or_else(|| "not available".into(), |count| count.to_string())
+    }
 }
 
 /// Enumeration of leak flavors supported by the orchestrator.
@@ -1066,10 +1079,25 @@ fn graph_backed_leaks(
     graph: &ObjectGraph,
     options: &LeakDetectionOptions,
 ) -> Vec<LeakInsight> {
-    build_leak_suspects(dom, graph, options)
+    let mut leaks: Vec<LeakInsight> = build_leak_suspects(dom, graph, options)
         .into_iter()
         .map(|suspect| leak_insight_from_suspect(&suspect))
-        .collect()
+        .collect();
+    number_repeated_ids(&mut leaks);
+    leaks
+}
+
+/// The first record of a class keeps the plain id, which does not change from
+/// one dump to the next, so a policy can name it. Later ones add `-2`, `-3`.
+fn number_repeated_ids(leaks: &mut [LeakInsight]) {
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    for leak in leaks {
+        let count = seen.entry(leak.id.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            leak.id = format!("{}-{count}", leak.id);
+        }
+    }
 }
 
 fn build_leak_suspects(
@@ -1149,7 +1177,8 @@ fn leak_insight_from_suspect(suspect: &LeakSuspect) -> LeakInsight {
         retained_size_bytes: suspect.retained_size,
         shallow_size_bytes: Some(suspect.shallow_size),
         suspect_score: Some(suspect.score),
-        instances: suspect.dominated_count + 1,
+        object_id: Some(suspect.object_id),
+        retained_objects: Some(suspect.dominated_count + 1),
         description: format!(
             "{} retains {} bytes with shallow size {} (ratio {:.2}, score {:.2}, {} dominated objects,{}). Chain: {}",
             suspect.class_name,

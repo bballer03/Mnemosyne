@@ -47,7 +47,7 @@ function buildLeak(overrides?: Partial<{
   retainedSizeBytes: number;
   shallowSizeBytes: number;
   suspectScore: number;
-  instances: number;
+  retainedObjects: number;
   description: string;
   provenance: Array<{ kind: string; detail?: string }>;
 }>) {
@@ -59,7 +59,7 @@ function buildLeak(overrides?: Partial<{
     retainedSizeBytes: 1024,
     shallowSizeBytes: 64,
     suspectScore: 0.98,
-    instances: 4,
+    retainedObjects: 4,
     description: "Cache retains request objects",
     provenance: [],
     ...overrides,

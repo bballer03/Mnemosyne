@@ -62,7 +62,7 @@ function createMatchingLeak() {
     leakKind: "dominator",
     severity: "high",
     retainedSizeBytes: 1024,
-    instances: 1,
+    retainedObjects: 1,
     description: "Large cache",
     provenance: [],
   };

@@ -32,7 +32,7 @@ function seedArtifact(heapPath = "fixture.hprof") {
             retainedSizeBytes: 1024,
             shallowSizeBytes: 64,
             suspectScore: 0.98,
-            instances: 4,
+            retainedObjects: 4,
             description: "Cache retains request objects",
             provenance: [],
           },

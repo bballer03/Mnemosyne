@@ -78,7 +78,8 @@ export type AnalysisArtifact = {
     retainedSizeBytes: number;
     shallowSizeBytes?: number;
     suspectScore?: number;
-    instances: number;
+    objectId?: number;
+    retainedObjects?: number;
     description: string;
     provenance: ArtifactProvenanceMarker[];
   }>;
@@ -1104,7 +1105,11 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
           `leaks[${index}].shallow_size_bytes`,
         ),
         suspectScore: readOptionalNumber(entry.suspect_score, `leaks[${index}].suspect_score`),
-        instances: readNumber(entry.instances, `leaks[${index}].instances`),
+        objectId: readOptionalNumber(entry.object_id, `leaks[${index}].object_id`),
+        retainedObjects: readOptionalNumber(
+          entry.retained_objects,
+          `leaks[${index}].retained_objects`,
+        ),
         description: readString(entry.description, `leaks[${index}].description`),
         provenance: readProvenanceMarkers(entry.provenance, `leaks[${index}].provenance`),
       };

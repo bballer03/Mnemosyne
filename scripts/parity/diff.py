@@ -644,24 +644,50 @@ def diff_retained(dump):
     return [(hex(a), mat.get(a), ours.get(a)) for a in differ]
 
 
+def diff_leak_records(dump, leaks):
+    """[(leak id, MAT, ours)]: every leak record has its own id, names one object,
+    and counts and sizes that object's retained set as MAT does."""
+    ids = [leak["id"] for leak in leaks]
+    rows = [(name, "one record with this id", ids.count(name))
+            for name in sorted(set(ids)) if ids.count(name) > 1]
+    rows += [(leak["id"], "an object", "no object_id")
+             for leak in leaks if "object_id" not in leak]
+    named = [leak for leak in leaks if "object_id" in leak]
+    if not named:
+        return rows
+    sets = mat_retained_sets(dump, [hex(leak["object_id"]) for leak in named])
+    for leak, table in zip(named, sets):
+        expected = (sum(count for count, _ in table.values()),
+                    sum(shallow for _, shallow in table.values()))
+        seen = (leak.get("retained_objects"), leak["retained_size_bytes"])
+        if expected != seen:
+            rows.append((f"{leak['id']} (objects, bytes)", expected, seen))
+    return rows
+
+
+def mat_retained_sets(dump, arguments):
+    """[{class: (objects, shallow)}]: MAT's retained set of each argument.
+    One report asks for all of them, so MAT runs once."""
+    report = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<section name="sets" xmlns="http://www.eclipse.org/mat/report.xsd">\n'
+        f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>\n'
+        + "".join(
+            f'<query name="c{i}_"><command>{escape("show_retained_set " + argument)}'
+            "</command></query>\n" for i, argument in enumerate(arguments))
+        + "</section>\n")
+    pages = ask_mat_report(dump, report, len(arguments))
+    return [parse_histogram(pages[i]) for i in range(len(arguments))]
+
+
 def mat_class_sets(dump, classes):
     """{class name: bytes} of MAT's retained set of all instances of each class.
     One report asks for all of them, so MAT runs once."""
     names = sorted(classes)
     # The class name is a regular expression to MAT, which escapes `$` and `[` but
     # not the `+` of a lambda class.
-    report = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<section name="sets" xmlns="http://www.eclipse.org/mat/report.xsd">\n'
-        f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>\n'
-        + "".join(
-            f'<query name="c{i}_"><command>{escape("show_retained_set " + n.replace("+", "."))}'
-            "</command></query>\n" for i, n in enumerate(names))
-        + "</section>\n")
     sizes = {}
-    for i, text in ask_mat_report(dump, report, len(names)).items():
-        table = parse_histogram(text)
-        name = names[i]
+    for name, table in zip(names, mat_retained_sets(dump, [n.replace("+", ".") for n in names])):
         # A set holds at least the instances it starts from.
         if table.get(name, (0, 0))[0] < classes[name][0]:
             raise ToolError(f"MAT's retained set of {name} does not hold its instances")
@@ -822,6 +848,7 @@ def compare_dump(source, dump, show):
         ("collections", None if no_graph else diff_collections(dump, report, mat)),
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
+        ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),

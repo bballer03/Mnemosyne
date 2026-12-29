@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q24 (2026-12-29) Leak records: `instances` is now `retained_objects` (P0-37)
+**Choice:** removed `instances` from leak records (CLI and MCP JSON, TOON,
+tables) and added `retained_objects` and `object_id`. The first record of a class
+keeps its old id, so `leak_id` policy rules still match; later records of the
+class add `-2`, `-3`. **Reason:** the number was the size of one object's
+retained set. A reader of `instances` now fails loudly instead of reading a wrong
+meaning, and one id per record lets `explain` pick one. Which objects are
+suspects is P3-01.
+Answer:
+
 ## Q23 (2026-12-29) ConcurrentHashMap size differs from MAT (P0-36)
 **Choice:** the size is `baseCount` plus `counterCells`, which is what `size()`
 returns. MAT's collection queries read `baseCount` alone and show too few

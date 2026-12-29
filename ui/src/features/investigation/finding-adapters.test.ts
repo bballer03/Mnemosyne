@@ -24,7 +24,8 @@ function artifactFixture(): AnalysisArtifact {
         leakKind: "CACHE",
         severity: "HIGH",
         retainedSizeBytes: 4096,
-        instances: 4,
+        objectId: 42,
+        retainedObjects: 4,
         description: "Cache retains request objects.",
         provenance: [{ kind: "FALLBACK", detail: "retained-size heuristic" }],
       },
@@ -138,7 +139,7 @@ describe("finding adapters", () => {
         classKey: "com.example.Cache",
         objectId: "0x2a",
       },
-      metrics: { retainedBytes: 4096, instances: 4 },
+      metrics: { retainedBytes: 4096, retainedObjects: 4 },
     });
     expect(findingHref(leak!.target)).toBe("/leaks/leak%2Fcache%3A1/overview");
 

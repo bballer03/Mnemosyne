@@ -2917,7 +2917,7 @@ fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTa
         header_cell("Kind", CellAlignment::Left),
         header_cell("Severity", CellAlignment::Left),
         header_cell("Retained", CellAlignment::Right),
-        header_cell("Instances", CellAlignment::Right),
+        header_cell("Objects", CellAlignment::Right),
     ]);
 
     for (idx, leak) in leaks.iter().enumerate() {
@@ -2942,7 +2942,7 @@ fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTa
             Cell::new(format!("{:?}", leak.leak_kind)).set_alignment(CellAlignment::Left),
             severity_cell(leak.severity),
             right_cell(format_megabytes(leak.retained_size_bytes)),
-            right_cell(leak.instances),
+            right_cell(leak.retained_objects_text()),
         ]);
     }
 

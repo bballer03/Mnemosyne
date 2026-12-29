@@ -293,10 +293,10 @@ fn generate_stub_ai_insights(
 
     let summary_text = match &top {
         Some(leak) => format!(
-            "{class} is retaining ~{size:.2} MB via {instances} instances; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size:.2} MB in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
             size = bytes_to_mb(leak.retained_size_bytes),
-            instances = leak.instances,
+            retained_objects = leak.retained_objects_text(),
             percent = retained_percent(leak.retained_size_bytes, summary.total_size_bytes.unwrap_or_default()),
         ),
         None => format!(
@@ -415,11 +415,11 @@ fn generate_rule_based_chat_insights(
         .max_by_key(|leak| leak.retained_size_bytes);
     let summary_text = match top {
         Some(leak) => format!(
-            "Answering question '{}': {} retains ~{:.2} MB via {} instances and should be investigated first.",
+            "Answering question '{}': {} retains ~{:.2} MB in {} objects and should be investigated first.",
             question,
             leak.class_name,
             bytes_to_mb(leak.retained_size_bytes),
-            leak.instances,
+            leak.retained_objects_text(),
         ),
         None => format!(
             "Answering question '{}': Heap '{}' currently looks healthy based on the analyzed summary.",
@@ -506,10 +506,10 @@ fn run_top_leak_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
 
     AiTaskOutput {
         summary_fragment: Some(format!(
-            "{class} is retaining ~{size:.2} MB via {instances} instances; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size:.2} MB in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
             size = bytes_to_mb(leak.retained_size_bytes),
-            instances = leak.instances,
+            retained_objects = leak.retained_objects_text(),
             percent = retained_percent(leak.retained_size_bytes, context.summary.total_size_bytes.unwrap_or_default()),
         )),
         recommendations: Vec::new(),
@@ -694,7 +694,12 @@ fn build_request_section(
             "retained_mb",
             format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
         );
-        push_kv(&mut body, 4, "instances", leak.instances);
+        push_kv(
+            &mut body,
+            4,
+            "retained_objects",
+            leak.retained_objects_text(),
+        );
         push_kv(
             &mut body,
             4,
@@ -879,7 +884,12 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
                 "retained_mb",
                 format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
             );
-            push_kv(&mut body, 4, "instances", leak.instances);
+            push_kv(
+                &mut body,
+                4,
+                "retained_objects",
+                leak.retained_objects_text(),
+            );
             push_kv(&mut body, 4, "description", &leak.description);
         }
     }
@@ -910,10 +920,10 @@ fn build_toon_response(
                 2,
                 "summary",
                 format!(
-                    "{class} retains ~{size:.2} MB via {instances} instances (severity {severity:?}).",
+                    "{class} retains ~{size:.2} MB in {retained_objects} objects (severity {severity:?}).",
                     class = leak.class_name,
                     size = bytes_to_mb(leak.retained_size_bytes),
-                    instances = leak.instances,
+                    retained_objects = leak.retained_objects_text(),
                     severity = leak.severity
                 ),
             );
@@ -1019,7 +1029,8 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
             description: "Cache entries stay reachable from a singleton owner.".into(),
             provenance: Vec::new(),
         }
@@ -1046,7 +1057,8 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1092,7 +1104,8 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1140,7 +1153,8 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1350,7 +1364,8 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
             description: "token=secret-token-123".into(),
             provenance: Vec::new(),
         };
@@ -1399,7 +1414,8 @@ mod tests {
                 retained_size_bytes: 256 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 42,
+                object_id: None,
+                retained_objects: Some(42),
                 description: "A".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1411,7 +1427,8 @@ mod tests {
                 retained_size_bytes: 128 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 7,
+                object_id: None,
+                retained_objects: Some(7),
                 description: "B".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1525,7 +1542,8 @@ mod tests {
                 retained_size_bytes: 300 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 90,
+                object_id: None,
+                retained_objects: Some(90),
                 description: "Large unrelated leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1537,7 +1555,8 @@ mod tests {
                 retained_size_bytes: 32 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 4,
+                object_id: None,
+                retained_objects: Some(4),
                 description: "Smaller focused leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1590,7 +1609,8 @@ mod tests {
                 retained_size_bytes: 1,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 1,
+                object_id: None,
+                retained_objects: Some(1),
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1602,7 +1622,8 @@ mod tests {
                 retained_size_bytes: 2,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 2,
+                object_id: None,
+                retained_objects: Some(2),
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1627,7 +1648,8 @@ mod tests {
             retained_size_bytes: 1,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
             description: String::new(),
             provenance: Vec::new(),
         }];
@@ -1646,7 +1668,8 @@ mod tests {
             retained_size_bytes: 1,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
             description: String::new(),
             provenance: Vec::new(),
         }];

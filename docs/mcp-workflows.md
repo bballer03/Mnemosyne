@@ -107,7 +107,7 @@ Fixture: `build_graph_fixture()` — a small heap with a `com.example.BigCache` 
         "class_name": "com.example.BigCache",
         "leak_kind": "CACHE",
         "severity": "LOW",
-        "instances": 2,
+        "retained_objects": 2,
         "shallow_size_bytes": 4,
         "retained_size_bytes": 4,
         "suspect_score": 4.0,
@@ -118,7 +118,7 @@ Fixture: `build_graph_fixture()` — a small heap with a `com.example.BigCache` 
         "class_name": "java.lang.Object",
         "leak_kind": "UNKNOWN",
         "severity": "LOW",
-        "instances": 1,
+        "retained_objects": 1,
         "shallow_size_bytes": 0,
         "retained_size_bytes": 0,
         "suspect_score": 0.0,
@@ -173,7 +173,7 @@ Fixture: `build_graph_fixture()` — a small heap with a `com.example.BigCache` 
     { "name": "style", "type": "string", "required": false, "description": "Minimal, Defensive, or Comprehensive. Defaults to Minimal." }
   ],
   "step_result": {
-    "summary": "com.example.BigCache is retaining ~0.00 MB via 2 instances; prioritize freeing it to reclaim 1.3% of the heap.",
+    "summary": "com.example.BigCache is retaining ~0.00 MB in 2 objects; prioritize freeing it to reclaim 1.3% of the heap.",
     "confidence": 0.7039999961853027,
     "model": "gpt-4.1-mini",
     "recommendations": [

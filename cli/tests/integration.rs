@@ -119,7 +119,8 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
                 retained_size_bytes: 2048,
                 shallow_size_bytes: Some(128),
                 suspect_score: Some(0.91),
-                instances: 2,
+                object_id: None,
+                retained_objects: Some(2),
                 description: "CacheHolder retains request state after completion.".into(),
                 provenance: Vec::new(),
             }],
@@ -402,7 +403,7 @@ fn test_leaks_emits_table_and_readable_detail_blocks() {
     let stdout = normalized_stdout(&output.stdout);
 
     assert!(stdout.contains("Potential leaks:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert!(stdout.contains("com.example.CacheLeak"));
     assert!(stdout.contains("Cache"));
 
@@ -440,7 +441,7 @@ fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
     let truncated_leak_id = truncate_for_assert(full_leak_id, 20);
 
     assert!(stdout.contains("Potential leaks:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert_ne!(truncated_leak_id, full_leak_id);
     assert!(stdout.contains(&truncated_leak_id));
     assert!(stdout.contains("Full leak IDs for truncated rows:"));
@@ -525,9 +526,9 @@ fn test_chat_starts_with_shortlist_and_help() {
     assert!(stdout.contains("Analyzed heap:"));
     assert!(stdout.contains(&fixture_path));
     assert!(stdout.contains("Top leak candidates:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert_eq!(
-        count_occurrences(&stdout, "Leak ID Class Kind Severity Retained Instances"),
+        count_occurrences(&stdout, "Leak ID Class Kind Severity Retained Objects"),
         1
     );
     assert!(stdout.contains("Commands: /focus <leak-id>, /list, /help, /exit"));

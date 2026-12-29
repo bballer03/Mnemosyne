@@ -644,7 +644,15 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             if let Some(score) = leak.suspect_score {
                 push_kv(&mut doc, 4, "suspect_score", format!("{score:.2}"));
             }
-            push_kv(&mut doc, 4, "instances", leak.instances);
+            if let Some(object_id) = leak.object_id {
+                push_kv(&mut doc, 4, "object_id", object_id);
+            }
+            push_kv(
+                &mut doc,
+                4,
+                "retained_objects",
+                leak.retained_objects_text(),
+            );
             push_kv(&mut doc, 4, "description", &leak.description);
             for (pidx, marker) in leak.provenance.iter().enumerate() {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -830,12 +838,12 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
         for leak in &analysis.leaks {
             let retained_mb = leak.retained_size_bytes as f64 / (1024.0 * 1024.0);
             body.push_str(&format!(
-                "[{}] {} ({:?}) → ~{:.2} MB across {} instances\n  {}\n",
+                "[{}] {} ({:?}) → ~{:.2} MB, {} retained objects\n  {}\n",
                 leak.id,
                 leak.class_name,
                 leak.severity,
                 retained_mb,
-                leak.instances,
+                leak.retained_objects_text(),
                 leak.description
             ));
             for marker in &leak.provenance {
@@ -989,12 +997,12 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     } else {
         for leak in &analysis.leaks {
             doc.push_str(&format!(
-                "- [`{}`] `{}` ({:?}): ~{:.2} MB across {} instances — {}\n",
+                "- [`{}`] `{}` ({:?}): ~{:.2} MB, {} retained objects — {}\n",
                 leak.id,
                 leak.class_name,
                 leak.severity,
                 leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
-                leak.instances,
+                leak.retained_objects_text(),
                 leak.description
             ));
             for marker in &leak.provenance {
@@ -1157,12 +1165,12 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 })
                 .collect();
             leak_list.push_str(&format!(
-                "<li><strong>{}</strong> [{}]: {:?} (~{:.2} MB, {} instances){}</li>",
+                "<li><strong>{}</strong> [{}]: {:?} (~{:.2} MB, {} retained objects){}</li>",
                 escape_html(&leak.class_name),
                 escape_html(&leak.id),
                 leak.severity,
                 leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
-                leak.instances,
+                leak.retained_objects_text(),
                 prov_spans
             ));
         }
@@ -1565,7 +1573,8 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1637,7 +1646,8 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1710,7 +1720,8 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,

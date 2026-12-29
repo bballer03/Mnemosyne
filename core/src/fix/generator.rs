@@ -485,7 +485,8 @@ mod tests {
             retained_size_bytes: 10,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 2,
+            object_id: None,
+            retained_objects: Some(2),
             description: String::new(),
             provenance: Vec::new(),
         };
@@ -708,7 +709,8 @@ mod tests {
             retained_size_bytes: 1024,
             shallow_size_bytes: Some(256),
             suspect_score: None,
-            instances: 3,
+            object_id: None,
+            retained_objects: Some(3),
             description: "Session cache retains stale entries".into(),
             provenance: Vec::new(),
         };

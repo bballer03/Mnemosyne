@@ -5,18 +5,19 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** P0-37, P0-38, P0-39
+**Next three rows:** P0-38, P0-39, P0-40
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
 1. ~~P0-36: collection sizes and waste~~ verified.
-2. P0-37: leak records show a retained-set count as "instances", with shared ids.
+2. ~~P0-37: leak record counts and ids~~ verified.
 3. P0-38: `analyze --by-referrer` does not finish on a 95 MB dump.
 4. P0-39: small sizes print as 0.00 MB.
 5. P0-40: a UI test batch is at its memory ceiling, so CI fails now and then (re-run passed on 643d8e1).
 
 ## Last session
-- P0-36 verified: new harness section "collections"; 252/252 sections equal on 18 dumps; Rust 889, session 58, UI, clippy, fmt pass.
+- P0-37 verified: new harness section "leak records" equal on 18 dumps; Rust 889, UI, clippy, fmt pass.
+- Leak records have `retained_objects` and `object_id` instead of `instances` (Q24).
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
 - `ObjectGraph.reference_size` holds 4 under compressed oops.
 - Gate 2 on c2c084d: clean build, fresh MAT: 234/234 sections equal on 18 dumps (keep-unreachable 198/198), Rust 889, session 58, UI, clippy, fmt pass. Harness tests 10/12.

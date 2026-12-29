@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- A leak record describes one object. Its `instances` field is replaced by
+  `retained_objects` (the objects in that object's retained set, itself
+  included), the new `object_id` names the object, and every record has its own
+  `id`: a second record of a class adds `-2`.
 - `leaks`, `gc-path`, `inspect` and `query` take `--keep-unreachable`, as do the
   MCP tools `detect_leaks`, `find_gc_path`, `inspect_object` and `query_heap`.
   The root kept for unreachable objects is named `unreachable`, not `unknown`.
