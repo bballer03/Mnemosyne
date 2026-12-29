@@ -4,6 +4,8 @@
 //! data are a span of one shared array each.
 
 use super::{ClassId, ObjectId, ObjectKind};
+use crate::snapshot::column::{Column, Stored};
+use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -91,32 +93,143 @@ const MISSING: u32 = 1 << 31;
 /// One column per property, all indexed by object number.
 ///
 /// The parser adds rows in dump order and then calls [`Self::sort`]; finding an
-/// object by address needs that.
+/// object by address needs that. The columns are not serialized: the index
+/// holds them as they are (see [`Self::columns`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct ObjectTable {
-    ids: Vec<ObjectId>,
-    class_ids: Vec<ClassId>,
-    shallow_sizes: Vec<u64>,
-    kinds: Vec<ObjectKind>,
-    reference_starts: Vec<u64>,
-    reference_counts: Vec<u32>,
-    data_starts: Vec<u64>,
-    data_counts: Vec<u32>,
-    references: Vec<ObjectId>,
-    data: Vec<u8>,
+    #[serde(skip)]
+    ids: Column<ObjectId>,
+    #[serde(skip)]
+    class_ids: Column<ClassId>,
+    #[serde(skip)]
+    shallow_sizes: Column<u64>,
+    /// [`ObjectKind`]s, packed by [`pack`].
+    #[serde(skip)]
+    kinds: Column<u64>,
+    #[serde(skip)]
+    reference_starts: Column<u64>,
+    #[serde(skip)]
+    reference_counts: Column<u32>,
+    #[serde(skip)]
+    data_starts: Column<u64>,
+    #[serde(skip)]
+    data_counts: Column<u32>,
+    #[serde(skip)]
+    references: Column<ObjectId>,
+    #[serde(skip)]
+    data: Column<u8>,
     /// Once numbered, the spans of `reference_starts` are in here and
     /// `references` is empty. A target with [`MISSING`] set is a place in
     /// `missing`, any other an object number.
-    targets: Vec<u32>,
+    #[serde(skip)]
+    targets: Column<u32>,
     /// Addresses that are referenced but have no object.
-    missing: Vec<ObjectId>,
+    #[serde(skip)]
+    missing: Column<ObjectId>,
     numbered: bool,
     /// Where the next row's references and data start.
     #[serde(skip)]
     open: (usize, usize),
 }
 
+fn pack(kind: ObjectKind) -> u64 {
+    match kind {
+        ObjectKind::Instance => 0,
+        ObjectKind::ObjectArray { length } => 1 | u64::from(length) << 32,
+        ObjectKind::PrimitiveArray {
+            element_type,
+            length,
+        } => 2 | u64::from(element_type) << 8 | u64::from(length) << 32,
+    }
+}
+
+fn unpack(kind: u64) -> ObjectKind {
+    let length = (kind >> 32) as u32;
+    match kind as u8 {
+        0 => ObjectKind::Instance,
+        1 => ObjectKind::ObjectArray { length },
+        _ => ObjectKind::PrimitiveArray {
+            element_type: (kind >> 8) as u8,
+            length,
+        },
+    }
+}
+
 impl ObjectTable {
+    /// Every column, in the order the index holds them.
+    pub(crate) fn columns(&self) -> [&dyn Stored; 12] {
+        [
+            &self.ids,
+            &self.class_ids,
+            &self.shallow_sizes,
+            &self.kinds,
+            &self.reference_starts,
+            &self.reference_counts,
+            &self.data_starts,
+            &self.data_counts,
+            &self.references,
+            &self.data,
+            &self.targets,
+            &self.missing,
+        ]
+    }
+
+    /// [`Self::columns`], to map them from an index.
+    pub(crate) fn columns_mut(&mut self) -> [&mut dyn Stored; 12] {
+        [
+            &mut self.ids,
+            &mut self.class_ids,
+            &mut self.shallow_sizes,
+            &mut self.kinds,
+            &mut self.reference_starts,
+            &mut self.reference_counts,
+            &mut self.data_starts,
+            &mut self.data_counts,
+            &mut self.references,
+            &mut self.data,
+            &mut self.targets,
+            &mut self.missing,
+        ]
+    }
+
+    /// Whether mapped columns fit together: one row per object in each, rows in
+    /// address order, and no span or number pointing outside its array.
+    pub(crate) fn is_consistent(&self) -> bool {
+        let rows = self.ids.len();
+        let spans = |starts: &[u64], counts: &[u32], items: usize| {
+            starts.len() == rows
+                && counts.len() == rows
+                && starts.iter().zip(counts).all(|(&start, &count)| {
+                    start
+                        .checked_add(u64::from(count))
+                        .is_some_and(|end| end <= items as u64)
+                })
+        };
+        let references = if self.numbered {
+            self.targets.len()
+        } else {
+            self.references.len()
+        };
+        self.class_ids.len() == rows
+            && self.shallow_sizes.len() == rows
+            && self.kinds.len() == rows
+            && self.ids.windows(2).all(|pair| pair[0] < pair[1])
+            && spans(&self.reference_starts, &self.reference_counts, references)
+            && spans(&self.data_starts, &self.data_counts, self.data.len())
+            && self.targets.iter().all(|&target| {
+                if target & MISSING == 0 {
+                    (target as usize) < rows
+                } else {
+                    ((target ^ MISSING) as usize) < self.missing.len()
+                }
+            })
+    }
+
+    /// The addresses, to hold them once if the dominator tree has the same.
+    pub(crate) fn ids(&self) -> &[ObjectId] {
+        &self.ids
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
     }
@@ -153,7 +266,7 @@ impl ObjectTable {
             id: self.ids[row],
             class_id: self.class_ids[row],
             shallow_size: self.shallow_sizes[row],
-            kind: self.kinds[row],
+            kind: unpack(self.kinds[row]),
             references: if self.numbered {
                 &[]
             } else {
@@ -217,11 +330,11 @@ impl ObjectTable {
                     }),
                 });
             }
-            self.reference_starts[row] = start as u64;
+            self.reference_starts.vec()[row] = start as u64;
         }
-        self.targets = targets;
-        self.missing = missing;
-        self.references = Vec::new();
+        self.targets = targets.into();
+        self.missing = missing.into();
+        self.references = Column::default();
         self.numbered = true;
     }
 
@@ -229,20 +342,24 @@ impl ObjectTable {
     #[cfg(any(test, feature = "test-fixtures"))]
     fn unnumber_references(&mut self) {
         let targets = std::mem::take(&mut self.targets);
-        self.references = targets.iter().map(|&t| self.address(t)).collect();
-        self.missing = Vec::new();
+        self.references = targets
+            .iter()
+            .map(|&t| self.address(t))
+            .collect::<Vec<_>>()
+            .into();
+        self.missing = Column::default();
         self.numbered = false;
     }
 
     /// A reference of the object that the next [`Self::push`] adds.
     pub(crate) fn push_reference(&mut self, target: ObjectId) {
         debug_assert!(!self.numbered);
-        self.references.push(target);
+        self.references.vec().push(target);
     }
 
     /// Field data of the object that the next [`Self::push`] adds.
     pub(crate) fn push_data(&mut self, bytes: &[u8]) {
-        self.data.extend_from_slice(bytes);
+        self.data.vec().extend_from_slice(bytes);
     }
 
     /// Add an object with the references and data pushed since the last one.
@@ -254,15 +371,16 @@ impl ObjectTable {
         kind: ObjectKind,
     ) {
         let (references, data) = self.open;
-        self.ids.push(id);
-        self.class_ids.push(class_id);
-        self.shallow_sizes.push(shallow_size);
-        self.kinds.push(kind);
-        self.reference_starts.push(references as u64);
-        self.reference_counts
-            .push(count(self.references.len() - references));
-        self.data_starts.push(data as u64);
-        self.data_counts.push(count(self.data.len() - data));
+        self.ids.vec().push(id);
+        self.class_ids.vec().push(class_id);
+        self.shallow_sizes.vec().push(shallow_size);
+        self.kinds.vec().push(pack(kind));
+        self.reference_starts.vec().push(references as u64);
+        let added = count(self.references.len() - references);
+        self.reference_counts.vec().push(added);
+        self.data_starts.vec().push(data as u64);
+        let added = count(self.data.len() - data);
+        self.data_counts.vec().push(added);
         self.open = (self.references.len(), self.data.len());
     }
 
@@ -293,8 +411,9 @@ impl ObjectTable {
 
     /// Keep the rows listed, in that order.
     fn select(&mut self, order: &[u32]) {
-        fn gather<T: Copy>(column: &mut Vec<T>, order: &[u32]) {
-            *column = order.iter().map(|&row| column[row as usize]).collect();
+        fn gather<T: Pod>(column: &mut Column<T>, order: &[u32]) {
+            let gathered: Vec<T> = order.iter().map(|&row| column[row as usize]).collect();
+            *column = gathered.into();
         }
         gather(&mut self.ids, order);
         gather(&mut self.class_ids, order);
@@ -330,21 +449,21 @@ impl ObjectTable {
         self.select(&order);
         if self.numbered {
             compact(
-                &mut self.targets,
-                &mut self.reference_starts,
+                self.targets.vec(),
+                self.reference_starts.vec(),
                 &self.reference_counts,
             );
-            for target in self.targets.iter_mut().filter(|t| **t & MISSING == 0) {
+            for target in self.targets.vec().iter_mut().filter(|t| **t & MISSING == 0) {
                 *target = new_numbers[*target as usize];
             }
         } else {
             compact(
-                &mut self.references,
-                &mut self.reference_starts,
+                self.references.vec(),
+                self.reference_starts.vec(),
                 &self.reference_counts,
             );
         }
-        compact(&mut self.data, &mut self.data_starts, &self.data_counts);
+        compact(self.data.vec(), self.data_starts.vec(), &self.data_counts);
         self.open = (self.references.len(), self.data.len());
     }
 
@@ -353,15 +472,15 @@ impl ObjectTable {
     }
 
     pub(crate) fn kind(&self, row: usize) -> ObjectKind {
-        self.kinds[row]
+        unpack(self.kinds[row])
     }
 
     pub(crate) fn set_class(&mut self, row: usize, class_id: ClassId) {
-        self.class_ids[row] = class_id;
+        self.class_ids.vec()[row] = class_id;
     }
 
     pub(crate) fn set_shallow_size(&mut self, row: usize, size: u64) {
-        self.shallow_sizes[row] = size;
+        self.shallow_sizes.vec()[row] = size;
     }
 
     /// Add references after those the object has.
@@ -374,13 +493,16 @@ impl ObjectTable {
         let start = self.reference_starts[row] as usize;
         let end = start + self.reference_counts[row] as usize;
         // Only the last span of the array can grow in place.
-        if end != self.references.len() {
-            self.reference_starts[row] = self.references.len() as u64;
-            self.references.extend_from_within(start..end);
+        let references = self.references.vec();
+        let mut first = start;
+        if end != references.len() {
+            first = references.len();
+            references.extend_from_within(start..end);
         }
-        self.references.extend(targets);
-        self.reference_counts[row] =
-            count(self.references.len() - self.reference_starts[row] as usize);
+        references.extend(targets);
+        let held = count(references.len() - first);
+        self.reference_starts.vec()[row] = first as u64;
+        self.reference_counts.vec()[row] = held;
         self.open.0 = self.references.len();
     }
 

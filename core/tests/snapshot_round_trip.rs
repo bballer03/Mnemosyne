@@ -214,10 +214,10 @@ fn load_of_corrupt_file_returns_structured_error_not_panic() {
     let store = SnapshotStore::new(store_dir.path().to_path_buf());
     store.ensure_root().unwrap();
 
-    // Truncated / invalid JSON, simulating a crash mid-write or hand-edit.
+    // A header cut off, as after a hand edit.
     std::fs::write(
-        store_dir.path().join("corrupt-key.json"),
-        b"{ \"manifest\": { \"schema_version\": 1, truncated",
+        store_dir.path().join("corrupt-key.mnidx"),
+        b"MNIDXLE\n\xff\0\0\0\0\0\0\0{\"manifest\"",
     )
     .unwrap();
 

@@ -76,6 +76,19 @@ fn write_temp_heap(bytes: &[u8]) -> NamedTempFile {
     file
 }
 
+/// Change bytes of an index in place. `from` and `to` are the same length, so
+/// that every offset in the file stays right.
+fn edit_index(path: &std::path::Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes
+        .windows(from.len())
+        .position(|window| window == from.as_bytes())
+        .expect("the text is in the index");
+    bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn list_returns_manifests_for_multiple_saved_snapshots() {
     let store_dir = tempfile::tempdir().unwrap();
@@ -119,8 +132,8 @@ fn list_skips_corrupt_entries_without_erroring() {
     // A corrupt sibling entry must not break the whole listing.
     store.ensure_root().unwrap();
     std::fs::write(
-        store_dir.path().join("corrupt-entry.json"),
-        b"{ not valid json at all",
+        store_dir.path().join("corrupt-entry.mnidx"),
+        b"not an index",
     )
     .unwrap();
 
@@ -225,11 +238,12 @@ fn find_fresh_for_heap_returns_none_when_schema_version_mismatches() {
     // key), mirroring a real stale-schema scenario.
     let path = store_dir
         .path()
-        .join(format!("{}.json", manifest.heap_sha256));
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    value["manifest"]["schema_version"] = serde_json::json!(SNAPSHOT_SCHEMA_VERSION + 1);
-    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        .join(format!("{}.mnidx", manifest.heap_sha256));
+    edit_index(
+        &path,
+        &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
+        &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
+    );
 
     let result = store
         .find_fresh_for_heap(heap.path().to_str().unwrap())
@@ -284,20 +298,19 @@ fn a_snapshot_written_by_other_engine_code_is_not_reused() {
     let manifest = store.save(heap_path, &graph, &dominator).unwrap();
     let path = store_dir
         .path()
-        .join(format!("{}.json", manifest.heap_sha256));
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let mut other: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    other["manifest"]["engine_fingerprint"] = serde_json::json!("0000000000000000");
-
+        .join(format!("{}.mnidx", manifest.heap_sha256));
+    let written = std::fs::read(&path).unwrap();
+    let recorded = format!("\"engine_fingerprint\":\"{}\"", manifest.engine_fingerprint);
     // A build with different engine code, and one too old to record any.
-    let mut unrecorded = other.clone();
-    unrecorded["manifest"]
-        .as_object_mut()
-        .unwrap()
-        .remove("engine_fingerprint");
+    let other = format!(
+        "\"engine_fingerprint\":\"{}\"",
+        "-".repeat(manifest.engine_fingerprint.len())
+    );
+    let unrecorded = recorded.replace("fingerprint", "fingerprinx");
 
-    for value in [other, unrecorded] {
-        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    for replacement in [other, unrecorded] {
+        std::fs::write(&path, &written).unwrap();
+        edit_index(&path, &recorded, &replacement);
 
         assert!(store.find_fresh_for_heap(heap_path).unwrap().is_none());
         for err in [

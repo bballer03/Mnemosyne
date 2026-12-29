@@ -138,7 +138,7 @@ Call `list_tools` first if your client wants machine-readable method description
 
 `parse_heap` and `analyze_heap` now also accept an optional `mode: "auto"|"deep"|"overview"` parameter. When mode resolves to overview, the response carries `"mode": "overview"` and returns streaming partial data with approximate shallow sizes only.
 
-`open_snapshot` loads a cached snapshot by SHA-256 hash or file path and returns its manifest; `list_snapshots` lists every cached manifest. `analyze_heap`, `parse_heap`, `find_gc_path`, `inspect_object`, and `query_heap` all gain an additive `snapshot: string` param that skips the HPROF parse and deserializes the cached object graph instead — an invalid, stale, or schema-mismatched key returns a structured error rather than silently falling back to a fresh parse.
+`open_snapshot` loads a cached snapshot by SHA-256 hash or file path and returns its manifest; `list_snapshots` lists every cached manifest. `analyze_heap`, `parse_heap`, `find_gc_path`, `inspect_object`, and `query_heap` all gain an additive `snapshot: string` param that skips the HPROF parse and reads the cached object graph instead — an invalid, stale, or schema-mismatched key returns a structured error rather than silently falling back to a fresh parse.
 
 `detect_classloader_leaks` (params: `heap_path`) runs cross-loader duplicate-class detection standalone — a focused, cheaper single-purpose call, same rationale as `diff_heaps` existing on its own rather than folding into `analyze_heap`. `analyze_heap`'s existing `enable_classloaders` param needs no new param of its own; the extended `ClassLoaderReport`'s new `duplicate_classes`/`unique_class_count`/`ancestor_chain` fields are additive and appear automatically.
 

@@ -1,6 +1,5 @@
+use crate::snapshot::column::{Column, Stored};
 use crate::snapshot::Snapshot;
-
-use serde::{Deserialize, Serialize};
 
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::ObjectId;
@@ -23,24 +22,24 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 /// Built by [`build_dominator_tree`], which creates a virtual super-root
 /// connected to every GC root present in the objects map, runs the
 /// Lengauer-Tarjan algorithm, and computes retained sizes in a single post-order pass.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct DominatorTree {
     /// The objects of the graph, ascending. Node 0 is the virtual super-root
     /// and node `i + 1` is `ids[i]`.
-    ids: Vec<ObjectId>,
+    ids: Column<ObjectId>,
 
     /// Immediate dominator of each node, [`NONE`] for node 0 and for objects
     /// no GC root leads to.
-    dominators: Vec<u32>,
+    dominators: Column<u32>,
 
     /// What node `i` immediately dominates is
     /// `children[starts[i]..starts[i + 1]]`.
-    starts: Vec<u32>,
-    children: Vec<ObjectId>,
+    starts: Column<u32>,
+    children: Column<ObjectId>,
 
     /// Retained size of each node: its shallow size and that of all it
     /// dominates. Node 0 holds the total.
-    retained_sizes: Vec<u64>,
+    retained_sizes: Column<u64>,
 }
 
 /// Build a dominator tree from the given object graph.
@@ -131,14 +130,14 @@ pub fn build_dominator_tree_controlled(
         retained_sizes[dominators[node] as usize] += size;
     }
     drop(order);
-    let children = tree.iter().map(|&node| ids[node as usize - 1]).collect();
+    let children: Vec<_> = tree.iter().map(|&node| ids[node as usize - 1]).collect();
 
     Ok(DominatorTree {
-        ids,
-        dominators,
-        starts,
-        children,
-        retained_sizes,
+        ids: ids.into(),
+        dominators: dominators.into(),
+        starts: starts.into(),
+        children: children.into(),
+        retained_sizes: retained_sizes.into(),
     })
 }
 
@@ -320,6 +319,42 @@ impl Forest {
 }
 
 impl DominatorTree {
+    /// Every array, in the order the index holds them.
+    pub(crate) fn columns(&self) -> [&dyn Stored; 5] {
+        [
+            &self.ids,
+            &self.dominators,
+            &self.starts,
+            &self.children,
+            &self.retained_sizes,
+        ]
+    }
+
+    /// [`Self::columns`], to map them from an index.
+    pub(crate) fn columns_mut(&mut self) -> [&mut dyn Stored; 5] {
+        [
+            &mut self.ids,
+            &mut self.dominators,
+            &mut self.starts,
+            &mut self.children,
+            &mut self.retained_sizes,
+        ]
+    }
+
+    /// Whether mapped arrays fit together, so that no lookup reaches outside.
+    pub(crate) fn is_consistent(&self) -> bool {
+        let nodes = self.ids.len() + 1;
+        self.dominators.len() == nodes
+            && self.retained_sizes.len() == nodes
+            && self.starts.len() == nodes + 1
+            && self.starts.windows(2).all(|pair| pair[0] <= pair[1])
+            && self.starts.last() == Some(&(self.children.len() as u32))
+            && self
+                .dominators
+                .iter()
+                .all(|&node| node == NONE || (node as usize) < nodes)
+    }
+
     fn node(&self, id: ObjectId) -> Option<usize> {
         if id == VIRTUAL_ROOT_ID {
             return Some(0);

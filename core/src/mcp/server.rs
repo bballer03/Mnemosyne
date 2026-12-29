@@ -4869,16 +4869,15 @@ mod tests {
         let file = write_fixture();
         let manifest = seed_snapshot(store_dir.path(), file.path(), false);
 
-        // Hand-edit the persisted manifest's schema_version to simulate a
-        // snapshot saved by an older/newer binary (mirrors
-        // core::snapshot::tests::load_checked_detects_schema_mismatch).
-        let payload_path = store_dir
-            .path()
-            .join(format!("{}.json", manifest.heap_sha256));
-        let mut payload: SnapshotPayload =
-            serde_json::from_slice(&std::fs::read(&payload_path).unwrap()).unwrap();
-        payload.manifest.schema_version = crate::snapshot::SNAPSHOT_SCHEMA_VERSION + 1;
-        std::fs::write(&payload_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+        // A snapshot saved by an older or newer binary.
+        let version = crate::snapshot::SNAPSHOT_SCHEMA_VERSION;
+        crate::snapshot::edit_index(
+            &store_dir
+                .path()
+                .join(format!("{}.mnidx", manifest.heap_sha256)),
+            &format!("\"schema_version\":{version}"),
+            &format!("\"schema_version\":{}", version + 1),
+        );
 
         let err = handle_request(
             RpcRequest {

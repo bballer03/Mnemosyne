@@ -160,7 +160,7 @@ Choose `parse` first when you want to confirm that a dump is valid, estimate sca
 
 ### `snapshot`
 
-Use `snapshot` when you want to explicitly manage the parse-once-query-many cache instead of relying on implicit auto-caching alone. A snapshot stores an already-parsed `ObjectGraph` + `DominatorTree` pair to disk, keyed by the heap file's SHA-256 hash, so a later `analyze`/`leaks`/`gc-path`/`inspect`/`query` run can deserialize it instead of re-parsing the HPROF binary from scratch.
+Use `snapshot` when you want to explicitly manage the parse-once-query-many cache instead of relying on implicit auto-caching alone. A snapshot stores an already-parsed `ObjectGraph` + `DominatorTree` pair to disk, keyed by the heap file's SHA-256 hash, so a later `analyze`/`leaks`/`gc-path`/`inspect`/`query` run can read it instead of re-parsing the HPROF binary from scratch.
 
 Usage:
 
@@ -178,8 +178,8 @@ Flags:
 
 What each subcommand does:
 
-- `save`: parses the heap dump (deep mode only — overview mode never builds an `ObjectGraph`, so there is nothing to snapshot) and atomically writes its object graph + dominator tree to the cache under `<cache-root>/<heap-sha256>.json`, then prints the manifest (hash, object count, `has_field_data`, schema version, created-at)
-- `load`: deserializes a cached snapshot by hash or direct file path and prints its manifest; it does not run any analysis on its own — pair it with `--snapshot` on another command
+- `save`: parses the heap dump (deep mode only — overview mode never builds an `ObjectGraph`, so there is nothing to snapshot) and atomically writes its object graph + dominator tree to the cache under `<cache-root>/<heap-sha256>.mnidx` (a binary index that a later run maps into memory), then prints the manifest (hash, object count, `has_field_data`, schema version, created-at)
+- `load`: reads a cached snapshot by hash or direct file path and prints its manifest; it does not run any analysis on its own — pair it with `--snapshot` on another command
 - `list`: prints a table of every cached snapshot's hash, heap path, object count, created-at, and schema version
 - `rm`: deletes a cached snapshot by hash; removing a hash that doesn't exist is a loud `snapshot_not_found` error, not a silent no-op
 
@@ -219,7 +219,7 @@ Beyond explicit `snapshot save|load|list|rm`, every command that currently parse
 - `--snapshot <HASH_OR_PATH>`: loads exactly that cached entry instead of parsing; errors loudly (never silently falls back to a fresh parse) if the entry is missing, corrupt, schema-mismatched, or stale relative to the heap file you passed
 - `--refresh`: always re-parses the heap dump and overwrites its cache entry, even if a fresh cached snapshot already exists
 
-Exit codes (additive on `analyze`/`leaks`/`gc-path`/`inspect`/`query`, and on `snapshot load`/`snapshot rm`): `10` `snapshot_not_found` (explicit `--snapshot <key>` / `snapshot load`/`rm` key doesn't exist), `11` `snapshot_schema_mismatch` (the cached snapshot's schema version doesn't match the running binary, or it was written by a build with different parser or graph code), `12` `snapshot_stale_source` (the heap file's bytes changed since the snapshot was taken), `13` `snapshot_corrupt` (the cached file failed to deserialize). These four codes only apply to *explicit* `--snapshot`/`snapshot load` usage — a cache miss during silent auto-discovery (no `--snapshot` passed) is never an error, since "nothing cached yet" is the expected first-run state.
+Exit codes (additive on `analyze`/`leaks`/`gc-path`/`inspect`/`query`, and on `snapshot load`/`snapshot rm`): `10` `snapshot_not_found` (explicit `--snapshot <key>` / `snapshot load`/`rm` key doesn't exist), `11` `snapshot_schema_mismatch` (the cached snapshot's schema version doesn't match the running binary, or it was written by a build with different parser or graph code), `12` `snapshot_stale_source` (the heap file's bytes changed since the snapshot was taken), `13` `snapshot_corrupt` (the cached file cannot be read). These four codes only apply to *explicit* `--snapshot`/`snapshot load` usage — a cache miss during silent auto-discovery (no `--snapshot` passed) is never an error, since "nothing cached yet" is the expected first-run state.
 
 Current limitation: the only thing cached is the object graph + dominator tree. M8's analyzer outputs (referrer report, object inspections, thread frame-locals) are *not* precomputed into the snapshot — they're cheap enough to recompute from the loaded graph on every call, so caching them would only add staleness risk and file bloat for no real speed win.
 
