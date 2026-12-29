@@ -1067,6 +1067,9 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!("{}", build_classloader_table(classloaders));
                 print_cut(classloaders.loaders.len(), "class loaders");
                 print_classloader_duplicates(classloaders);
+                if let Some(note) = classloaders.same_loader_note() {
+                    println!("\n{note}");
+                }
                 print_classloader_leak_candidates(classloaders);
             }
 

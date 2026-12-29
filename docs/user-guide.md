@@ -333,6 +333,7 @@ Stack: pool-1-thread-3
 ClassLoader Report:
   Loader                     Classes   Ancestors   Instances   Shallow    Retained
   com.example.WebappLoader   142       1           8213        4.2 MB     61.8 MB
+  <bootstrap>                844       0           32047       1.9 MB     72 B
 
 Duplicate classes across loaders (2):
   com.example.webapp.RequestHandler  loaded by 3 loaders: 0x1000, 0x2400, 0x3800
@@ -341,6 +342,8 @@ Duplicate classes across loaders (2):
 Potential classloader leaks:
   com.example.WebappLoader (Retains 61.80 MB but loads only 2 classes)
 ```
+
+Every class loader that is still reachable is listed, also one that defined no class. `<bootstrap>` (object id 0) is the JVM's own loader. Classes of unreachable loaders are not counted unless you pass `--keep-unreachable`. A class name that a single loader defined several times, as the JVM does for its anonymous classes, is not a duplicate: the output says how many there are, and JSON lists them in `same_loader_duplicates`. The TOON, Markdown, HTML and text file reports list the duplicate classes too.
 
 `unique_class_count` (classes loaded by a given loader and no other, derived from the same grouping pass that builds the duplicate-classes list) is computed and available in JSON/TOON output on each `ClassLoaderInfo` entry, but is not currently rendered as its own text-table column.
 

@@ -1,5 +1,5 @@
 use crate::{
-    analysis::{AnalysisMode, AnalyzeResponse, ProvenanceKind},
+    analysis::{AnalysisMode, AnalyzeResponse, DuplicateClassGroup, ProvenanceKind},
     config::OutputFormat,
     errors::{CoreError, CoreResult},
     hprof::{GcRootKind, OverviewSummary},
@@ -733,6 +733,20 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             }
         }
 
+        if let Some(note) = classloaders.same_loader_note() {
+            push_kv(&mut doc, 2, "same_loader_duplicates", note);
+        }
+
+        if !classloaders.duplicate_classes.is_empty() {
+            doc.push_str("section duplicate_classes\n");
+            for (idx, group) in classloaders.duplicate_classes.iter().enumerate() {
+                doc.push_str(&format!("  class#{idx}\n"));
+                push_kv(&mut doc, 4, "class_name", &group.class_name);
+                push_kv(&mut doc, 4, "loader_count", group.loader_count);
+                push_kv(&mut doc, 4, "loader_object_ids", loader_ids(group));
+            }
+        }
+
         if !classloaders.potential_leaks.is_empty() {
             doc.push_str("section classloader_leaks\n");
             for (idx, leak) in classloaders.potential_leaks.iter().enumerate() {
@@ -887,6 +901,15 @@ pub fn render_extra_reports(analysis: &AnalyzeResponse, format: &OutputFormat) -
         }
     }
     doc
+}
+
+fn loader_ids(group: &DuplicateClassGroup) -> String {
+    let ids: Vec<String> = group
+        .loader_object_ids
+        .iter()
+        .map(|id| format!("{id:#x}"))
+        .collect();
+    ids.join(", ")
 }
 
 fn json<T: serde::Serialize>(report: &Option<T>) -> Option<Value> {
@@ -1096,6 +1119,22 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             }
         }
 
+        if !classloaders.duplicate_classes.is_empty() {
+            body.push_str("\nDuplicate Classes\n-----------------\n");
+            for group in &classloaders.duplicate_classes {
+                body.push_str(&format!(
+                    "{} [{} loaders: {}]\n",
+                    group.class_name,
+                    group.loader_count,
+                    loader_ids(group)
+                ));
+            }
+        }
+
+        if let Some(note) = classloaders.same_loader_note() {
+            body.push_str(&format!("\n{note}\n"));
+        }
+
         if !classloaders.potential_leaks.is_empty() {
             body.push_str("\nPotential ClassLoader Leaks\n---------------------------\n");
             for leak in &classloaders.potential_leaks {
@@ -1267,6 +1306,22 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             if let Some(parent_loader) = loader.parent_loader {
                 doc.push_str(&format!("  - parent loader: `{parent_loader}`\n"));
             }
+        }
+
+        if !classloaders.duplicate_classes.is_empty() {
+            doc.push_str("\n### Duplicate Classes\n");
+            for group in &classloaders.duplicate_classes {
+                doc.push_str(&format!(
+                    "- `{}`: {} loaders ({})\n",
+                    group.class_name,
+                    group.loader_count,
+                    loader_ids(group)
+                ));
+            }
+        }
+
+        if let Some(note) = classloaders.same_loader_note() {
+            doc.push_str(&format!("\n{note}\n"));
         }
 
         if !classloaders.potential_leaks.is_empty() {
@@ -1493,6 +1548,27 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 )
                 })
                 .collect();
+            let duplicate_block = if classloaders.duplicate_classes.is_empty() {
+                String::new()
+            } else {
+                let duplicates: String = classloaders
+                    .duplicate_classes
+                    .iter()
+                    .map(|group| {
+                        format!(
+                            "<li><strong>{}</strong> — {} loaders ({})</li>",
+                            escape_html(&group.class_name),
+                            group.loader_count,
+                            loader_ids(group)
+                        )
+                    })
+                    .collect();
+                format!("<section><h3>Duplicate Classes</h3><ul>{duplicates}</ul></section>")
+            };
+            let note = classloaders
+                .same_loader_note()
+                .map(|note| format!("<p>{}</p>", escape_html(&note)))
+                .unwrap_or_default();
             let leak_block = if classloaders.potential_leaks.is_empty() {
                 String::new()
             } else {
@@ -1510,7 +1586,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                     .collect();
                 format!("<section><h3>Potential ClassLoader Leaks</h3><ul>{leaks}</ul></section>")
             };
-            format!("<section><h2>ClassLoader Report</h2><ul>{loaders}</ul>{leak_block}</section>")
+            format!("<section><h2>ClassLoader Report</h2><ul>{loaders}</ul>{duplicate_block}{note}{leak_block}</section>")
         })
         .unwrap_or_default();
 
@@ -1636,7 +1712,18 @@ mod tests {
                     loaded_class_count: 1,
                     reason: "Retains 10.00 MB but loads only 1 classes".into(),
                 }],
-                duplicate_classes: Vec::new(),
+                duplicate_classes: vec![DuplicateClassGroup {
+                    class_name: "com.example.Twice".into(),
+                    loader_object_ids: vec![0, 5000],
+                    loader_count: 2,
+                    class_count: 2,
+                }],
+                same_loader_duplicates: vec![DuplicateClassGroup {
+                    class_name: "com.example.Anonymous".into(),
+                    loader_object_ids: vec![0],
+                    loader_count: 1,
+                    class_count: 7,
+                }],
             }),
             collection_report: None,
             string_report: None,
@@ -2019,6 +2106,12 @@ mod tests {
         assert!(toon.contains("section classloaders"));
         assert!(toon.contains("class_name=com.example.PluginClassLoader"));
         assert!(toon.contains("section classloader_leaks"));
+
+        for report in [text, markdown, html, toon] {
+            assert!(report.contains("com.example.Twice"));
+            assert!(report.contains("0x0, 0x1388"));
+            assert!(report.contains("several times (7 classes)"));
+        }
     }
 
     fn sample_referrer_response() -> AnalyzeResponse {

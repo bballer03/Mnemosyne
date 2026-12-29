@@ -389,13 +389,16 @@ fn build_classloader_fixture() -> Vec<u8> {
 }
 
 #[test]
-fn analyze_classloaders_reports_non_bootstrap_loaders() {
+fn analyze_classloaders_reports_every_loader() {
     let graph = build_classloader_graph();
     let dominator = build_dominator_tree(&graph);
 
     let report = analyze_classloaders(&graph, Some(&dominator));
 
-    assert_eq!(report.loaders.len(), 1);
+    assert_eq!(report.loaders.len(), 2);
+    let bootstrap = &report.loaders[1];
+    assert_eq!(bootstrap.object_id, 0);
+    assert_eq!(bootstrap.class_name, "<bootstrap>");
     assert_eq!(report.loaders[0].object_id, 5000);
     assert_eq!(
         report.loaders[0].class_name,
@@ -415,7 +418,7 @@ fn analyze_classloaders_flags_loader_with_large_retained_graph_and_few_classes()
 
     let report = analyze_classloaders(&graph, Some(&dominator));
 
-    assert_eq!(report.loaders.len(), 1);
+    assert_eq!(report.loaders.len(), 2);
     assert_eq!(report.potential_leaks.len(), 1);
     assert_eq!(report.potential_leaks[0].object_id, 7000);
     assert!(report.potential_leaks[0]
@@ -442,7 +445,7 @@ async fn analyze_heap_emits_classloader_report_when_enabled() {
     .unwrap();
 
     let report = response.classloader_report.expect("classloader report");
-    assert_eq!(report.loaders.len(), 1);
+    assert_eq!(report.loaders.len(), 2);
     assert_eq!(report.loaders[0].loaded_class_count, 2);
     assert_eq!(report.loaders[0].instance_count, 3);
 }

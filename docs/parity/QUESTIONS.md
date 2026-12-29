@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q35 (2026-12-29) What the class loader report lists (P0-54)
+**Choice:** every live loader, now also `<bootstrap>` (object id 0) and loaders
+that defined no class. Neither can be a "potential leak". A name that one loader
+defined several times stays out of `duplicate_classes`; it is in the new
+`same_loader_duplicates`, and text outputs say how many there are. MCP
+`detect_classloader_leaks` groups gain `class_count`.
+**Reason:** MAT lists the same loaders. It also calls the repeated names
+duplicates, but the JVM makes them itself (100 `LambdaForm$MH` on JDK 11), so a
+CI rule on duplicates would fail on every such heap. Also: Q34 has no answer,
+but your note in NOW.md said to fix the gate's finding first, so I did, and the
+next step is one more gate. If you would rather pass phase 0 as it is, say so
+in Q34.
+Answer:
+
 ## Q34 (2026-12-29) Fifth phase 0 gate: NO-GO, the loop is waiting
 **Question:** all phase 0 rows still pass and a new dump matches MAT, but
 `analyze --classloaders` reports removed (unreachable) class loaders and can

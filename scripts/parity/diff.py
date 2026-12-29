@@ -361,12 +361,16 @@ def diff_root_kinds(dump):
            for row in csv_rows(text)}
     ours = {}
     addresses = sorted(mat)
-    out = dump.parent / "roots.txt"
-    for first in range(0, len(addresses), 500):  # one argument holds 128 KiB
+
+    def ask(first):  # 500 at a time: one argument holds 128 KiB
+        out = dump.parent / f"roots-{first}.txt"
         where = " OR ".join(f'@objectAddress = "0x{a:08X}"' for a in addresses[first:first + 500])
         run([str(BIN), "query", str(dump),
              f'SELECT @objectAddress, @gcRootPath FROM "*" WHERE {where}', *KEEP_OURS], out)
-        for address, path in re.findall(r"^(0x[0-9A-F]+) \| GcRoot/(.*)$", out.read_text(), re.M):
+        return re.findall(r"^(0x[0-9A-F]+) \| GcRoot/(.*)$", out.read_text(), re.M)
+
+    with ThreadPoolExecutor(8) as pool:
+        for address, path in itertools.chain(*pool.map(ask, range(0, len(addresses), 500))):
             ours[int(address, 16)] = "a longer path" if " -> " in path.partition(" -> ")[2] \
                 else path.split(" -> ")[0].lower()
     return [(hex(a), sorted(mat[a]), ours.get(a)) for a in addresses if ours.get(a) not in mat[a]]
@@ -765,6 +769,30 @@ def diff_leak_records(dump, leaks):
     return rows
 
 
+def diff_loaders(dump, report):
+    """[(class loader or class, MAT, ours)]: the classes each loader defined and
+    their instances, then how many classes have the same name."""
+    # A loader is labelled "class @ address". The bootstrap loader has no address.
+    mat = {}
+    for label, classes, instances in (
+            row[:3] for row in csv_rows(mat_query(dump, "ClassLoaderExplorerQuery"))):
+        address = re.search(r" @ (0x[0-9a-f]+)", label)
+        mat[int(address[1], 16) if address else 0] = (int(classes), int(instances))
+    loaders = report["classloader_report"]
+    ours = {l["object_id"]: (l["loaded_class_count"], l["instance_count"])
+            for l in loaders["loaders"]}
+    twice = {java_name(row[0]): int(row[1])
+             for row in csv_rows(mat_query(dump, "duplicate_classes"))}
+    # MAT does not tell a name that several loaders share from one that a single
+    # loader repeats, as the JVM does for its anonymous classes. We list them apart.
+    our_twice = {g["class_name"]: g["class_count"]
+                 for g in loaders["duplicate_classes"] + loaders["same_loader_duplicates"]}
+    return ([(hex(k), mat.get(k), ours.get(k))
+             for k in sorted(mat.keys() | ours) if mat.get(k) != ours.get(k)]
+            + [(k, twice.get(k), our_twice.get(k))
+               for k in sorted(twice.keys() | our_twice) if twice.get(k) != our_twice.get(k)])
+
+
 def mat_tables(dump, commands):
     """[{class: (objects, shallow)}]: the class table each command gives.
     One report asks for all of them, so MAT runs once."""
@@ -951,7 +979,7 @@ def compare_dump(source, dump, show):
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
          "--collections", "--min-capacity", "0",
-         "--by-referrer",
+         "--by-referrer", "--classloaders",
          *KEEP_OURS, "--output-file", str(out)], work / "mnemosyne.log")
     report, no_graph = without_graph(json.loads(out.read_text()))
 
@@ -986,6 +1014,7 @@ def compare_dump(source, dump, show):
         ("objects immediately dominated", None if no_graph else diff_dominated(dump, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
+        ("class loaders", None if no_graph else diff_loaders(dump, report)),
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
     ]
     sections += [

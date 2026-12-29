@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `--classloaders` no longer counts classes of unreachable class loaders, so a
+  class with one live copy is not called a duplicate. It lists every loader:
+  `<bootstrap>` (object id 0) and loaders without classes too. Duplicate classes
+  are now also in the TOON, Markdown, HTML and text file reports. Names that one
+  loader defined several times are in the new `same_loader_duplicates`, and each
+  group has a `class_count`.
 - `flamegraph --root dominator` counts every object, not only those that
   dominate nothing, and merges objects of one class. Every flame graph adds up
   to the used heap: a `<not shown>` frame holds what is left out, and the JSON

@@ -48,6 +48,26 @@ class ParityDiffTest(unittest.TestCase):
         self.assertEqual(diff.diff_histogram(self.mat, report), [])
         self.assertEqual(diff.non_java_names(report), 2)
 
+    def test_loaders_match_by_address_and_duplicates_by_name(self):
+        tables = {
+            "ClassLoaderExplorerQuery": "Class Name,Defined Classes,No. of Instances,\n"
+                                        "<system class loader>,5,9,\na.Loader @ 0x10,1,2,\n",
+            "duplicate_classes": "Class Name,Count,Defined Classes,No. of Instances,\na.B,2,,,\na.C,3,,,\n",
+        }
+        loader = lambda address, classes, instances: {
+            "object_id": address, "loaded_class_count": classes, "instance_count": instances}
+        report = {"classloader_report": {
+            "loaders": [loader(0, 5, 9), loader(16, 1, 2)],
+            "duplicate_classes": [{"class_name": "a.B", "class_count": 2}],
+            "same_loader_duplicates": [{"class_name": "a.C", "class_count": 3}]}}
+        with mock.patch.object(diff, "mat_query", lambda dump, query: tables[query]):
+            self.assertEqual(diff.diff_loaders(None, report), [])
+            report["classloader_report"] = {
+                "loaders": [loader(0, 5, 9), loader(32, 1, 0)], "duplicate_classes": [],
+                "same_loader_duplicates": []}
+            self.assertEqual(diff.diff_loaders(None, report), [
+                ("0x10", (1, 2), None), ("0x20", None, (1, 0)), ("a.B", 2, None), ("a.C", 3, None)])
+
     def test_dominators_match_by_address(self):
         mat = diff.parse_dominators(
             "Class Name,Shallow Heap,Retained Heap,Percentage,\n"

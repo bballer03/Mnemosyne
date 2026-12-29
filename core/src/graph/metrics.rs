@@ -185,6 +185,8 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     if !keep {
         for id in &unreachable {
             graph.objects.remove(id);
+            // Nothing left needs it: an object keeps its class and superclasses.
+            graph.classes.remove(id);
         }
         return;
     }
@@ -448,7 +450,7 @@ fn extract_package_name(class_name: &str) -> String {
         .unwrap_or_else(|| String::from("<default>"))
 }
 
-fn resolve_class_loader_name(graph: &ObjectGraph, class_loader_id: ObjectId) -> String {
+pub(crate) fn resolve_class_loader_name(graph: &ObjectGraph, class_loader_id: ObjectId) -> String {
     if class_loader_id == 0 {
         return String::from("<bootstrap>");
     }
@@ -862,9 +864,14 @@ mod tests {
     fn unreachable_objects_are_removed_and_recorded() {
         let mut graph = graph_with_garbage();
 
+        // One of the removed objects is a class.
+        add_class(&mut graph, 4, "com.example.Unloaded", 0);
+
         handle_unreachable(&mut graph, false);
 
         assert_eq!(graph.objects.len(), 2);
+        assert!(!graph.classes.contains_key(&4));
+        assert!(graph.classes.contains_key(&200));
         assert_eq!(graph.unreachable.total_count, 4);
         assert_eq!(graph.unreachable.total_shallow_size, 180);
         assert_eq!(graph.unreachable.by_class.len(), 1);

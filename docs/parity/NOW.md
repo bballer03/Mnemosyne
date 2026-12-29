@@ -1,21 +1,23 @@
 STATE: RUN
-NEXT: BUILD phase=0 HARD
+NEXT: GATE phase=0 HARD
 
 # Now
 
-**Phase:** 0 Truth (fifth gate: NO-GO, waiting on Q34)
+**Phase:** 0 Truth (every row verified; sixth gate is next, see Q34 and Q35)
 **Current row:** none
-**Next three rows:** P0-54; none after it in phase 0
+**Next three rows:** none in phase 0; phase 1 starts with specs
 **Blocked:** none
 
-## Fix from gate 5
-- P0-54: the class loader report and duplicate classes include classes of removed (unreachable) loaders. Reproduce with `analyze target/gate5-new/drop.hprof --classloaders`.
-
 ## Last session
-- Fifth gate on 25bf04c, clean build, empty cache, fresh MAT: no row sent back. 18 dumps equal (414 sections; 342 with --keep-unreachable). Rust 898, harness 12/12, session 58, UI, clippy (stable and 1.101), fmt pass; core lib tests 100/100; CI green.
-- New JDK 17 dump (Shenandoah, no compressed oops, no compact strings, same class in four loaders): every compared section equals MAT, also with unreachable objects. Source: target/gate5-new/Gate5.java.
+- P0-54 fixed and verified: classes of removed loaders are gone from every report, and the class loader report equals MAT on 20 dumps, default and --keep-unreachable (480 and 400 sections).
+- Rust 899, session 58, harness 13/13, UI 513, clippy (stable and 1.101), fmt pass.
+- diff.py now asks for root kinds in parallel: with MAT's answers cached, a full run takes under 2 minutes in each mode.
+- Run the UI suite on its own: next to a diff.py run, QueryConsolePanel tests pass their 5 s limit and the batch fails. Alone it takes 28 s.
+- The drop and gate5 dumps for extra checks are in target/gate5-new.
+
+## Gate 5
+- On 25bf04c, clean build, empty cache, fresh MAT: 18 dumps equal; one finding, P0-54.
 - Time and peak memory, 522 MB dump: 1.2 s / 523 MB, MAT 1.6 s / 243 MB (memory is P1-01).
-- No MAT package names or licence text in the product code.
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.
@@ -31,10 +33,4 @@ NEXT: BUILD phase=0 HARD
 - `ObjectGraph.reference_size` holds 4 under compressed oops.
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
-- The full `diff.py $(python3 scripts/parity/dumps.py)` takes about 7 minutes when MAT's answers are cached (longer with --fresh-mat: run it in the background).
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.

@@ -1044,6 +1044,7 @@ mod tests {
         DuplicateClassGroup {
             class_name: class_name.to_string(),
             loader_count: loader_object_ids.len(),
+            class_count: loader_object_ids.len(),
             loader_object_ids,
         }
     }
@@ -1056,6 +1057,7 @@ mod tests {
             loaders: Vec::new(),
             potential_leaks: Vec::new(),
             duplicate_classes,
+            same_loader_duplicates: Vec::new(),
         });
         response
     }

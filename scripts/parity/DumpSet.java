@@ -231,6 +231,8 @@ public final class DumpSet {
         constructor.setAccessible(true);
         ROOTS.add(constructor.newInstance());
         ROOTS.add(new Plugin());
+        // A loader that nothing keeps: its Plugin is no second copy.
+        new OwnLoader().define();
 
         Runnable lambda = () -> strong.bytes.clone();
         ROOTS.add(lambda);
