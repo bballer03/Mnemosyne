@@ -5,17 +5,16 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
 **Current row:** none
-**Next three rows:** P0-50, P0-51, P0-52 (then GATE)
+**Next three rows:** P0-51, P0-52 (then GATE)
 **Blocked:** none
 
 ## Fixes from the failed gate
-1. P0-50: analyze and leaks at low severity are quadratic in chain length (over 400 s on a 22 MB dump).
-2. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
-3. P0-52: direct dominator children are called "descendants".
+1. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
+2. P0-52: direct dominator children are called "descendants".
 
 ## Last session
-- P0-46 and P0-25 verified: the desktop chat shows a rules answer as rules, and the Desktop Tauri Check is green again. Engine code did not change.
-- Screenshots work here: headless Windows Chrome at "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" can open a WSL localhost page (command shape: --headless=new --user-data-dir and --screenshot with `wslpath -w` paths); target/p046/host.py serves ui/dist with a bridge to the real MCP server.
+- P0-50 verified: leak records on the 60000-link dump take under 1 s (before: killed). P0-53 (new, verified): tied leak suspects came out in a different order on each run.
+- `analyze` has no --min-severity flag; set MNEMOSYNE_MIN_SEVERITY=low.
 
 ## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.

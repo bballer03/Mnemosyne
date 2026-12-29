@@ -1135,7 +1135,6 @@ fn build_leak_suspects(
             continue;
         }
 
-        let dominated_count = dominated_subtree_count(dom, obj_id);
         let score = retained_size as f64 * (ratio + 1.0_f64).log2();
 
         suspects.push(LeakSuspect {
@@ -1144,8 +1143,8 @@ fn build_leak_suspects(
             shallow_size,
             retained_size,
             ratio,
-            is_accumulation_point: ratio > options.accumulation_threshold && dominated_count > 1,
-            dominated_count,
+            is_accumulation_point: false,
+            dominated_count: 0,
             reference_chain: build_reference_chain(dom, graph, obj_id),
             score,
         });
@@ -1157,9 +1156,11 @@ fn build_leak_suspects(
             .unwrap_or(cmp::Ordering::Equal)
             .then_with(|| b.retained_size.cmp(&a.retained_size))
             .then_with(|| a.class_name.cmp(&b.class_name))
+            .then_with(|| a.object_id.cmp(&b.object_id))
     });
     let total = suspects.len() as u64;
     suspects.truncate(10);
+    fill_dominated_counts(dom, &mut suspects, options.accumulation_threshold);
     (suspects, total)
 }
 
@@ -1212,16 +1213,27 @@ fn matches_package_filters(class_name: &str, package_filters: &[String]) -> bool
         .any(|pkg| class_name.starts_with(&pkg.replace('/', ".")))
 }
 
-fn dominated_subtree_count(dom: &DominatorTree, root_id: ObjectId) -> u64 {
-    let mut count = 0_u64;
-    let mut stack = dom.dominated_by(root_id).to_vec();
+/// Counts only for the reported suspects, smallest first, so that a suspect
+/// reuses the counts of the suspects below it instead of walking them again.
+fn fill_dominated_counts(dom: &DominatorTree, suspects: &mut [LeakSuspect], threshold: f64) {
+    let mut order: Vec<&mut LeakSuspect> = suspects.iter_mut().collect();
+    order.sort_by_key(|suspect| suspect.retained_size);
+    let mut counted: HashMap<ObjectId, u64> = HashMap::new();
 
-    while let Some(obj_id) = stack.pop() {
-        count += 1;
-        stack.extend_from_slice(dom.dominated_by(obj_id));
+    for suspect in order {
+        let mut count = 0_u64;
+        let mut stack = dom.dominated_by(suspect.object_id).to_vec();
+        while let Some(obj_id) = stack.pop() {
+            count += 1;
+            match counted.get(&obj_id) {
+                Some(below) => count += below,
+                None => stack.extend_from_slice(dom.dominated_by(obj_id)),
+            }
+        }
+        counted.insert(suspect.object_id, count);
+        suspect.dominated_count = count;
+        suspect.is_accumulation_point = suspect.ratio > threshold && count > 1;
     }
-
-    count
 }
 
 fn build_reference_chain(
@@ -2003,6 +2015,34 @@ mod tests {
         assert!(accumulation.is_accumulation_point);
         assert!(accumulation.ratio > 10.0);
         assert!(accumulation.dominated_count > 1);
+    }
+
+    #[test]
+    fn suspect_counts_are_right_when_suspects_are_nested() {
+        let mut obj_graph = make_test_graph(
+            &[
+                (1, 0x100, 8, &[2]),
+                (2, 0x100, 8, &[3, 5]),
+                (3, 0x100, 8, &[4]),
+                (4, 0x100, 8, &[]),
+                (5, 0x100, 8, &[]),
+            ],
+            &[1],
+        );
+        add_class(&mut obj_graph, 0x100, "com.example.Node");
+        let dom = build_dominator_tree(&obj_graph);
+        let (suspects, _) = build_leak_suspects(
+            &dom,
+            &obj_graph,
+            &LeakDetectionOptions::new(LeakSeverity::Low),
+        );
+
+        let mut counts: Vec<(ObjectId, u64)> = suspects
+            .iter()
+            .map(|suspect| (suspect.object_id, suspect.dominated_count))
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(counts, [(1, 4), (2, 3), (3, 1), (4, 0), (5, 0)]);
     }
 
     #[test]
