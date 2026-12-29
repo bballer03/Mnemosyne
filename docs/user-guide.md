@@ -583,9 +583,8 @@ Flags:
 What it does:
 
 - traces a path from the requested object toward a root
-- prefers a full `ObjectGraph` BFS path
-- falls back to a budget-limited graph and then synthetic output when needed
-- labels fallback output through provenance markers
+- runs a breadth-first search of the full `ObjectGraph`
+- fails with an error when there is no path or no object graph; no path is ever guessed
 - with `--all-paths`/`--by-class`: enumerates every GC root path up to the shared `--max-paths` budget instead of stopping at the first hit; the plain (no new flags) `gc-path` output is unaffected and stays byte-identical
 - with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists, else parses normally and best-effort caches the result
 

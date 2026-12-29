@@ -630,7 +630,7 @@ pub async fn analyze_heap_with_graph_controlled(
 /// summary -- is re-derived on load). That scan is a streaming byte pass
 /// over the HPROF file's record tags/lengths, not the expensive part this
 /// seam skips -- the full object-graph parse plus dominator
-/// Lengauer-Tarjan computation [`try_build_dominator`] would otherwise
+/// computation [`try_build_dominator`] would otherwise
 /// perform on every invocation.
 pub async fn analyze_heap_from_graph(
     request: AnalyzeRequest,

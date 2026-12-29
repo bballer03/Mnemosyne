@@ -24,7 +24,7 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 ///
 /// Built by [`build_dominator_tree`], which creates a virtual super-root
 /// connected to every GC root present in the objects map, runs
-/// Lengauer–Tarjan, and computes retained sizes in a single post-order pass.
+/// the iterative Cooper-Harvey-Kennedy algorithm, and computes retained sizes in a single post-order pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DominatorTree {
     /// Map from each object ID to its immediate dominator's object ID.
@@ -43,7 +43,7 @@ pub struct DominatorTree {
 /// 1. Creates a virtual super-root connected to all GC-root object IDs that
 ///    exist in `graph.objects`.
 /// 2. Materialises a `petgraph::DiGraph` of all objects and their references.
-/// 3. Runs Lengauer–Tarjan (`simple_fast`) from the virtual root.
+/// 3. Runs Cooper-Harvey-Kennedy (`simple_fast`) from the virtual root.
 /// 4. Computes retained sizes via post-order traversal.
 pub fn build_dominator_tree(graph: &ObjectGraph) -> DominatorTree {
     build_dominator_tree_controlled(graph, &NoopOperationObserver)

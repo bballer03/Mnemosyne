@@ -44,8 +44,8 @@ Mnemosyne transforms `.hprof` heap dumps into **actionable insights** — giving
 
 ### 🚀 High-Performance Heap Analysis
 - Blazing-fast Rust-based `.hprof` parser
-- Streaming I/O with low memory overhead
-- Suitable for multi-gigabyte heap dumps
+- Buffered sequential reading: the dump file is never loaded whole
+- Overview mode triages multi-gigabyte dumps in bounded memory; graph-backed analysis holds the object graph in memory, so its memory use grows with the dump
 - `mnemosyne-cli parse` and `mnemosyne-cli analyze` now accept `--mode auto|deep|overview`; `auto` flips to overview at 4 GiB by default and can be overridden with `MNEMOSYNE_OVERVIEW_AUTO_THRESHOLD`
 - Overview mode is a streaming, graph-free triage path with approximate shallow sizes only. Retained sizes, dominator data, and leak suspects remain deep-mode-only.
 - `mnemosyne-cli analyze` and `mnemosyne-cli leaks` use graph-backed retained sizes; when no object graph can be built, leak suspects are reported as not available
@@ -889,7 +889,7 @@ Partial M7-5 publication: [docs/benchmarks/comparative-v0.3.0.md](docs/archive/b
 |---|---|---|---|
 | Streaming parser (real heap) | 67.2 ms | 2.25 GiB/s | Record-level scanning, 5.12 MiB peak RSS in the latest Step 11 run |
 | Binary parser -> ObjectGraph | 1.71 s | 90.5 MiB/s | Full graph construction |
-| Dominator tree (Lengauer-Tarjan) | 1.85 s | -- | Full retained-size computation |
+| Dominator tree | 1.85 s | -- | Full retained-size computation |
 | Graph reference lookup | 26.7 ns | -- | Single-object outgoing refs |
 | Retained-size top-N query | 712 us | -- | On real 156 MB heap |
 
@@ -916,11 +916,11 @@ Default graph-backed runs now keep raw field retention disabled unless thread, s
 
 ### Why is Mnemosyne so fast?
 
-- **Streaming parsing**: BufReader-based sequential processing with low memory overhead
+- **Streaming parsing**: BufReader-based sequential processing
 - **Rust performance**: Near-C speeds with memory safety guarantees
-- **Streaming architecture**: Processes dumps larger than available RAM
+- **Overview mode**: `parse` and `--mode overview` can process dumps larger than available RAM; graph-backed analysis cannot
 - **Conditional field retention**: default `analyze`/`leaks` stay on a lean parser path while deeper investigation flags opt into raw field retention only when needed
-- **Efficient graph algorithms**: `petgraph` with Lengauer-Tarjan dominator computation
+- **Dominator tree**: the iterative Cooper-Harvey-Kennedy algorithm (`petgraph`'s `simple_fast`)
 
 ---
 

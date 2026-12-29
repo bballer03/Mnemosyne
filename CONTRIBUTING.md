@@ -468,9 +468,9 @@ If you are picking up your first issue, start with the high-level module layout 
 
 1. `core::hprof::parser` reads the HPROF header and record tags in a streaming pass. This is the fast path for quick triage and summary-oriented commands.
 2. `core::hprof::binary_parser` performs the full binary parse and builds the `ObjectGraph` used by deep analysis.
-3. `core::graph::dominator` computes the Lengauer-Tarjan dominator tree and retained sizes on top of that graph.
-4. `core::analysis::engine` runs `analyze_heap()` and `detect_leaks()`, preferring graph-backed analysis and falling back to heuristics when the full graph path is unavailable.
-5. `core::graph::gc_path` traces GC root paths with `ObjectGraph` BFS plus documented fallbacks when the heap data is incomplete.
+3. `core::graph::dominator` computes the dominator tree (iterative Cooper-Harvey-Kennedy, `petgraph`'s `simple_fast`) and retained sizes on top of that graph.
+4. `core::analysis::engine` runs `analyze_heap()` and `detect_leaks()`, using the object graph. Without one, leak suspects are reported as not available.
+5. `core::graph::gc_path` traces GC root paths by breadth-first search of the `ObjectGraph`; there is no fallback.
 6. `core::report::renderer` turns analysis results into the supported output formats: Text, Markdown, HTML, TOON, and JSON.
 7. `cli::main` is the CLI entry point that wires user-facing commands onto the shared core APIs.
 8. `core::mcp::server` exposes the same analysis capabilities over stdio JSON-RPC for editor and IDE integration.

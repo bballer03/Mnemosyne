@@ -20,7 +20,7 @@
 First published benchmark data on a 156 MB real-world heap dump:
 - Streaming parser: **2.25 GiB/s** throughput, ~3.5 MB peak RSS
 - Binary parser → ObjectGraph: **90.5 MiB/s**
-- Dominator tree (Lengauer–Tarjan): **1.85s** for 156 MB dump
+- Dominator tree: **1.85s** for 156 MB dump
 - Graph queries: **sub-microsecond** (27 ns references, 15 ns referrers)
 - Release-time full graph analysis RSS: **~555 MB** (3.56x dump size, within the original 4x safety threshold)
 
