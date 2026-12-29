@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q16 (2026-12-29) Keeping unreachable objects in other commands (P0-21)
+**Choice:** added `--keep-unreachable` to `leaks`, `gc-path`, `inspect` and
+`query`, and `keep_unreachable` to their MCP tools. It cannot be combined with a
+snapshot. The root added for kept objects is now reported as `unreachable`
+instead of `unknown` (`@gcRootPath`, flame graphs, and a new policy root name).
+**Reason:** it matches `analyze` and MAT, and only runs that ask for it change.
+Answer:
+
 ## Q15 (2026-12-29) Heap size and object count without an object graph (P0-20)
 **Choice:** `total_size_bytes` is now the used heap (MAT's number) and is
 `null` when there is no object graph (`parse`, `parse_heap`, overview mode);

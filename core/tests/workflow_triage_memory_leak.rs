@@ -209,6 +209,7 @@ async fn investigate_suspect_output_matches_direct_gc_path_and_referrer_calls() 
         by_class: Some(dotted_class_name),
         max_paths: AllPathsRequest::DEFAULT_MAX_PATHS,
         max_depth: None,
+        keep_unreachable: false,
     })
     .unwrap();
 

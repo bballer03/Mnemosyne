@@ -110,6 +110,7 @@ fn gc_root_kind_name(root_kind: GcRootKind) -> &'static str {
         GcRootKind::MonitorUsed => "monitor_used",
         GcRootKind::ThreadObject => "thread_object",
         GcRootKind::Unknown => "unknown",
+        GcRootKind::Unreachable => "unreachable",
     }
 }
 

@@ -13,6 +13,8 @@ pub struct GcPathRequest {
     pub heap_path: String,
     pub object_id: String,
     pub max_depth: Option<u32>,
+    /// Parse with the unreachable objects kept; unused with a loaded graph.
+    pub keep_unreachable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,7 +59,7 @@ pub fn find_gc_path(request: &GcPathRequest) -> CoreResult<GcPathResult> {
         &request.heap_path,
         ParseOptions {
             retain_field_data: true,
-            ..Default::default()
+            keep_unreachable: request.keep_unreachable,
         },
     )?;
     find_gc_path_in_graph(
@@ -245,6 +247,8 @@ pub struct AllPathsRequest {
     pub by_class: Option<String>,
     pub max_paths: usize,
     pub max_depth: Option<u32>,
+    /// Parse with the unreachable objects kept; unused with a loaded graph.
+    pub keep_unreachable: bool,
 }
 
 impl AllPathsRequest {
@@ -294,7 +298,7 @@ pub fn find_all_gc_paths(request: &AllPathsRequest) -> CoreResult<GcPathResult> 
         &request.heap_path,
         ParseOptions {
             retain_field_data: true,
-            ..Default::default()
+            keep_unreachable: request.keep_unreachable,
         },
     )?;
     find_all_gc_paths_in_graph(&graph, request)
@@ -636,6 +640,7 @@ mod tests {
             heap_path: file.path().display().to_string(),
             object_id: "0xDEADBEEF".into(),
             max_depth: None,
+            keep_unreachable: false,
         };
 
         let message = find_gc_path(&request).unwrap_err().to_string();
@@ -653,6 +658,7 @@ mod tests {
             heap_path: path.display().to_string(),
             object_id: format!("0x{target_id:08X}"),
             max_depth: Some(4),
+            keep_unreachable: false,
         };
 
         let result = find_gc_path(&request).unwrap();
@@ -786,6 +792,7 @@ mod tests {
             heap_path: file.path().display().to_string(),
             object_id: format!("0x{target_id:08X}"),
             max_depth: Some(6),
+            keep_unreachable: false,
         };
 
         let result = find_gc_path(&request).unwrap();

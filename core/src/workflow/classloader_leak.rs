@@ -347,6 +347,7 @@ fn run_inspect_retention(state: &mut WorkflowState, input: &Value) -> CoreResult
         by_class: None,
         max_paths: AllPathsRequest::DEFAULT_MAX_PATHS,
         max_depth: None,
+        keep_unreachable: false,
     })?;
 
     let ancestor_chain = selection

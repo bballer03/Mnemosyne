@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `leaks`, `gc-path`, `inspect` and `query` take `--keep-unreachable`, as do the
+  MCP tools `detect_leaks`, `find_gc_path`, `inspect_object` and `query_heap`.
+  The root kept for unreachable objects is named `unreachable`, not `unknown`.
 - One used-heap size everywhere: `total_size_bytes` is the shallow size of the
   reachable objects, as Eclipse MAT counts it, and `null` without an object
   graph. The dump file size is the new `file_size_bytes`. The `total_bytes` and

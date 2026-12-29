@@ -243,7 +243,7 @@ Flags:
 - `--by-referrer` — attach a group-by-referrer report ranking objects by incoming-reference count
 - `-o, --output-file <FILE>`
 - `--ai`
-- `--keep-unreachable` — keep the objects no GC root leads to. By default they are removed from every result and only summarised as unreachable objects. Reads and writes no snapshot, so it cannot be used with `--snapshot`
+- `--keep-unreachable` — keep the objects no GC root leads to. By default they are removed from every result and only summarised as unreachable objects. Reads and writes no snapshot, so it cannot be used with `--snapshot`. `leaks`, `gc-path`, `inspect` and `query` take the same flag
 - `--threads`
 - `--strings`
 - `--collections`

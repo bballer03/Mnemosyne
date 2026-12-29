@@ -320,6 +320,7 @@ Run leak detection against a heap path using the configured analysis defaults pl
 ### Params
 
 - `heap_path` string, required
+- `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to
 - `package` string, optional, single package filter for this MCP method
 - `min_severity` string, optional
 - `leak_types` string array, optional
@@ -481,6 +482,13 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
 }
 ```
 
+### Params
+
+- `heap_path` string, required
+- `query` string, required
+- `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to. Not allowed with `snapshot`
+- `snapshot` string, optional
+
 ### Result Shape
 
 `result` is a `QueryResult`:
@@ -583,6 +591,13 @@ Find a path from an object to a GC root.
   }
 }
 ```
+
+### Params
+
+- `heap_path` string, required
+- `query` string, required
+- `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to. Not allowed with `snapshot`
+- `snapshot` string, optional
 
 ### Result Shape
 

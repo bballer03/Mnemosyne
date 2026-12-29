@@ -1,9 +1,9 @@
 use crate::{
     analysis::{
         analyze_heap, analyze_heap_from_graph, analyze_heap_with_graph, detect_duplicate_classes,
-        detect_leaks, focus_leaks, generate_ai_chat_turn_async, generate_ai_insights_async,
-        validate_leak_id, AiChatTurn, AnalysisMode, AnalyzeRequest, LeakDetectionOptions, LeakKind,
-        LeakSeverity,
+        detect_leaks_with_graph, focus_leaks, generate_ai_chat_turn_async,
+        generate_ai_insights_async, validate_leak_id, AiChatTurn, AnalysisMode, AnalyzeRequest,
+        LeakDetectionOptions, LeakKind, LeakSeverity,
     },
     config::AppConfig,
     diff::{DiffMode, DiffRequest, DiffResult, IdentityStrategy},
@@ -519,6 +519,8 @@ struct DetectLeakParams {
     min_severity: Option<LeakSeverity>,
     #[serde(default)]
     leak_types: Option<Vec<LeakKind>>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -557,6 +559,8 @@ struct FindGcPathParams {
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 /// M8 Slice 8.C: params for the `inspect_object` tool.
@@ -571,6 +575,8 @@ struct InspectObjectParams {
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 /// M13 Slice 13.C: standalone cross-loader duplicate-class detection --
@@ -823,6 +829,8 @@ struct QueryHeapParams {
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -1204,6 +1212,25 @@ fn snapshot_param() -> Value {
     })
 }
 
+fn keep_unreachable_param() -> Value {
+    json!({
+        "name": "keep_unreachable",
+        "type": "boolean",
+        "required": false,
+        "description": "Keep unreachable objects instead of removing them. Not with snapshot.",
+    })
+}
+
+/// A cached graph has the unreachable objects already removed.
+fn reject_kept_snapshot(keep_unreachable: bool, snapshot: &Option<String>) -> CoreResult<()> {
+    if keep_unreachable && snapshot.is_some() {
+        return Err(CoreError::InvalidInput(
+            "keep_unreachable cannot be used with a snapshot".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_heap_mode(heap_path: &str, requested_mode: AnalysisMode) -> CoreResult<AnalysisMode> {
     match requested_mode {
         AnalysisMode::Auto => {
@@ -1515,6 +1542,7 @@ fn tool_catalog() -> Value {
                 "name": "detect_leaks",
                 "description": "Run leak detection with optional severity and package filters.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "package", "type": "string", "required": false, "description": "Single package prefix filter for this MCP method." },
                     { "name": "min_severity", "type": "string", "required": false, "description": "Minimum leak severity (LOW, MEDIUM, HIGH, CRITICAL)." },
@@ -1541,7 +1569,7 @@ fn tool_catalog() -> Value {
                     { "name": "enable_top_instances", "type": "boolean", "required": false, "description": "Attach the top-instances report." },
                     { "name": "by_referrer", "type": "boolean", "required": false, "description": "Attach the group-by-referrer report (objects ranked by incoming reference count)." },
                     { "name": "enable_duplicate_arrays", "type": "boolean", "required": false, "description": "Attach duplicate primitive-array content detection." },
-                    { "name": "keep_unreachable", "type": "boolean", "required": false, "description": "Keep unreachable objects instead of removing them. Not with snapshot." },
+                    keep_unreachable_param(),
                     { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections." },
                     { "name": "min_collection_capacity", "type": "number", "required": false, "description": "Minimum collection capacity to report." },
                     { "name": "min_duplicate_count", "type": "number", "required": false, "description": "Minimum duplicate string/array count to report." },
@@ -1569,6 +1597,7 @@ fn tool_catalog() -> Value {
                 "name": "query_heap",
                 "description": "Execute an OQL-style query against the heap graph, including built-in fields plus retained instance fields when available.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "query", "type": "string", "required": true, "description": "Query text." },
                     snapshot_param()
@@ -1588,6 +1617,7 @@ fn tool_catalog() -> Value {
                 "name": "find_gc_path",
                 "description": "Find a path from an object to a GC root. Set all_paths or by_class to enumerate every path (bounded by max_paths) instead of only the shortest.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "object_id", "type": "string", "required": false, "description": "Target object identifier, for example 0x1000. Required unless by_class is set; mutually exclusive with by_class." },
                     { "name": "max_depth", "type": "number", "required": false, "description": "Optional traversal depth cap." },
@@ -1601,6 +1631,7 @@ fn tool_catalog() -> Value {
                 "name": "inspect_object",
                 "description": "Field-level inspection of a single heap object: values, refs in/out, dominator context.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "object_id", "type": "string", "required": true, "description": "Target object identifier, for example 0x1000." },
                     { "name": "retain_field_data", "type": "boolean", "required": false, "description": "Populate the fields section with typed instance field values." },
@@ -1930,7 +1961,10 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             if let Some(leak_types) = params.leak_types {
                 options.leak_types = leak_types;
             }
-            let leaks = detect_leaks(&params.heap_path, options).await?;
+            let leaks =
+                detect_leaks_with_graph(&params.heap_path, options, params.keep_unreachable)
+                    .await?
+                    .0;
             Ok(serde_json::to_value(leaks)?)
         }
         "create_ai_session" => {
@@ -2104,11 +2138,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     .unwrap_or(AnalyzeRequest::default().min_duplicate_count),
                 keep_unreachable: params.keep_unreachable,
             };
-            if params.keep_unreachable && params.snapshot.is_some() {
-                return Err(CoreError::InvalidInput(
-                    "keep_unreachable cannot be used with a snapshot".into(),
-                ));
-            }
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: mirrors `cli/src/main.rs`'s `resolve_analyze_response`
             // (Slice 9.C) -- an explicit `snapshot` key loads exactly that
@@ -2149,6 +2179,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
         }
         "query_heap" => {
             let params: QueryHeapParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: same snapshot-backed shape as `inspect_object`
             // above. Same field-data caveat: a cached snapshot saved without
@@ -2162,7 +2193,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         retain_field_data: true,
-                        ..Default::default()
+                        keep_unreachable: params.keep_unreachable,
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2186,6 +2217,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
         }
         "find_gc_path" => {
             let params: FindGcPathParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: mirrors the other snapshot-backed handlers --
             // an explicit `snapshot` key loads the cached graph via
@@ -2206,6 +2238,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                             .max_paths
                             .unwrap_or(AllPathsRequest::DEFAULT_MAX_PATHS),
                         max_depth: params.max_depth,
+                        keep_unreachable: false,
                     };
                     let response = find_all_gc_paths_in_graph(&payload.object_graph, &request)?;
                     return Ok(serde_json::to_value(response)?);
@@ -2234,6 +2267,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         .max_paths
                         .unwrap_or(AllPathsRequest::DEFAULT_MAX_PATHS),
                     max_depth: params.max_depth,
+                    keep_unreachable: params.keep_unreachable,
                 })?;
                 Ok(serde_json::to_value(response)?)
             } else {
@@ -2246,12 +2280,14 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     heap_path: params.heap_path,
                     object_id,
                     max_depth: params.max_depth,
+                    keep_unreachable: params.keep_unreachable,
                 })?;
                 Ok(serde_json::to_value(response)?)
             }
         }
         "inspect_object" => {
             let params: InspectObjectParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: an explicit `snapshot` key loads the cached
             // `(ObjectGraph, DominatorTree)` pair via `load_checked` instead
@@ -2271,7 +2307,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         retain_field_data: params.retain_field_data,
-                        ..Default::default()
+                        keep_unreachable: params.keep_unreachable,
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);
@@ -4236,6 +4272,46 @@ mod tests {
         assert_eq!(fields[0].get("name"), Some(&json!("entries")));
         assert_eq!(fields[0].get("type_name"), Some(&json!("java.lang.Object")));
         assert_eq!(fields[0].get("value"), Some(&json!("0x00002000")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_keep_unreachable_runs_on_each_tool_and_refuses_a_snapshot() {
+        let file = write_fixture();
+        let heap = file.path().to_string_lossy().into_owned();
+        let tools = [
+            ("detect_leaks", json!({})),
+            ("find_gc_path", json!({ "object_id": "0x1000" })),
+            (
+                "find_gc_path",
+                json!({ "object_id": "0x1000", "all_paths": true }),
+            ),
+            ("inspect_object", json!({ "object_id": "0x1000" })),
+            (
+                "query_heap",
+                json!({ "query": "SELECT * FROM \"java.lang.Object\"" }),
+            ),
+        ];
+
+        for (method, mut params) in tools {
+            params["heap_path"] = json!(heap);
+            params["keep_unreachable"] = json!(true);
+            let request = |params| RpcRequest {
+                id: json!(1),
+                method: method.into(),
+                params,
+            };
+            handle_request(request(params.clone()), &AppConfig::default())
+                .await
+                .unwrap_or_else(|err| panic!("{method}: {err}"));
+
+            if method != "detect_leaks" {
+                params["snapshot"] = json!("abc");
+                let err = handle_request(request(params), &AppConfig::default())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, CoreError::InvalidInput(_)), "{method}: {err}");
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

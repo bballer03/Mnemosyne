@@ -117,7 +117,8 @@ pub(crate) fn gc_root_kind(root_type: GcRootType) -> GcRootKind {
         GcRootType::ThreadBlock { .. } => GcRootKind::ThreadBlock,
         GcRootType::MonitorUsed => GcRootKind::MonitorUsed,
         GcRootType::ThreadObject { .. } => GcRootKind::ThreadObject,
-        GcRootType::Unreachable | GcRootType::Unknown(_) => GcRootKind::Unknown,
+        GcRootType::Unreachable => GcRootKind::Unreachable,
+        GcRootType::Unknown(_) => GcRootKind::Unknown,
     }
 }
 

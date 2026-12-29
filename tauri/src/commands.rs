@@ -1695,6 +1695,7 @@ pub async fn find_gc_path(
             heap_path: active_heap_path,
             object_id,
             max_depth: None,
+            keep_unreachable: false,
         })
         .map_err(map_native_error)?;
         ensure_observer_not_cancelled(&background_observer)?;

@@ -390,6 +390,7 @@ pub fn find_all_gc_paths_for_session(
             by_class: None,
             max_paths,
             max_depth: None,
+            keep_unreachable: false,
         },
     )
     .map_err(|error| error.to_string())

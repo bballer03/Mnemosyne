@@ -135,6 +135,10 @@ struct SnapshotFlags {
     /// entry, even if a fresh cached snapshot is already available.
     #[arg(long = "refresh")]
     refresh: bool,
+    /// Keep the objects no GC root leads to; they are removed by default.
+    /// Such a run reads and writes no snapshot.
+    #[arg(long = "keep-unreachable", conflicts_with = "snapshot")]
+    keep_unreachable: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -165,10 +169,6 @@ struct AnalyzeArgs {
     output: Option<PathBuf>,
     #[arg(long)]
     ai: bool,
-    /// Keep the objects no GC root leads to; they are removed by default.
-    /// Such a run reads and writes no snapshot.
-    #[arg(long = "keep-unreachable", conflicts_with = "snapshot")]
-    keep_unreachable: bool,
     /// Enable thread inspection
     #[arg(long)]
     threads: bool,
@@ -761,6 +761,7 @@ async fn handle_leaks(args: LeakArgs, cfg: &AppConfig) -> Result<()> {
         &heap_path_str,
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
+        args.snapshot_flags.keep_unreachable,
         options,
     )
     .await
@@ -915,7 +916,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
         enable_top_instances,
         enable_by_referrer,
         enable_duplicate_arrays,
-        keep_unreachable: args.keep_unreachable,
+        keep_unreachable: args.snapshot_flags.keep_unreachable,
         top_n,
         min_collection_capacity: min_capacity,
         min_duplicate_count: 2,
@@ -1231,7 +1232,9 @@ async fn handle_map(args: MapArgs) -> Result<()> {
 async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
     validate_heap_file(&args.heap)?;
 
-    if args.snapshot_flags.snapshot.is_some() || args.snapshot_flags.refresh {
+    // A kept graph comes from no snapshot, so `--refresh` has nothing to do.
+    let flags = &args.snapshot_flags;
+    if flags.snapshot.is_some() || (flags.refresh && !flags.keep_unreachable) {
         return handle_gc_path_snapshot(args);
     }
 
@@ -1250,6 +1253,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
             by_class: args.by_class.clone(),
             max_paths: args.max_paths,
             max_depth: args.max_depth,
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
         };
 
         match find_all_gc_paths(&request) {
@@ -1276,6 +1280,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
         heap_path: args.heap.to_string_lossy().into(),
         object_id,
         max_depth: args.max_depth,
+        keep_unreachable: args.snapshot_flags.keep_unreachable,
     })
     .with_context(|| {
         format!(
@@ -1525,7 +1530,7 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             retain_field_data: args.retain_field_data,
-            ..Default::default()
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
         },
         args.retain_field_data,
     ) {
@@ -1625,7 +1630,7 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             retain_field_data: true,
-            ..Default::default()
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
         },
         true,
     ) {
@@ -2045,8 +2050,10 @@ fn resolve_object_graph(
 ) -> CoreResult<(ObjectGraph, DominatorTree)> {
     let store = snapshot_store();
     let heap_path_str = heap.to_string_lossy().into_owned();
+    // A cached graph has the unreachable objects already removed.
+    let keep = parse_options.keep_unreachable;
 
-    if !refresh {
+    if !refresh && !keep {
         if let Some(key) = snapshot {
             let payload: SnapshotPayload = store.load_checked(key, &heap_path_str)?;
             return Ok((payload.object_graph, payload.dominator_tree));
@@ -2062,8 +2069,10 @@ fn resolve_object_graph(
     let graph = parse_hprof_file_with_options(&heap_path_str, parse_options)?;
     let dominator = mnemosyne_core::build_dominator_tree(&graph);
 
-    if let Err(err) = store.save(&heap_path_str, &graph, &dominator) {
-        tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
+    if !keep {
+        if let Err(err) = store.save(&heap_path_str, &graph, &dominator) {
+            tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
+        }
     }
 
     Ok((graph, dominator))
@@ -2126,8 +2135,14 @@ async fn resolve_leaks(
     heap_path_str: &str,
     snapshot: Option<&str>,
     refresh: bool,
+    keep_unreachable: bool,
     options: LeakDetectionOptions,
 ) -> CoreResult<Vec<LeakInsight>> {
+    if keep_unreachable {
+        let (leaks, _) = detect_leaks_with_graph(heap_path_str, options, true).await?;
+        return Ok(leaks);
+    }
+
     let store = snapshot_store();
 
     if !refresh {
@@ -2149,7 +2164,7 @@ async fn resolve_leaks(
         }
     }
 
-    let (leaks, (graph, dom)) = detect_leaks_with_graph(heap_path_str, options).await?;
+    let (leaks, (graph, dom)) = detect_leaks_with_graph(heap_path_str, options, false).await?;
     if let Err(err) = store.save(heap_path_str, &graph, &dom) {
         tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
     }

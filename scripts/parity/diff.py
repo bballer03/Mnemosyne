@@ -54,6 +54,7 @@ SAMPLE = 3  # instances of each class below whose field values are checked
 FIELD_CHECKS = {
     "DumpSet$Leaf": ["baseLong", "baseByte", "middleShort", "flag", "letter", "value",
                      "baseRef.@", "middleRef.@", "leafRef.@"],
+    "DumpSet$Value": ["bytes.@"],
     "DumpSet$Empty": ["baseLong", "baseByte", "baseRef.@", "toString(name)"],
     "java.util.ArrayList": ["size", "modCount", "elementData.@"],
     "java.util.LinkedHashMap": ["size", "modCount", "threshold", "head.@", "tail.@", "table.@"],
@@ -144,19 +145,28 @@ def field_value(field, text):
     return float(text) if "." in text or "E" in text else int(text)
 
 
+def mat_sample(dump, query, size):
+    """The first instances MAT lists. Kept garbage was allocated last, so with
+    unreachable objects kept the last ones are taken too."""
+    if not KEEP_MAT:
+        return csv_rows(mat_query(dump, query, limit=size))
+    rows = csv_rows(mat_query(dump, query))
+    return rows[:size] + rows[size:][-size:]
+
+
 def diff_fields(dump, classes):
     """[(instance and field, MAT, ours)] for a few instances of FIELD_CHECKS."""
     rows = []
     for name, fields in FIELD_CHECKS.items():
         if name not in classes:
             continue
-        for row in csv_rows(mat_query(dump, field_query(name, fields), limit=SAMPLE)):
+        for row in mat_sample(dump, field_query(name, fields), SAMPLE):
             address = hex(int(row[0]))
             out = dump.parent / "inspect.json"
             with open(out, "w") as stdout:
                 status = subprocess.run(
                     [str(BIN), "inspect", str(dump), "--object-id", address,
-                     "--retain-field-data", "--format", "json"],
+                     "--retain-field-data", "--format", "json", *KEEP_OURS],
                     stdout=stdout, stderr=subprocess.PIPE, text=True)
             if status.returncode:
                 rows.append((f"{name} {address}", "found", status.stderr.strip()[-200:]))
@@ -221,6 +231,7 @@ MAT_ROOT_KINDS = {
     "System Class": "stickyclass", "JNI Global": "jniglobal", "JNI Local": "jnilocal",
     "Java Local": "javaframe", "Thread": "threadobject", "Busy Monitor": "monitorused",
     "Thread Block": "threadblock", "Native Stack": "nativestack", "Unknown": "unknown",
+    "Unreachable": "unreachable",
 }
 
 
@@ -245,7 +256,7 @@ def our_oql_path(dump, name, address):
     """(root kind, objects on the path) from OQL's @gcRootPath, for one object:
     every path in a result costs a pass over the whole graph."""
     query = f'SELECT @gcRootPath FROM "{name}" WHERE @objectAddress = "0x{address:08X}"'
-    out = subprocess.run([str(BIN), "query", str(dump), query], capture_output=True, text=True)
+    out = subprocess.run([str(BIN), "query", str(dump), query, *KEEP_OURS], capture_output=True, text=True)
     found = re.search(r"^GcRoot/(.*)$", out.stdout, re.M)
     if not found:
         return "no path", 0
@@ -263,14 +274,14 @@ def diff_paths(dump, classes):
         if name not in classes:
             continue
         query = f'oql "SELECT s.@objectAddress FROM {name} s"'
-        for row in csv_rows(mat_query(dump, query, limit=PATH_SAMPLE)):
+        for row in mat_sample(dump, query, PATH_SAMPLE):
             target = int(row[0])
             # gc-path follows every reference. MAT skips soft and weak ones
             # unless its list of fields to exclude is replaced.
             expected = first_branch(
                 parse_tree(mat_page(dump, f"path2gc {target:#x} -excludes none.None:none")))
             out = subprocess.run(
-                [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}"],
+                [str(BIN), "gc-path", str(dump), "--object-id", f"{target:#x}", *KEEP_OURS],
                 capture_output=True, text=True)
             path = parse_gc_path(out.stdout)
             what = f"{name} {target:#x}"
@@ -509,15 +520,15 @@ def compare_dump(source, dump, show):
         ("thread retained total", [] if no_graph else diff_threads(dump, report)),
         (f"top {TOP} dominators", [(hex(a), m, o) for a, m, o in diff_dominators(dominators, report)]),
     ]
+    sections += [
+        ("instance field values", diff_fields(dump, mat)),
+        ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
+    ]
     if KEEP_OURS:
-        show("  instance field values, paths to GC roots: not compared "
-              "(inspect and gc-path cannot keep unreachable objects)")
+        show("  policy class retained size: not compared (ci-check cannot keep unreachable objects)")
     else:
-        sections += [
-            ("instance field values", diff_fields(dump, mat)),
-            ("policy class retained size", [] if no_graph else diff_policy(dump, class_sets)),
-            ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
-        ]
+        sections.append(("policy class retained size",
+                         [] if no_graph else diff_policy(dump, class_sets)))
     if no_graph:
         show("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)

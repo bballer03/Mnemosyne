@@ -880,3 +880,45 @@ fn regression_query_no_flags_matches_expected_markers() {
     assert!(stdout.contains("@objectId"));
     assert!(stdout.contains("com.example.BigCache"));
 }
+
+#[test]
+fn keep_unreachable_writes_no_snapshot_and_refuses_one() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let heap = path_arg(fixture.path());
+    let cache = snapshot_cache();
+    let commands: [&[&str]; 6] = [
+        &["leaks"],
+        &["gc-path", "--object-id", "0x2000"],
+        &["gc-path", "--object-id", "0x2000", "--all-paths"],
+        &["inspect", "--object-id", "0x2000", "--refresh"],
+        &["query", "SELECT * FROM \"java.lang.Object\""],
+        &["analyze"],
+    ];
+
+    for args in commands {
+        let (mut command, _sandbox) = cli_command();
+        command
+            .env("MNEMOSYNE_SNAPSHOT_DIR", cache.path())
+            .arg(args[0])
+            .arg(&heap)
+            .args(&args[1..])
+            .arg("--keep-unreachable")
+            .assert()
+            .success();
+
+        let (mut command, _sandbox) = cli_command();
+        let assert = command
+            .env("MNEMOSYNE_SNAPSHOT_DIR", cache.path())
+            .arg(args[0])
+            .arg(&heap)
+            .args(&args[1..])
+            .args(["--keep-unreachable", "--snapshot", "abc"])
+            .assert()
+            .failure();
+        let stderr = stderr_string(&assert.get_output().stderr);
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+
+    let cached = std::fs::read_dir(cache.path()).unwrap().count();
+    assert_eq!(cached, 0, "a run with kept objects was cached");
+}

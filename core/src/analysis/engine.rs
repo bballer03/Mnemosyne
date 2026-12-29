@@ -895,7 +895,7 @@ pub async fn detect_leaks(
     heap_path: &str,
     options: LeakDetectionOptions,
 ) -> CoreResult<Vec<LeakInsight>> {
-    Ok(detect_leaks_with_graph(heap_path, options).await?.0)
+    Ok(detect_leaks_with_graph(heap_path, options, false).await?.0)
 }
 
 /// Leak detection on an already loaded graph (snapshot cache).
@@ -911,10 +911,18 @@ pub fn detect_leaks_from_graph(
 pub async fn detect_leaks_with_graph(
     heap_path: &str,
     options: LeakDetectionOptions,
+    keep_unreachable: bool,
 ) -> CoreResult<(Vec<LeakInsight>, (ObjectGraph, DominatorTree))> {
     info!(%heap_path, ?options, "detecting leaks");
 
-    let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) else {
+    let built = try_build_dominator_controlled(
+        heap_path,
+        false,
+        keep_unreachable,
+        &NoopOperationObserver,
+        Instant::now(),
+    )?;
+    let Ok((obj_graph, dom)) = built else {
         // A missing or unreadable file says so itself.
         parse_heap(&HeapParseJob {
             path: heap_path.into(),

@@ -136,6 +136,8 @@ pub enum GcRootKind {
     MonitorUsed,
     ThreadObject,
     Unknown,
+    /// The root added for kept unreachable objects.
+    Unreachable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

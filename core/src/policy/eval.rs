@@ -779,6 +779,7 @@ fn parse_gc_root_kind(kind: &str) -> Option<GcRootKind> {
         "monitor_used" => Some(GcRootKind::MonitorUsed),
         "thread_object" => Some(GcRootKind::ThreadObject),
         "other" | "unknown" => Some(GcRootKind::Unknown),
+        "unreachable" => Some(GcRootKind::Unreachable),
         _ => None,
     }
 }

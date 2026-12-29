@@ -277,6 +277,7 @@ fn run_investigate_suspect(state: &mut WorkflowState, input: &Value) -> CoreResu
         by_class: Some(dotted_class_name),
         max_paths: AllPathsRequest::DEFAULT_MAX_PATHS,
         max_depth: None,
+        keep_unreachable: false,
     })?;
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
