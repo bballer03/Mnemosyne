@@ -992,6 +992,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(42),
+            suspects_total: None,
             description: "Cache entries stay reachable from a singleton owner.".into(),
             provenance: Vec::new(),
         }
@@ -1020,6 +1021,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1067,6 +1069,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1116,6 +1119,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1327,6 +1331,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(42),
+            suspects_total: None,
             description: "token=secret-token-123".into(),
             provenance: Vec::new(),
         };
@@ -1377,6 +1382,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(42),
+                suspects_total: None,
                 description: "A".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1390,6 +1396,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(7),
+                suspects_total: None,
                 description: "B".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1505,6 +1512,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(90),
+                suspects_total: None,
                 description: "Large unrelated leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1518,6 +1526,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(4),
+                suspects_total: None,
                 description: "Smaller focused leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1572,6 +1581,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(1),
+                suspects_total: None,
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1585,6 +1595,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(2),
+                suspects_total: None,
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1611,6 +1622,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(1),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         }];
@@ -1631,6 +1643,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(1),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         }];

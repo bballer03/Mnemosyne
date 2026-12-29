@@ -496,6 +496,8 @@ fn heap_diff_json_unchanged_when_object_diff_is_none() {
         }]),
         class_diff: None,
         object_diff: None,
+        changed_class_total: None,
+        class_diff_total: None,
     };
 
     let actual = serde_json::to_vec(&diff).expect("diff should serialize");

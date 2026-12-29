@@ -81,7 +81,11 @@ export function LeakFixPage() {
           <div>{suggestion.description ?? "No description available."}</div>
           <div>Target file: {suggestion.target_file ?? "Unknown target"}</div>
           <div>Style: {suggestion.style ?? "Unknown"}</div>
-          <div>Confidence: {suggestion.confidence ?? 0}</div>
+          <div>
+            {suggestion.confidence === undefined
+              ? "Template suggestion (no model)"
+              : `Confidence: ${suggestion.confidence}`}
+          </div>
           <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>{suggestion.diff ?? "No diff preview available."}</pre>
         </article>
       ))}

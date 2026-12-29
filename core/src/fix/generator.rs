@@ -53,7 +53,9 @@ pub struct FixSuggestion {
     pub target_file: String,
     pub description: String,
     pub diff: String,
-    pub confidence: f32,
+    /// What the provider that wrote the fix said; absent for a template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     pub style: FixStyle,
 }
 
@@ -146,7 +148,7 @@ pub(crate) async fn propose_fix_for_leaks_with_config(
                             target_file: source.target_file,
                             description: draft.description,
                             diff: draft.diff,
-                            confidence: draft.confidence,
+                            confidence: Some(draft.confidence),
                             style: request.style.clone(),
                         }
                     }
@@ -407,20 +409,13 @@ fn build_suggestion(
         FixStyle::Comprehensive => comprehensive_fix(leak, &target_file),
     };
 
-    let base_confidence = match leak.severity {
-        LeakSeverity::Low => 0.45,
-        LeakSeverity::Medium => 0.55,
-        LeakSeverity::High => 0.65,
-        LeakSeverity::Critical => 0.72,
-    };
-
     FixSuggestion {
         leak_id: leak.id.clone(),
         class_name: leak.class_name.clone(),
         target_file,
         description,
         diff,
-        confidence: (base_confidence + 0.1_f32).min(0.95_f32),
+        confidence: None,
         style: style.clone(),
     }
 }
@@ -487,12 +482,14 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(2),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         };
         let suggestion = build_suggestion(&leak, None, &FixStyle::Minimal);
         assert!(suggestion.diff.contains("SAFE_CAPACITY"));
         assert_eq!(suggestion.leak_id, leak.id);
+        assert_eq!(suggestion.confidence, None);
     }
 
     #[tokio::test]
@@ -711,6 +708,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(3),
+            suspects_total: None,
             description: "Session cache retains stale entries".into(),
             provenance: Vec::new(),
         };

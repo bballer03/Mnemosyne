@@ -4,6 +4,7 @@ use crate::{
     errors::{CoreError, CoreResult},
     hprof::{GcRootKind, OverviewSummary},
     plugin::PluginRegistry,
+    report::cut_note,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{to_string_pretty, Map, Value};
@@ -608,6 +609,9 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
     push_kv(&mut doc, 2, "leak_count", analysis.leaks.len());
 
     doc.push_str("section leaks\n");
+    if let Some(total) = leaks_cut_from(analysis) {
+        push_kv(&mut doc, 2, "total", total);
+    }
     if analysis.leaks.is_empty() {
         let status = match analysis.require_leak_suspects() {
             Ok(()) => "empty",
@@ -674,7 +678,8 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             "total_shallow_size",
             histogram.total_shallow_size,
         );
-        for (idx, entry) in histogram.entries.iter().take(10).enumerate() {
+        push_kv(&mut doc, 2, "total_entries", histogram.entries.len());
+        for (idx, entry) in histogram.entries.iter().take(LISTED).enumerate() {
             doc.push_str(&format!("  entry#{idx}\n"));
             push_kv(&mut doc, 4, "key", &entry.key);
             push_kv(&mut doc, 4, "instance_count", entry.instance_count);
@@ -692,7 +697,8 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             "total_shallow_size",
             unreachable.total_shallow_size,
         );
-        for (idx, entry) in unreachable.by_class.iter().take(10).enumerate() {
+        push_kv(&mut doc, 2, "total_classes", unreachable.by_class.len());
+        for (idx, entry) in unreachable.by_class.iter().take(LISTED).enumerate() {
             doc.push_str(&format!("  class#{idx}\n"));
             push_kv(&mut doc, 4, "class_name", &entry.class_name);
             push_kv(&mut doc, 4, "count", entry.count);
@@ -806,6 +812,23 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
 
     doc
 }
+
+/// The number of matching objects, if the leak list leaves some out.
+fn leaks_cut_from(analysis: &AnalyzeResponse) -> Option<u64> {
+    let total = analysis.leaks.first()?.suspects_total?;
+    (total > analysis.leaks.len() as u64).then_some(total)
+}
+
+fn leak_note(analysis: &AnalyzeResponse) -> Option<String> {
+    cut_note(
+        analysis.leaks.len(),
+        leaks_cut_from(analysis)?,
+        "objects that match the leak filters",
+    )
+}
+
+/// Rows of a histogram or unreachable list in a written report.
+const LISTED: usize = 10;
 
 fn push_kv<T: std::fmt::Display>(buf: &mut String, indent: usize, key: &str, value: T) {
     for _ in 0..indent {
@@ -974,6 +997,9 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
 
     if !analysis.leaks.is_empty() {
         body.push_str("\nLeak Details\n------------\n");
+        if let Some(note) = leak_note(analysis) {
+            body.push_str(&format!("{note}\n"));
+        }
         for leak in &analysis.leaks {
             body.push_str(&format!(
                 "[{}] {} ({:?}) → ~{}, {} retained objects\n  {}\n",
@@ -1009,7 +1035,14 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
     if let Some(histogram) = &analysis.histogram {
         body.push_str("\nHistogram\n---------\n");
         body.push_str(&format!("Grouped by {:?}\n", histogram.group_by));
-        for entry in histogram.entries.iter().take(10) {
+        if let Some(note) = cut_note(
+            histogram.entries.len().min(LISTED),
+            histogram.entries.len() as u64,
+            "groups",
+        ) {
+            body.push_str(&format!("{note}\n"));
+        }
+        for entry in histogram.entries.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} instances, shallow {} bytes, retained {} bytes\n",
                 entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
@@ -1023,7 +1056,14 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             "Total unreachable: {} objects / {} bytes\n",
             unreachable.total_count, unreachable.total_shallow_size
         ));
-        for entry in unreachable.by_class.iter().take(10) {
+        if let Some(note) = cut_note(
+            unreachable.by_class.len().min(LISTED),
+            unreachable.by_class.len() as u64,
+            "classes",
+        ) {
+            body.push_str(&format!("{note}\n"));
+        }
+        for entry in unreachable.by_class.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} objects, {} bytes\n",
                 entry.class_name, entry.count, entry.shallow_size
@@ -1128,6 +1168,9 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             Err(_) => "_Leak suspects are not available for this dump._\n",
         });
     } else {
+        if let Some(note) = leak_note(analysis) {
+            doc.push_str(&format!("_{note}_\n"));
+        }
         for leak in &analysis.leaks {
             doc.push_str(&format!(
                 "- [`{}`] `{}` ({:?}): ~{}, {} retained objects — {}\n",
@@ -1163,7 +1206,14 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     if let Some(histogram) = &analysis.histogram {
         doc.push_str("\n## Histogram\n");
         doc.push_str(&format!("- Grouped by `{:?}`\n", histogram.group_by));
-        for entry in histogram.entries.iter().take(10) {
+        if let Some(note) = cut_note(
+            histogram.entries.len().min(LISTED),
+            histogram.entries.len() as u64,
+            "groups",
+        ) {
+            doc.push_str(&format!("- {note}\n"));
+        }
+        for entry in histogram.entries.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} instances, shallow {} bytes, retained {} bytes\n",
                 entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
@@ -1177,7 +1227,14 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             "- Total unreachable: {} objects / {} bytes\n",
             unreachable.total_count, unreachable.total_shallow_size
         ));
-        for entry in unreachable.by_class.iter().take(10) {
+        if let Some(note) = cut_note(
+            unreachable.by_class.len().min(LISTED),
+            unreachable.by_class.len() as u64,
+            "classes",
+        ) {
+            doc.push_str(&format!("- {note}\n"));
+        }
+        for entry in unreachable.by_class.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} objects, {} bytes\n",
                 entry.class_name, entry.count, entry.shallow_size
@@ -1280,6 +1337,9 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             Err(_) => "<p>Leak suspects are not available for this dump.</p>",
         });
     } else {
+        if let Some(note) = leak_note(analysis) {
+            leak_list.push_str(&format!("<p>{note}</p>"));
+        }
         leak_list.push_str("<ul>");
         for leak in &analysis.leaks {
             let prov_spans: String = leak
@@ -1347,10 +1407,13 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
     };
 
     let histogram_block = analysis.histogram.as_ref().map(|histogram| {
+        let note = cut_note(histogram.entries.len().min(LISTED), histogram.entries.len() as u64, "groups")
+            .map(|note| format!("<p>{note}</p>"))
+            .unwrap_or_default();
         let items: String = histogram
             .entries
             .iter()
-            .take(10)
+            .take(LISTED)
             .map(|entry| {
                 format!(
                     "<li><strong>{}</strong>: {} instances, shallow {} bytes, retained {} bytes</li>",
@@ -1362,17 +1425,21 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             })
             .collect();
         format!(
-            "<section><h2>Histogram</h2><p><strong>Grouped by:</strong> {:?}</p><ul>{}</ul></section>",
+            "<section><h2>Histogram</h2><p><strong>Grouped by:</strong> {:?}</p>{}<ul>{}</ul></section>",
             histogram.group_by,
+            note,
             items
         )
     }).unwrap_or_default();
 
     let unreachable_block = analysis.unreachable.as_ref().map(|unreachable| {
+        let note = cut_note(unreachable.by_class.len().min(LISTED), unreachable.by_class.len() as u64, "classes")
+            .map(|note| format!("<p>{note}</p>"))
+            .unwrap_or_default();
         let items: String = unreachable
             .by_class
             .iter()
-            .take(10)
+            .take(LISTED)
             .map(|entry| {
                 format!(
                     "<li><strong>{}</strong>: {} objects, {} bytes</li>",
@@ -1383,9 +1450,10 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             })
             .collect();
         format!(
-            "<section><h2>Unreachable Objects</h2><p><strong>Total:</strong> {} objects / {} bytes</p><ul>{}</ul></section>",
+            "<section><h2>Unreachable Objects</h2><p><strong>Total:</strong> {} objects / {} bytes</p>{}<ul>{}</ul></section>",
             unreachable.total_count,
             unreachable.total_shallow_size,
+            note,
             items
         )
     }).unwrap_or_default();
@@ -1707,6 +1775,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1780,6 +1849,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1854,6 +1924,7 @@ mod tests {
                 suspect_score: None,
                 object_id: None,
                 retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,

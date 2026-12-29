@@ -139,6 +139,40 @@ describe("LeakFixPage", () => {
     expect(view.queryByText(/fallback: provider-backed generation was unavailable/i)).not.toBeInTheDocument();
   });
 
+  it("shows no confidence for a template suggestion", async () => {
+    seedArtifact();
+
+    if (!globalWindow.window) {
+      throw new Error("Expected window to exist in UI tests.");
+    }
+
+    act(() => {
+      useLeakWorkspaceStore.getState().setSelection({ projectRoot: "D:/repo" });
+    });
+
+    globalWindow.window.__MNEMOSYNE_LEAK_WORKSPACE_BRIDGE__ = {
+      proposeFix: async () => ({
+        suggestions: [
+          {
+            target_file: "D:/repo/src/main/java/com/example/Cache.java",
+            description: "Release entries sooner.",
+            diff: "@@ -1 +1 @@",
+            style: "Minimal",
+          },
+        ],
+      }),
+    };
+
+    const router = createMemoryRouter([{ path: "/leaks/:leakId/fix", element: <LeakFixPage /> }], {
+      initialEntries: ["/leaks/leak-1/fix"],
+    });
+    const view = render(<RouterProvider router={router} />);
+
+    expect(await view.findByText(/target file: d:\/repo\/src\/main\/java\/com\/example\/cache\.java/i)).toBeInTheDocument();
+    expect(view.getByText("Template suggestion (no model)")).toBeInTheDocument();
+    expect(view.queryByText(/confidence/i)).not.toBeInTheDocument();
+  });
+
   it("renders fix fallback guidance when the host bridge returns fallback provenance", async () => {
     seedArtifact();
 

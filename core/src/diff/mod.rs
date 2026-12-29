@@ -90,10 +90,11 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
         Some(before_graph.total_shallow_size()),
         Some(after_graph.total_shallow_size()),
     );
-    let (changed, class_diff) =
-        crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
-    diff.changed_classes = Some(changed);
-    diff.class_diff = Some(class_diff);
+    let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+    diff.changed_classes = Some(classes.changed);
+    diff.changed_class_total = Some(classes.changed_total);
+    diff.class_diff = Some(classes.deltas);
+    diff.class_diff_total = Some(classes.deltas_total);
 
     let mut report = object::engine::diff_object_graphs_with_limit(
         &before_graph,
@@ -147,6 +148,8 @@ fn build_heap_diff_summary(before_path: &str, after_path: &str) -> CoreResult<He
         delta_bytes: None,
         delta_objects: None,
         changed_classes: None,
+        changed_class_total: None,
+        class_diff_total: None,
         class_diff: None,
         object_diff: None,
     })

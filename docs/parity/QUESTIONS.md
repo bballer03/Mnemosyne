@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q31 (2026-12-29) How a cut list gives its full length (P0-44, P0-48)
+**Choice:** only additive JSON fields: `suspects_total` on each leak record
+(so the bare arrays of `leaks` and MCP `detect_leaks` keep their shape),
+`changed_class_total` and `class_diff_total` on a diff, and `added_total`,
+`removed_total` and `retained_changed_total` in the object diff's `totals`.
+Text, Markdown, HTML, TOON and the CLI tables say "Showing N of M". No list got
+longer. A rule-based fix suggestion now has no `confidence` field.
+**Reason:** wrapping the leak arrays in an object would break readers. The
+template's percentage was a constant per severity.
+Answer:
+
 ## Q30 (2026-12-29) Rule-based insights name no model (P0-46)
 **Choice:** `model` and `confidence` are left out of insights JSON (CLI and MCP)
 unless a provider wrote the answer. Text, Markdown, HTML and TOON say "Source:

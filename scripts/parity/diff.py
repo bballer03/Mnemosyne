@@ -545,12 +545,34 @@ def diff_changed_classes(dump, mat):
     for mode in ("class", "object"):
         run([str(BIN), "diff", str(before), str(dump), "--mode", mode, "--format", "json"], log)
         out = log.read_text()
+        answer = json.loads(out[out.index("{"):])
         listed = [(d["name"], d["before_bytes"], d["after_bytes"])
-                  for d in json.loads(out[out.index("{"):])["changed_classes"] or []]
+                  for d in answer["changed_classes"] or []]
+        # The tiny dump's one array is a changed row too: `<unknown>`, to 0.
+        if answer.get("changed_class_total") != len(changed) + 1:
+            rows.append((f"{mode} total", len(changed) + 1, answer.get("changed_class_total")))
         rows += [(f"{mode} #{n}", want, got)
                  for n, (want, got) in enumerate(itertools.zip_longest(expected, listed))
                  if want != got]
     return rows
+
+
+def diff_cut_lists(dump, mat, report):
+    """[(list, the line MAT's totals call for, None)]: a list cut short in the
+    text of `analyze` says how many rows there are."""
+    log = dump.parent / "cut-lists.log"
+    run([str(BIN), "analyze", str(dump), *KEEP_OURS], log)
+    text = log.read_text()
+    objects = sum(n for n, _ in mat.values())
+    unreachable = len((report.get("unreachable") or {}).get("by_class", []))
+    expected = [
+        ("histogram", len(mat), f"Showing 10 of {len(mat)} groups."),
+        ("leak suspects", objects,
+         f"Showing 10 of {objects} objects that match the leak filters."),
+        ("unreachable", unreachable, f"Showing 10 of {unreachable} classes."),
+    ]
+    return [(what, line, None) for what, total, line in expected
+            if total > 10 and line not in text]
 
 
 def diff_threads(dump, report):
@@ -943,6 +965,7 @@ def compare_dump(source, dump, show):
         ("thread retained total",
          None if no_graph or "java.lang.Thread" not in mat else diff_threads(dump, report)),
         ("collections", None if no_graph else diff_collections(dump, report, mat)),
+        ("totals of cut lists", None if no_graph else diff_cut_lists(dump, mat, report)),
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
         ("object retained size", None if no_graph else diff_retained(dump)),
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),

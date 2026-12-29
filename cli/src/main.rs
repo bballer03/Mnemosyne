@@ -44,6 +44,7 @@ use mnemosyne_core::{
     },
     query::{execute_query, parse_query, CellValue, QueryError},
     report::{
+        cut_note,
         diff::{render as render_diff_report, Format as DiffRenderFormat},
         flamegraph::{
             collapse as collapse_flamegraph, render as render_flamegraph, CollapseOptions,
@@ -785,6 +786,7 @@ async fn handle_leaks(args: LeakArgs, cfg: &AppConfig) -> Result<()> {
         println!("{}", bold_label("Potential leaks:"));
         let (table, truncated_leak_ids, truncated_class_names) = build_leaks_table(&leaks);
         println!("{table}");
+        print_leak_cut(&leaks);
         print_full_value_section("Full leak IDs for truncated rows:", &truncated_leak_ids);
         print_full_value_section(
             "Full class names for truncated leak rows:",
@@ -979,12 +981,17 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!();
                 println!("{}", bold_label("Histogram:"));
                 println!("{}", build_histogram_table(histogram));
+                print_cut(histogram.entries.len(), "groups");
             }
 
             if let Some(top_instances) = &response.top_instances {
                 println!();
                 println!("{}", bold_label("Top Instances by Size:"));
                 println!("{}", build_top_instances_table(top_instances));
+                let shown = top_instances.instances.len();
+                if let Some(note) = cut_note(shown, top_instances.total_count as u64, "objects") {
+                    println!("{note}");
+                }
             }
 
             if let Some(referrers) = &response.referrer_report {
@@ -997,6 +1004,10 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                     ))
                 );
                 println!("{}", build_referrer_table(referrers));
+                let total = referrers.total_objects_considered as u64;
+                if let Some(note) = cut_note(referrers.entries.len(), total, "objects") {
+                    println!("{note}");
+                }
             }
 
             if let Some(threads) = &response.thread_report {
@@ -1014,6 +1025,10 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                     format_size(threads.total_thread_retained)
                 );
                 println!("{}", build_thread_table(threads));
+                let total = threads.total_thread_count as u64;
+                if let Some(note) = cut_note(threads.top_retainers.len(), total, "threads") {
+                    println!("{note}");
+                }
                 print_thread_stacks(threads);
             }
 
@@ -1021,6 +1036,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!();
                 println!("{}", bold_label("ClassLoader Report:"));
                 println!("{}", build_classloader_table(classloaders));
+                print_cut(classloaders.loaders.len(), "class loaders");
                 print_classloader_duplicates(classloaders);
                 print_classloader_leak_candidates(classloaders);
             }
@@ -1040,6 +1056,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                     format_size(strings.total_duplicate_waste)
                 );
                 println!("{}", build_string_duplicates_table(strings));
+                print_cut(strings.duplicate_groups.len(), "duplicate groups");
             }
 
             if let Some(arrays) = &response.array_report {
@@ -1782,6 +1799,7 @@ fn print_chat_shortlist(leaks: &[mnemosyne_core::analysis::LeakInsight]) {
 
     let (table, truncated_ids, truncated_classes) = build_leaks_table(&shortlist);
     println!("{table}");
+    print_leak_cut(&shortlist);
     print_full_value_section("Full leak IDs for truncated rows:", &truncated_ids);
     print_full_value_section(
         "Full class names for truncated leak rows:",
@@ -1952,12 +1970,13 @@ async fn handle_fix(args: FixArgs, cfg: &AppConfig) -> Result<()> {
     }
 
     for suggestion in response.suggestions {
+        let source = suggestion.confidence.map_or_else(
+            || "template, no model".to_string(),
+            |confidence| format!("confidence {:.0}%", confidence * 100.0),
+        );
         println!(
-            "Fix for {} [{}] ({:?}, confidence {:.0}%):",
-            suggestion.class_name,
-            suggestion.leak_id,
-            suggestion.style,
-            suggestion.confidence * 100.0
+            "Fix for {} [{}] ({:?}, {source}):",
+            suggestion.class_name, suggestion.leak_id, suggestion.style,
         );
         println!("{} {}", bold_label("File:"), suggestion.target_file);
         println!("{}", suggestion.description);
@@ -2712,6 +2731,13 @@ fn print_summary(summary: &HeapSummary) {
         );
         let (table, truncated_categories) = build_parse_summary_table(summary);
         println!("{table}");
+        if let Some(note) = cut_note(
+            summary.classes.len().min(SUMMARY_ROWS),
+            summary.classes.len() as u64,
+            "record categories",
+        ) {
+            println!("{note}");
+        }
         print_full_value_section(
             "Full record category names for truncated rows:",
             &truncated_categories,
@@ -2721,6 +2747,13 @@ fn print_summary(summary: &HeapSummary) {
     if !summary.record_stats.is_empty() {
         println!("{}", bold_label("Top record tags:"));
         println!("{}", build_record_stats_table(summary));
+        if let Some(note) = cut_note(
+            summary.record_stats.len().min(SUMMARY_ROWS),
+            summary.record_stats.len() as u64,
+            "record tags",
+        ) {
+            println!("{note}");
+        }
     }
 }
 
@@ -2861,6 +2894,8 @@ fn finish_spinner(pb: &ProgressBar, message: &str) {
     pb.finish_with_message(format!("✓ {message}"));
 }
 
+const TABLE_ROWS: usize = 10;
+const SUMMARY_ROWS: usize = 5;
 const PARSE_SUMMARY_NAME_WIDTH: usize = 44;
 const RECORD_TAG_NAME_WIDTH: usize = 34;
 const LEAK_ID_WIDTH: usize = 20;
@@ -2884,7 +2919,7 @@ fn build_parse_summary_table(summary: &HeapSummary) -> (Table, Vec<(String, Stri
         header_cell("Entries", CellAlignment::Right),
     ]);
 
-    for (idx, class) in summary.classes.iter().take(5).enumerate() {
+    for (idx, class) in summary.classes.iter().take(SUMMARY_ROWS).enumerate() {
         let class_cell = truncate_for_table(&class.name, PARSE_SUMMARY_NAME_WIDTH);
         if let Some(full_name) = &class_cell.full_value {
             truncated_categories.push((format!("#{}", idx + 1), full_name.clone()));
@@ -2910,7 +2945,7 @@ fn build_record_stats_table(summary: &HeapSummary) -> Table {
         header_cell("Size", CellAlignment::Right),
     ]);
 
-    for stat in summary.record_stats.iter().take(5) {
+    for stat in summary.record_stats.iter().take(SUMMARY_ROWS) {
         table.add_row(vec![
             Cell::new(truncate_for_table(&stat.name, RECORD_TAG_NAME_WIDTH).display)
                 .set_alignment(CellAlignment::Left),
@@ -2925,6 +2960,22 @@ fn build_record_stats_table(summary: &HeapSummary) -> Table {
 
 type TruncatedTableValues = Vec<(String, String)>;
 type LeaksTableBuild = (Table, TruncatedTableValues, TruncatedTableValues);
+
+/// Says so when a table of `total` rows shows only the first ones.
+fn print_cut(total: usize, noun: &str) {
+    if let Some(note) = cut_note(total.min(TABLE_ROWS), total as u64, noun) {
+        println!("{note}");
+    }
+}
+
+fn print_leak_cut(leaks: &[mnemosyne_core::analysis::LeakInsight]) {
+    let total = leaks.first().and_then(|leak| leak.suspects_total);
+    if let Some(note) =
+        total.and_then(|total| cut_note(leaks.len(), total, "objects that match the leak filters"))
+    {
+        println!("{note}");
+    }
+}
 
 fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTableBuild {
     let mut table = base_table();
@@ -2977,7 +3028,7 @@ fn build_histogram_table(histogram: &mnemosyne_core::HistogramResult) -> Table {
         header_cell("Retained", CellAlignment::Right),
     ]);
 
-    for entry in histogram.entries.iter().take(10) {
+    for entry in histogram.entries.iter().take(TABLE_ROWS) {
         table.add_row(vec![
             Cell::new(entry.key.as_str()).set_alignment(CellAlignment::Left),
             right_cell(entry.instance_count),
@@ -3117,7 +3168,7 @@ fn build_string_duplicates_table(report: &mnemosyne_core::analysis::StringReport
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for group in report.duplicate_groups.iter().take(10) {
+    for group in report.duplicate_groups.iter().take(TABLE_ROWS) {
         let value_cell = truncate_for_table(&group.value, STRING_VALUE_WIDTH);
         table.add_row(vec![
             Cell::new(value_cell.display).set_alignment(CellAlignment::Left),
@@ -3138,7 +3189,7 @@ fn build_array_duplicates_table(report: &mnemosyne_core::analysis::ArrayReport) 
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for group in report.duplicate_groups.iter().take(10) {
+    for group in report.duplicate_groups.iter().take(TABLE_ROWS) {
         table.add_row(vec![
             Cell::new(format!("{}[]", group.element_type)).set_alignment(CellAlignment::Left),
             right_cell(group.length),
@@ -3170,6 +3221,7 @@ fn print_array_duplicates(report: &mnemosyne_core::analysis::ArrayReport) {
         format_size(report.total_duplicate_waste)
     );
     println!("{}", build_array_duplicates_table(report));
+    print_cut(report.duplicate_groups.len(), "duplicate groups");
 }
 
 fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -> Table {
@@ -3182,7 +3234,7 @@ fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for collection in report.oversized_collections.iter().take(10) {
+    for collection in report.oversized_collections.iter().take(TABLE_ROWS) {
         let type_cell = truncate_for_table(&collection.collection_type, COLLECTION_TYPE_WIDTH);
         table.add_row(vec![
             Cell::new(type_cell.display).set_alignment(CellAlignment::Left),
@@ -3213,7 +3265,7 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
         header_cell("Retained", CellAlignment::Right),
     ]);
 
-    for loader in report.loaders.iter().take(10) {
+    for loader in report.loaders.iter().take(TABLE_ROWS) {
         let class_cell = truncate_for_table(&loader.class_name, CLASSLOADER_CLASS_WIDTH);
         table.add_row(vec![
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),

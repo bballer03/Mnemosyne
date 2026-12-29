@@ -226,6 +226,10 @@ pub struct LeakInsight {
     /// Objects in that object's retained set, itself included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_objects: Option<u64>,
+    /// How many objects matched the leak filters; a result lists only the
+    /// first ten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspects_total: Option<u64>,
     pub description: String,
     /// Provenance markers for this individual leak (e.g. synthetic / fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -893,10 +897,11 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
 
     let mut diff = build_heap_diff(before_summary, after_summary);
     if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
-        let (changed, class_diff) =
-            crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
-        diff.changed_classes = Some(changed);
-        diff.class_diff = Some(class_diff);
+        let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+        diff.changed_classes = Some(classes.changed);
+        diff.changed_class_total = Some(classes.changed_total);
+        diff.class_diff = Some(classes.deltas);
+        diff.class_diff_total = Some(classes.deltas_total);
     }
 
     Ok(diff)
@@ -1079,10 +1084,11 @@ fn graph_backed_leaks(
     graph: &ObjectGraph,
     options: &LeakDetectionOptions,
 ) -> Vec<LeakInsight> {
-    let mut leaks: Vec<LeakInsight> = build_leak_suspects(dom, graph, options)
-        .into_iter()
-        .map(|suspect| leak_insight_from_suspect(&suspect))
-        .collect();
+    let (suspects, total) = build_leak_suspects(dom, graph, options);
+    let mut leaks: Vec<LeakInsight> = suspects.iter().map(leak_insight_from_suspect).collect();
+    for leak in &mut leaks {
+        leak.suspects_total = Some(total);
+    }
     number_repeated_ids(&mut leaks);
     leaks
 }
@@ -1104,7 +1110,7 @@ fn build_leak_suspects(
     dom: &DominatorTree,
     graph: &ObjectGraph,
     options: &LeakDetectionOptions,
-) -> Vec<LeakSuspect> {
+) -> (Vec<LeakSuspect>, u64) {
     let mut suspects = Vec::new();
 
     for (&obj_id, obj) in &graph.objects {
@@ -1152,8 +1158,9 @@ fn build_leak_suspects(
             .then_with(|| b.retained_size.cmp(&a.retained_size))
             .then_with(|| a.class_name.cmp(&b.class_name))
     });
+    let total = suspects.len() as u64;
     suspects.truncate(10);
-    suspects
+    (suspects, total)
 }
 
 fn leak_insight_from_suspect(suspect: &LeakSuspect) -> LeakInsight {
@@ -1179,6 +1186,7 @@ fn leak_insight_from_suspect(suspect: &LeakSuspect) -> LeakInsight {
         suspect_score: Some(suspect.score),
         object_id: Some(suspect.object_id),
         retained_objects: Some(suspect.dominated_count + 1),
+        suspects_total: None,
         description: format!(
             "{} retains {} bytes with shallow size {} (ratio {:.2}, score {:.2}, {} dominated objects,{}). Chain: {}",
             suspect.class_name,
@@ -1308,6 +1316,8 @@ fn build_heap_diff(before: HeapSummary, after: HeapSummary) -> HeapDiff {
         delta_bytes: size_delta(before.total_size_bytes, after.total_size_bytes),
         delta_objects: object_delta(before.total_objects, after.total_objects),
         changed_classes: None,
+        changed_class_total: None,
+        class_diff_total: None,
         class_diff: None,
         object_diff: None,
     }
@@ -1954,7 +1964,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.Accumulator");
         add_class(&mut obj_graph, 0x300, "com.example.Payload");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -1980,7 +1990,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.BufferOwner");
         add_class(&mut obj_graph, 0x300, "com.example.Payload");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -2009,7 +2019,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.Manager");
         add_class(&mut obj_graph, 0x300, "com.example.Leak");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -2047,7 +2057,7 @@ mod tests {
         add_class(&mut after_graph, 0x100, "com.example.Root");
         add_class(&mut after_graph, 0x200, "com.example.Cache");
 
-        let (_, diff) = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+        let diff = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph).deltas;
 
         assert_eq!(diff.len(), 2);
         let cache = diff

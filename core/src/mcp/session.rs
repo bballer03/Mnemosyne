@@ -326,6 +326,7 @@ mod tests {
                     suspect_score: None,
                     object_id: None,
                     retained_objects: Some(1),
+                    suspects_total: None,
                     description: "cache leak".into(),
                     provenance: Vec::new(),
                 }],

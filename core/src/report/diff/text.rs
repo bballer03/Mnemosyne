@@ -1,4 +1,4 @@
-use crate::report::format_size;
+use crate::report::{cut_note, format_size};
 use std::fmt::Write as _;
 
 use crate::{
@@ -34,6 +34,11 @@ pub fn render_text(diff: &HeapDiff) -> String {
         let _ = writeln!(out, "  No class changed its shallow size.");
     } else {
         let _ = writeln!(out, "  Top changes:");
+        let shown = diff.changed_classes.as_ref().map_or(0, Vec::len);
+        let total = diff.changed_class_total.unwrap_or(0);
+        if let Some(note) = cut_note(shown, total, "changed classes") {
+            let _ = writeln!(out, "    {note}");
+        }
         for entry in diff.changed_classes.iter().flatten() {
             let delta = entry.after_bytes as i64 - entry.before_bytes as i64;
             let _ = writeln!(
@@ -52,6 +57,11 @@ pub fn render_text(diff: &HeapDiff) -> String {
             let _ = writeln!(out, "  Class-level retained deltas:");
             out.push_str(&render_class_diff_table(class_diff));
             out.push('\n');
+            let shown = class_diff.len().min(CLASS_ROWS_SHOWN);
+            let total = diff.class_diff_total.unwrap_or(class_diff.len() as u64);
+            if let Some(note) = cut_note(shown, total, "changed classes") {
+                let _ = writeln!(out, "  {note}");
+            }
         }
     }
 
@@ -63,10 +73,12 @@ pub fn render_text(diff: &HeapDiff) -> String {
     out.trim_end_matches('\n').to_string()
 }
 
+const CLASS_ROWS_SHOWN: usize = 10;
+
 fn render_class_diff_table(class_diff: &[ClassLevelDelta]) -> String {
     let rows: Vec<[String; 4]> = class_diff
         .iter()
-        .take(10)
+        .take(CLASS_ROWS_SHOWN)
         .map(|entry| {
             let instance_delta = entry.after_instances as i64 - entry.before_instances as i64;
             let retained_delta =
@@ -138,12 +150,20 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
         binary_unit_label(report.retained_change_threshold),
     );
 
-    let _ = writeln!(out, "  added ({}):", report.added.len());
+    let _ = writeln!(
+        out,
+        "  added ({}):",
+        listed_of(report.added.len(), report.totals.added_total)
+    );
     for delta in &report.added {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
     }
 
-    let _ = writeln!(out, "  removed ({}):", report.removed.len());
+    let _ = writeln!(
+        out,
+        "  removed ({}):",
+        listed_of(report.removed.len(), report.totals.removed_total)
+    );
     for delta in &report.removed {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
     }
@@ -151,7 +171,10 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
     let _ = writeln!(
         out,
         "  retained_changed ({}):",
-        report.retained_changed.len()
+        listed_of(
+            report.retained_changed.len(),
+            report.totals.retained_changed_total
+        )
     );
     for delta in &report.retained_changed {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
@@ -171,6 +194,14 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
     );
 
     out.trim_end_matches('\n').to_string()
+}
+
+fn listed_of(shown: usize, total: u64) -> String {
+    if total > shown as u64 {
+        format!("{shown} of {total} shown")
+    } else {
+        shown.to_string()
+    }
 }
 
 fn format_object_delta_line(delta: &ObjectDelta) -> String {

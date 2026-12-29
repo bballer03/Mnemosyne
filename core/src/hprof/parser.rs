@@ -45,6 +45,13 @@ pub struct HeapDiff {
     /// The classes whose shallow size changed most. `None` unless both dumps
     /// gave an object graph.
     pub changed_classes: Option<Vec<ClassDelta>>,
+    /// How many classes changed their shallow size; the list holds only the
+    /// biggest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_class_total: Option<u64>,
+    /// How many classes `class_diff` was cut from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_diff_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_diff: Option<Vec<ClassLevelDelta>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,6 +292,8 @@ impl HeapDiff {
                 after_bytes: 89_000_000,
             }]),
             class_diff: None,
+            changed_class_total: Some(1),
+            class_diff_total: None,
             object_diff: None,
         }
     }

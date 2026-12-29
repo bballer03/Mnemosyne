@@ -4,12 +4,23 @@ use crate::{
 };
 use std::collections::HashMap;
 
-/// The classes whose shallow size changed, and those whose instances or sizes
-/// changed, each with the biggest change first.
+const CHANGED_CLASSES_LISTED: usize = 10;
+const CLASS_DELTAS_LISTED: usize = 20;
+
+pub struct ClassLevelDiff {
+    /// The classes whose shallow size changed, biggest change first, cut.
+    pub changed: Vec<ClassDelta>,
+    pub changed_total: u64,
+    /// The classes whose instances or sizes changed, biggest retained change
+    /// first, cut.
+    pub deltas: Vec<ClassLevelDelta>,
+    pub deltas_total: u64,
+}
+
 pub fn compute_class_level_diff(
     before_graph: &ObjectGraph,
     after_graph: &ObjectGraph,
-) -> (Vec<ClassDelta>, Vec<ClassLevelDelta>) {
+) -> ClassLevelDiff {
     let before = collect_class_level_stats(before_graph);
     let after = collect_class_level_stats(after_graph);
     let mut merged: HashMap<String, ClassLevelDelta> = HashMap::new();
@@ -58,7 +69,8 @@ pub fn compute_class_level_diff(
         let delta_b = b.after_bytes.abs_diff(b.before_bytes);
         delta_b.cmp(&delta_a).then_with(|| a.name.cmp(&b.name))
     });
-    changed.truncate(10);
+    let changed_total = changed.len() as u64;
+    changed.truncate(CHANGED_CLASSES_LISTED);
 
     let mut deltas: Vec<ClassLevelDelta> = merged
         .into_values()
@@ -76,8 +88,14 @@ pub fn compute_class_level_diff(
             .cmp(&delta_a)
             .then_with(|| a.class_name.cmp(&b.class_name))
     });
-    deltas.truncate(20);
-    (changed, deltas)
+    let deltas_total = deltas.len() as u64;
+    deltas.truncate(CLASS_DELTAS_LISTED);
+    ClassLevelDiff {
+        changed,
+        changed_total,
+        deltas,
+        deltas_total,
+    }
 }
 
 #[derive(Default)]

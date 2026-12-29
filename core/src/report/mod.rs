@@ -18,6 +18,11 @@ pub(crate) fn in_unit(bytes: u64, unit: u64) -> String {
     format!("{value:.decimals$}")
 }
 
+/// What to print beside a list that holds only the first `shown` of `total`.
+pub fn cut_note(shown: usize, total: u64, noun: &str) -> Option<String> {
+    (total > shown as u64).then(|| format!("Showing {shown} of {total} {noun}."))
+}
+
 /// Byte size for text output: `48 B`, `1.20 KB`, `1.20 MB`, `1.20 GB`.
 /// A small size keeps its own unit, so it never prints as zero.
 pub fn format_size(bytes: u64) -> String {

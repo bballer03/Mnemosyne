@@ -121,6 +121,7 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
                 suspect_score: Some(0.91),
                 object_id: None,
                 retained_objects: Some(2),
+                suspects_total: None,
                 description: "CacheHolder retains request state after completion.".into(),
                 provenance: Vec::new(),
             }],
@@ -2698,9 +2699,12 @@ fn test_fix_succeeds() {
     let (mut cmd, _sandbox) = cli_command();
 
     cmd.args(["fix", fixture_path.as_str()]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("Fix for ").and(predicate::str::contains("Patch:")));
+    cmd.assert().success().stdout(
+        predicate::str::contains("Fix for ")
+            .and(predicate::str::contains("Patch:"))
+            .and(predicate::str::contains("template, no model"))
+            .and(predicate::str::contains("confidence").not()),
+    );
 }
 
 #[test]

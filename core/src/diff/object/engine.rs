@@ -209,6 +209,9 @@ pub fn diff_object_graphs_with_limit(
         }
     }
 
+    report.totals.added_total = report.added.len() as u64;
+    report.totals.removed_total = report.removed.len() as u64;
+    report.totals.retained_changed_total = report.retained_changed.len() as u64;
     sort_and_truncate(&mut report.added, config.top_n);
     sort_and_truncate(&mut report.removed, config.top_n);
     sort_and_truncate(&mut report.retained_changed, config.top_n);

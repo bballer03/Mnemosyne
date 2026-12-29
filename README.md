@@ -484,7 +484,7 @@ mnemosyne-cli fix heap.hprof --leak-id com.example.UserSessionCache::deadbeef --
 
 **Example output:**
 ```
-Fix for com.example.UserSessionCache [com.example.UserSessionCache::deadbeef] (Defensive, confidence 72%):
+Fix for com.example.UserSessionCache [com.example.UserSessionCache::deadbeef] (Defensive, template, no model):
 File: ./your-service/src/main/java/com/example/UserSessionCache.java
 Wrap com.example.UserSessionCache allocations in try-with-resources / finally blocks to avoid lingering references.
 Patch:

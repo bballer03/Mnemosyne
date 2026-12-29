@@ -44,6 +44,8 @@ fn class_only_heap_diff() -> HeapDiff {
             },
         ]),
         object_diff: None,
+        changed_class_total: Some(2),
+        class_diff_total: None,
     }
 }
 
@@ -64,6 +66,7 @@ fn object_diff_report() -> ObjectDiffReport {
         fingerprint_collisions_before: 1,
         fingerprint_collisions_after: 0,
         matched_pairs: 5,
+        ..Default::default()
     };
     report.added.push(ObjectDelta {
         class_name: String::from("com.example.UserSession"),
@@ -249,4 +252,16 @@ fn toon_renderer_deterministic() {
         render(&diff, Format::Toon).expect("toon render should succeed"),
         render_toon(&diff)
     );
+}
+
+#[test]
+fn a_cut_diff_list_says_how_many_rows_there_are() {
+    let mut diff = class_only_heap_diff();
+    diff.changed_class_total = Some(12);
+    diff.class_diff_total = Some(57);
+    let text = render_text(&diff);
+    assert!(text.contains("Showing 2 of 12 changed classes."), "{text}");
+    assert!(text.contains("Showing 2 of 57 changed classes."), "{text}");
+    let toon = render_toon(&diff);
+    assert!(toon.contains("changed_class_total=12"), "{toon}");
 }

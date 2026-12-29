@@ -81,6 +81,7 @@ pub(crate) fn compute_match_quality(
         fingerprint_collisions_before: before_stats.collision_count,
         fingerprint_collisions_after: after_stats.collision_count,
         matched_pairs: 0,
+        ..Default::default()
     };
 
     Ok((match_quality, totals))

@@ -1022,6 +1022,7 @@ mod tests {
             suspect_score: None,
             object_id: None,
             retained_objects: Some(1),
+            suspects_total: None,
             description: format!("{class_name} retains {retained_size} bytes"),
             provenance: Vec::new(),
         }
