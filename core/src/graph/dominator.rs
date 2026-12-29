@@ -25,15 +25,22 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 /// Lengauer-Tarjan algorithm, and computes retained sizes in a single post-order pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DominatorTree {
-    /// Map from each object ID to its immediate dominator's object ID.
-    /// The virtual super-root is represented as [`VIRTUAL_ROOT_ID`].
-    immediate_dominators: HashMap<ObjectId, ObjectId>,
+    /// The objects of the graph, ascending. Node 0 is the virtual super-root
+    /// and node `i + 1` is `ids[i]`.
+    ids: Vec<ObjectId>,
 
-    /// Map from each object ID to the list of objects it immediately dominates.
-    dominated_children: HashMap<ObjectId, Vec<ObjectId>>,
+    /// Immediate dominator of each node, [`NONE`] for node 0 and for objects
+    /// no GC root leads to.
+    dominators: Vec<u32>,
 
-    /// Retained size per object (accumulated shallow sizes of dominated subtree).
-    retained_sizes: HashMap<ObjectId, u64>,
+    /// What node `i` immediately dominates is
+    /// `children[starts[i]..starts[i + 1]]`.
+    starts: Vec<u32>,
+    children: Vec<ObjectId>,
+
+    /// Retained size of each node: its shallow size and that of all it
+    /// dominates. Node 0 holds the total.
+    retained_sizes: Vec<u64>,
 }
 
 /// Build a dominator tree from the given object graph.
@@ -54,17 +61,9 @@ pub fn build_dominator_tree_controlled(
     observer: &dyn OperationObserver,
 ) -> CoreResult<DominatorTree> {
     ensure_not_cancelled(observer)?;
-    if graph.objects.is_empty() {
-        return Ok(DominatorTree {
-            immediate_dominators: HashMap::new(),
-            dominated_children: HashMap::new(),
-            retained_sizes: HashMap::new(),
-        });
-    }
-
     // -- 1. Number the objects ----------------------------------------------
-    // Node 0 is the virtual super-root, node `i + 1` is `ids[i]`.
-    let ids: Vec<ObjectId> = graph.objects.keys().copied().collect();
+    let mut ids: Vec<ObjectId> = graph.objects.keys().copied().collect();
+    ids.sort_unstable();
     let node_count = u32::try_from(ids.len() + 1).expect("fewer than 2^32 objects");
     let node_of: HashMap<ObjectId, u32> = ids.iter().copied().zip(1..node_count).collect();
 
@@ -89,29 +88,60 @@ pub fn build_dominator_tree_controlled(
     // -- 3. Run dominators --------------------------------------------------
     let dominators = immediate_dominators_of(&edges, observer)?;
 
-    // -- 4. Back to object ids ----------------------------------------------
-    let mut immediate_dominators: HashMap<ObjectId, ObjectId> = HashMap::new();
-    let mut dominated_children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    drop(edges);
 
-    for (index, (&obj_id, &dominator)) in ids.iter().zip(&dominators[1..]).enumerate() {
-        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+    // -- 4. The tree, from each node to what it dominates -------------------
+    // Counted first, so that `starts[i]` is where node `i`'s list ends, then
+    // filled from the back, which leaves it where the list starts.
+    let mut starts = vec![0u32; dominators.len() + 1];
+    for &dominator in dominators.iter().filter(|&&d| d != NONE) {
+        starts[dominator as usize] += 1;
+    }
+    for node in 1..starts.len() {
+        starts[node] += starts[node - 1];
+    }
+    let mut tree = vec![0u32; starts[dominators.len()] as usize];
+    for (node, &dominator) in dominators.iter().enumerate().rev() {
+        if node.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        let idom_id = match dominator {
-            NONE => continue, // unreachable
-            0 => VIRTUAL_ROOT_ID,
-            node => ids[node as usize - 1],
-        };
-        immediate_dominators.insert(obj_id, idom_id);
-        dominated_children.entry(idom_id).or_default().push(obj_id);
+        if dominator != NONE {
+            let start = &mut starts[dominator as usize];
+            *start -= 1;
+            tree[*start as usize] = node as u32;
+        }
     }
 
-    // -- 5. Compute retained sizes (post-order) ----------------------------
-    let retained_sizes = compute_retained_sizes_controlled(graph, &dominated_children, observer)?;
+    // -- 5. Retained sizes, children before their dominator -----------------
+    let mut order = Vec::with_capacity(tree.len() + 1);
+    order.push(0u32);
+    let mut next = 0;
+    while let Some(&node) = order.get(next) {
+        if next.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            ensure_not_cancelled(observer)?;
+        }
+        next += 1;
+        let node = node as usize;
+        order.extend_from_slice(&tree[starts[node] as usize..starts[node + 1] as usize]);
+    }
+    let mut retained_sizes = vec![0u64; dominators.len()];
+    for (done, &node) in order.iter().skip(1).rev().enumerate() {
+        if done.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            ensure_not_cancelled(observer)?;
+        }
+        let node = node as usize;
+        retained_sizes[node] += graph.objects[&ids[node - 1]].shallow_size;
+        let size = retained_sizes[node];
+        retained_sizes[dominators[node] as usize] += size;
+    }
+    drop(order);
+    let children = tree.iter().map(|&node| ids[node as usize - 1]).collect();
 
     Ok(DominatorTree {
-        immediate_dominators,
-        dominated_children,
+        ids,
+        dominators,
+        starts,
+        children,
         retained_sizes,
     })
 }
@@ -293,73 +323,41 @@ impl Forest {
     }
 }
 
-/// Post-order traversal of the dominator tree to accumulate retained sizes.
-fn compute_retained_sizes_controlled(
-    graph: &ObjectGraph,
-    children: &HashMap<ObjectId, Vec<ObjectId>>,
-    observer: &dyn OperationObserver,
-) -> CoreResult<HashMap<ObjectId, u64>> {
-    let mut sizes: HashMap<ObjectId, u64> = HashMap::new();
-
-    // Iterative post-order using an explicit stack.
-    // Start from VIRTUAL_ROOT_ID so we visit the whole tree.
-    let mut stack: Vec<(ObjectId, bool)> = vec![(VIRTUAL_ROOT_ID, false)];
-
-    let mut traversal_count = 0usize;
-    while let Some((id, visited)) = stack.pop() {
-        if traversal_count.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
-            ensure_not_cancelled(observer)?;
+impl DominatorTree {
+    fn node(&self, id: ObjectId) -> Option<usize> {
+        if id == VIRTUAL_ROOT_ID {
+            return Some(0);
         }
-        traversal_count += 1;
-        if visited {
-            let shallow = graph.objects.get(&id).map(|o| o.shallow_size).unwrap_or(0);
-            let child_sum: u64 = children
-                .get(&id)
-                .map(|kids| {
-                    kids.iter()
-                        .map(|c| sizes.get(c).copied().unwrap_or(0))
-                        .sum()
-                })
-                .unwrap_or(0);
-            sizes.insert(id, shallow + child_sum);
-        } else {
-            stack.push((id, true));
-            if let Some(kids) = children.get(&id) {
-                for &child in kids {
-                    stack.push((child, false));
-                }
-            }
-        }
+        self.ids.binary_search(&id).ok().map(|index| index + 1)
     }
 
-    Ok(sizes)
-}
-
-impl DominatorTree {
     /// Returns the immediate dominator of the given object, or `None` if
     /// the object is not in the tree or is the virtual root.
     pub fn immediate_dominator(&self, id: ObjectId) -> Option<ObjectId> {
-        self.immediate_dominators.get(&id).copied()
+        match self.dominators[self.node(id)?] {
+            NONE => None,
+            0 => Some(VIRTUAL_ROOT_ID),
+            node => Some(self.ids[node as usize - 1]),
+        }
     }
 
     /// Returns the list of objects immediately dominated by the given object.
     pub fn dominated_by(&self, id: ObjectId) -> &[ObjectId] {
-        self.dominated_children
-            .get(&id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.node(id).map_or(&[], |node| {
+            &self.children[self.starts[node] as usize..self.starts[node + 1] as usize]
+        })
     }
 
     /// Returns the retained size of the given object (sum of shallow sizes
     /// in its dominated subtree, including itself).
     pub fn retained_size(&self, id: ObjectId) -> u64 {
-        self.retained_sizes.get(&id).copied().unwrap_or(0)
+        self.node(id).map_or(0, |node| self.retained_sizes[node])
     }
 
     /// Returns the number of objects in the dominator tree
     /// (excluding the virtual root).
     pub fn node_count(&self) -> usize {
-        self.immediate_dominators.len()
+        self.children.len()
     }
 
     /// Returns the N largest objects that no other object dominates, sorted
@@ -378,10 +376,11 @@ impl DominatorTree {
     /// Returns the top N objects by retained size, sorted descending.
     pub fn top_retained(&self, n: usize) -> Vec<(ObjectId, u64)> {
         let mut entries: Vec<(ObjectId, u64)> = self
-            .retained_sizes
+            .ids
             .iter()
-            .filter(|(&id, _)| id != VIRTUAL_ROOT_ID)
-            .map(|(&id, &size)| (id, size))
+            .enumerate()
+            .filter(|&(index, _)| self.dominators[index + 1] != NONE)
+            .map(|(index, &id)| (id, self.retained_sizes[index + 1]))
             .collect();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         entries.truncate(n);

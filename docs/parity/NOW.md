@@ -5,12 +5,16 @@ NEXT: BUILD phase=1 HARD
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-01 (decision note with measurements first), P1-02, P1-03
+**Next three rows:** P1-05 (split it first), then P1-01 (the rest of it, on top of P1-05), P1-02
 **Blocked:** none
 
 ## Last session
-- All phase 1 rows now have specs (P1-17 and P1-18 added, reproduced on the release build). No code changed. Choices: Q38.
-- P1-01: choose the index layout with less peak memory (CLAUDE.md). P1-05 and P1-07 need splitting when their turn comes; P1-10 may too.
+- P1-01 decided (Q39): index arrays are written to disk as made. It is split; P1-19 (dominator tree as arrays) is verified: 4540 to 3764 MB on a 5 M object dump.
+- What still costs memory: `ObjectGraph.objects`, one hash map entry and two Vecs per object. MAT needs 1253 MB for a 1 GB dump; we need 4.5 GB for 206 MB.
+- Measuring tool and dump makers: target/p1-01/proto.rs (`rustc -O`, `proto DUMP a|b`) and Big.java (`java Big OUT.hprof 2700000` for 1 GB, 500000 for 206 MB). Not committed.
+- P1-07 also needs splitting when its turn comes; P1-10 may.
+- The design folder (docs/parity/design/README.md) is there now, so phase 2 UI rows are not blocked.
+- A full diff of the 206 MB dump takes about 20 minutes; set TMPDIR inside target/, /tmp has about 2 GB free. Old /tmp/parity-* folders are left by cut-off harness runs (one by this session) and fill it.
 - `grep` here skips files that hold NUL bytes: use `command grep -a` on analyze output.
 
 ## Gate 6
@@ -20,7 +24,7 @@ NEXT: BUILD phase=1 HARD
 - Time and peak memory, 522 MB dump: 1.7 s / 523 MB, MAT 3.1 s / 249 MB (memory is P1-01). New dump 0.1 s / 59 MB, MAT 2.9 s / 284 MB.
 - Smaller findings are P1-18.
 
-## Last session
+## Gate 6 session
 - P0-44 fixed and verified: `analyze` text and Markdown say "Showing 12 of N top-level objects.", TOON has `total_top_level_objects`. The harness checks all three against MAT's dominator tree.
 - 18 reference dumps and the gate 6 dump equal, default and --keep-unreachable (456 and 380 sections). Rust 900, session 58, harness tests, UI, clippy (stable) and fmt pass. Clippy 1.101 was not run.
 - Both diff.py modes can run at the same time with `--jobs 3` each, next to the Rust tests: 7 minutes in all this time.

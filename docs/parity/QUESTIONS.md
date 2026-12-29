@@ -2,6 +2,22 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q39 (2026-12-30) Index layout and the split of P1-01
+**Choice:** layout B: the parser writes each index array to disk as soon as it
+is made and reads it back only for the step that needs it (A keeps them all in
+memory). P1-01 is split. P1-19 (dominator tree as arrays) is done first, then
+P1-05 (Snapshot API, itself to be split) so that features stop using the object
+hash map, then P1-01 puts layout B under that API.
+**Measured** with a throwaway reader on a 1.09 GB dump (27.0 M objects, 46.0 M
+references), peak resident memory: A 2209 MB, B 1312 MB, both 11 s. MAT
+`ParseHeapDump.sh` on the same dump: 37 s, 1253 MB (`-Xmx1024m`). Today's build
+needs 4.5 GB for a 206 MB dump (5 M objects), so it cannot open the 1 GB one here.
+B is still 59 MB above MAT; its first pass alone takes 1033 MB with 24 bytes per
+object it can give up.
+**Reason:** CLAUDE.md asks for the lower peak. Replacing the hash map first
+would touch about 500 uses twice.
+Answer:
+
 ## Q38 (2026-12-30) Thread count column and template fixes (P1-17, P1-18)
 **Choice:** head the thread column `Dominated Objects`, which is what it counts,
 and keep the JSON keys `thread_local_count` and `thread_local_bytes`. `fix`
