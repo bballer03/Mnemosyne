@@ -2925,6 +2925,7 @@ mod tests {
 
     #[tokio::test]
     async fn handle_request_analyze_heap_includes_classloader_report_when_enabled() {
+        let _guard = mode_test_guard().await;
         let file = write_fixture();
 
         let result = handle_request(
