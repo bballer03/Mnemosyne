@@ -5,17 +5,17 @@ NEXT: BUILD phase=0
 
 **Phase:** 0 Truth (third gate: NO-GO; its fixes are being made, see Q26 and Q27)
 **Current row:** none
-**Next three rows:** P0-45, P0-46, P0-44
+**Next three rows:** P0-44, P0-48, then GATE
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (3rd NO-GO)
-1. P0-45: diff lists record tags as classes.
-2. P0-46: made-up model and confidence in rule-based insights.
-3. P0-44: cut lists do not say how many rows there are.
-4. P0-47: a core test fails about 1 run in 100.
+1. P0-44: cut lists do not say how many rows there are. Cuts seen: `changed.truncate(10)` and `deltas.truncate(20)` in core/src/diff/class.rs, `take(10)` in core/src/report/diff/text.rs.
+2. P0-48 (new, found in P0-46): template fix suggestions print a made-up confidence.
 
 ## Last session
-- P0-39 and P0-43 verified: no 0.00 GB or MB in `parse` or TOON; every format holds the flag reports (`render_extra_reports`, Q28). 18 dumps equal, Rust 893, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
+- P0-45, P0-46, P0-47 verified (Q29, Q30). After P0-46: 18 dumps equal, Rust 892, UI, clippy (stable), fmt pass. P0-47 changed one test only; 600 loops, 0 failures.
+- diff.py has a new section, "diff changed classes".
+- target/ledger_row.py (not committed) sets a ledger row: `python3 -I target/ledger_row.py <id> <status> <evidence> <note>`.
 - Before that, gate 3 on ead3bda: clean build, empty cache, fresh MAT: 18 dumps equal (and with --keep-unreachable). Rust 891, session 58, harness 12/12, UI, clippy (stable and 1.101), fmt pass.
 - New JDK 17 dump (Serial GC, class loaders with equal class names) equals MAT in every section. analyze 0.3 s / 130 MB, MAT 1.6 s / 241 MB.
 - NO-GO is on values outside the harness (rows above). Large-dump memory stays with P1-01.
