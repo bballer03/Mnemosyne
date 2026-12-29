@@ -495,7 +495,7 @@ fn render_overview_html(summary: &OverviewSummary) -> String {
     )
 }
 
-fn format_byte_count(bytes: u64) -> String {
+pub(crate) fn format_byte_count(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0usize;
@@ -1592,6 +1592,7 @@ mod tests {
         };
 
         let text = render_text(&response);
+        assert!(text.contains("Used Heap: 1.00 KiB"), "small heap size");
         assert!(text.contains("[SYNTHETIC]"), "leak provenance missing");
         assert!(
             text.contains("test provenance"),

@@ -100,7 +100,7 @@ impl HeapSummary {
     pub fn used_heap_label(&self) -> String {
         self.total_size_bytes.map_or_else(
             || "not available".into(),
-            |bytes| format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+            crate::report::renderer::format_byte_count,
         )
     }
 
