@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q19 (2026-12-29) Where the phase 0 gate findings go
+**Choice:** wrong values (string decoding, large strings, a policy rule passing
+on 0, harness gaps) are new phase 0 rows P0-32 to P0-35. OQL `dominators(x)`
+meaning something else than in MAT is left to P5-02, and speed and memory on
+large dumps to P1-01. **Reason:** phase 0 is about numbers being right; the
+other two are already phase 5 and phase 1 work.
+Answer:
+
 ## Q18 (2026-12-29) What a fingerprint's retained bytes count in object diff (P0-23)
 **Choice:** `before_retained_bytes` and `after_retained_bytes` are now the
 retained set of all objects with the fingerprint, not the sum over them.
