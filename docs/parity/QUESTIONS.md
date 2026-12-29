@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q21 (2026-12-29) A leak_suspect rule that matches no suspect (P0-34)
+**Choice:** it now fails as "retained size is not available: no leak suspect
+matches"; before, it used 0. **Reason:** only some objects are listed as
+suspects, so no match says nothing about their size. A CI policy that guards a
+class with `op = "<"` now fails while that class is not a suspect; use
+`scope = "class"` for a check that always has a number.
+Answer:
+
 ## Q20 (2026-12-29) Long strings and large arrays (P0-32, P0-33)
 **Choice:** `@toString` now cuts a string after 1024 characters and adds `...`,
 as MAT does (before: 256 and `…`). The 1 MiB limit on keeping `byte[]` and

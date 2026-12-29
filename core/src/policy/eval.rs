@@ -719,30 +719,25 @@ fn retained_size_for_class(
     Ok(entry.retained_size)
 }
 
+/// Retained size of the leak suspect a rule names; the largest one for a class.
 fn retained_size_for_leak_suspect(
     rule: &super::PolicyRule,
     response: &crate::AnalyzeResponse,
 ) -> Result<u64, RuleOutcome> {
-    if let Some(leak_id) = &rule.leak_id {
-        return Ok(response
+    let largest = |matches: &dyn Fn(&crate::analysis::LeakInsight) -> bool| {
+        response
             .leaks
             .iter()
-            .find(|leak| leak.id == *leak_id)
-            .map(|leak| leak.retained_size_bytes)
-            .unwrap_or_default());
-    }
-
-    if let Some(class_name) = &rule.class {
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| leak.class_name == *class_name)
+            .filter(|leak| matches(leak))
             .map(|leak| leak.retained_size_bytes)
             .max()
-            .unwrap_or_default());
-    }
+    };
 
-    if let Some(pattern) = rule.class_pattern.as_deref() {
+    let found = if let Some(leak_id) = &rule.leak_id {
+        largest(&|leak| leak.id == *leak_id)
+    } else if let Some(class_name) = &rule.class {
+        largest(&|leak| leak.class_name == *class_name)
+    } else if let Some(pattern) = rule.class_pattern.as_deref() {
         let regex = Regex::new(pattern).map_err(|err| {
             invalid_rule_outcome(
                 json!(pattern),
@@ -750,23 +745,27 @@ fn retained_size_for_leak_suspect(
                 format!("invalid class_pattern regex for rule '{}': {err}", rule.id),
             )
         })?;
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| regex.is_match(&leak.class_name))
-            .map(|leak| leak.retained_size_bytes)
-            .max()
-            .unwrap_or_default());
-    }
+        largest(&|leak| regex.is_match(&leak.class_name))
+    } else {
+        return Err(invalid_rule_outcome(
+            Value::Null,
+            json!(["leak_id", "class", "class_pattern"]),
+            format!(
+                "retained_size rule '{}' with scope=leak_suspect requires leak_id, class, or class_pattern",
+                rule.id
+            ),
+        ));
+    };
 
-    Err(invalid_rule_outcome(
-        Value::Null,
-        json!(["leak_id", "class", "class_pattern"]),
-        format!(
-            "retained_size rule '{}' with scope=leak_suspect requires leak_id, class, or class_pattern",
-            rule.id
-        ),
-    ))
+    // Only some objects are listed as suspects, so no match says nothing
+    // about their size.
+    found.ok_or_else(|| {
+        invalid_rule_outcome(
+            Value::Null,
+            json!(rule.threshold),
+            "retained size is not available: no leak suspect matches".into(),
+        )
+    })
 }
 
 fn parse_gc_root_kind(kind: &str) -> Option<GcRootKind> {
@@ -1663,6 +1662,51 @@ leak_id = "leak-2"
 
         assert!(result.violations.is_empty());
         assert_eq!(result.evaluations[0].actual, json!(8192_u64));
+    }
+
+    #[test]
+    fn evaluate_retained_size_without_a_matching_suspect_is_not_available() {
+        let response = deep_response_with_details(
+            4096,
+            128,
+            Vec::new(),
+            Vec::new(),
+            vec![deep_leak(
+                "leak-1",
+                "com.example.Cache",
+                LeakSeverity::High,
+                2048,
+            )],
+            Vec::new(),
+            Vec::new(),
+        );
+        for (leak_id, class, pattern) in [
+            (Some("leak-9"), None, None),
+            (None, Some("com.example.Missing"), None),
+            (None, None, Some("Missing$")),
+        ] {
+            let mut rule = numeric_rule(
+                "no-suspect",
+                Predicate::RetainedSize,
+                Comparison::Lt,
+                1_000_000,
+            );
+            rule.mode_requirement = ModeRequirement::DeepOnly;
+            rule.scope = Some("leak_suspect".into());
+            rule.leak_id = leak_id.map(str::to_string);
+            rule.class = class.map(str::to_string);
+            rule.class_pattern = pattern.map(str::to_string);
+
+            let result = evaluate(
+                &policy_with_rule(rule),
+                &PolicyInput::Deep(&response),
+                AnalysisMode::Deep,
+                None,
+            );
+
+            assert_eq!(result.violations.len(), 1);
+            assert!(result.violations[0].message.contains("not available"));
+        }
     }
 
     #[test]

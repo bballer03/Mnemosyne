@@ -385,14 +385,25 @@ def our_counts(report):
     return {name: v[:2] for name, v in our_histogram(report).items()}
 
 
-def diff_policy(dump, classes, top_level):
+def diff_policy(dump, classes, top_level, leaks):
     """[(rule, MAT, what ci-check sees)] for dominator_root_count, against the
-    size of MAT's top level, and a retained_size scope=class rule per class."""
+    size of MAT's top level, and a retained_size scope=class rule per class.
+    A scope=leak_suspect rule reads the listed suspect of the class, and is not
+    available, never 0, for a class that has none."""
+    suspects = [(name, max((l["retained_size_bytes"] for l in leaks if l["class_name"] == name),
+                           default=None))
+                for name in sorted({name for name, _ in classes} | {l["class_name"] for l in leaks})
+                + ["no.such.Class"]]
     policy = dump.parent / "policy.toml"
     policy.write_text("".join(
         f'[[rule]]\nid = "{number}"\npredicate = "retained_size"\nop = "=="\nvalue = {size}\n'
         f'severity = "error"\nmode_requirement = "deep_only"\nscope = "class"\nclass = \'{name}\'\n'
         for number, (name, size) in enumerate(classes))
+        + "".join(
+        f'[[rule]]\nid = "s{number}"\npredicate = "retained_size"\nop = "=="\nvalue = 0\n'
+        f'severity = "error"\nmode_requirement = "deep_only"\nscope = "leak_suspect"\n'
+        f'class = \'{name}\'\n'
+        for number, (name, _) in enumerate(suspects))
         + f'[[rule]]\nid = "top"\npredicate = "dominator_root_count"\nop = "=="\n'
           f'value = {top_level}\nseverity = "error"\nmode_requirement = "deep_only"\n')
     out = dump.parent / "ci-check.json"
@@ -402,10 +413,19 @@ def diff_policy(dump, classes, top_level):
         capture_output=True, text=True)
     if not out.exists():
         raise ToolError(f"ci-check exited {status.returncode}:\n{status.stderr[-2000:]}")
-    actual = {e["rule_id"]: e["actual"] for e in json.loads(out.read_text())["result"]["evaluations"]}
+    result = json.loads(out.read_text())["result"]
+    actual = {e["rule_id"]: e["actual"] for e in result["evaluations"]}
+    unavailable = {v["rule_id"] for v in result["violations"] if "not available" in v["message"]}
     rules = [("top", "dominator_root_count", top_level)]
     rules += [(str(number), name, size) for number, (name, size) in enumerate(classes)]
-    return [(name, size, actual.get(rule)) for rule, name, size in rules if actual.get(rule) != size]
+    rows = [(name, size, actual.get(rule)) for rule, name, size in rules if actual.get(rule) != size]
+    for number, (name, size) in enumerate(suspects):
+        rule = f"s{number}"
+        seen = "not available" if rule in unavailable else actual.get(rule)
+        expected = "not available" if size is None else size
+        if seen != expected:
+            rows.append((f"leak_suspect {name}", expected, seen))
+    return rows
 
 
 def tiny_dump(path):
@@ -574,6 +594,9 @@ def compare(source, work, fresh_mat, show):
 
 def compare_dump(source, dump, show):
     work = dump.parent
+    # The dumps are too small for a suspect at the default severity, and the
+    # leak_suspect policy rules need some.
+    os.environ["MNEMOSYNE_MIN_SEVERITY"] = "low"
 
     out = work / "mnemosyne.json"
     run([str(BIN), "analyze", str(dump), "--format", "json", "--refresh", "--threads",
@@ -618,7 +641,7 @@ def compare_dump(source, dump, show):
         show("  policy rules: not compared (ci-check cannot keep unreachable objects)")
     else:
         sections.append(("policy rules",
-                         [] if no_graph else diff_policy(dump, class_sets, len(top_level))))
+                         [] if no_graph else diff_policy(dump, class_sets, len(top_level), report.get("leaks", []))))
         sections.append(("object diff class retained",
                          [] if no_graph else diff_object_diff(dump, class_sets)))
     if no_graph:
