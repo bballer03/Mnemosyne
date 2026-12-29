@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::hprof::ObjectId;
 use crate::snapshot::{Object, Snapshot};
 
 /// Retained size of each of `group_count` disjoint groups. `group_of` names the
@@ -21,41 +20,47 @@ pub fn group_retained_sizes(
     group_count: usize,
     group_of: impl Fn(Object<'_>) -> Option<usize>,
 ) -> Vec<u64> {
+    // By object number. An object is in no group or in one.
+    const NONE: usize = usize::MAX;
+    let groups: Vec<usize> = graph
+        .objects()
+        .map(|object| group_of(object).unwrap_or(NONE))
+        .collect();
+    let group = |number: u32| Some(groups[number as usize]).filter(|&group| group != NONE);
     // Sets are shared: most objects have one of a few.
     let mut sets = SetPool::default();
-    // Object -> index of its set. Sets only shrink, so the walk ends.
-    let mut set_of: HashMap<ObjectId, usize> = HashMap::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+    // The index of each object's set. Sets only shrink, so the walk ends.
+    let mut set_of = vec![NONE; groups.len()];
+    let mut queue: VecDeque<u32> = VecDeque::new();
 
-    for id in graph.root_object_ids() {
-        let set = sets.intern(graph.object(id).and_then(&group_of).into_iter().collect());
-        set_of.insert(id, set);
-        queue.push_back(id);
+    for number in graph.root_object_ids().filter_map(|id| graph.number_of(id)) {
+        set_of[number as usize] = sets.intern(group(number).into_iter().collect());
+        queue.push_back(number);
     }
 
-    while let Some(id) = queue.pop_front() {
-        let from = set_of[&id];
-        let Some(source) = graph.object(id) else {
-            continue;
-        };
-        for next in graph.outgoing(source) {
-            let Some(object) = graph.object(next) else {
-                continue;
+    while let Some(number) = queue.pop_front() {
+        let from = set_of[number as usize];
+        for next in graph.outgoing_numbers(number) {
+            let through = sets.with(from, group(next));
+            let old = set_of[next as usize];
+            let new = if old == NONE {
+                through
+            } else {
+                sets.intersection(old, through)
             };
-            let through = sets.with(from, group_of(object));
-            let old = set_of.get(&next).copied();
-            let new = old.map_or(through, |old| sets.intersection(old, through));
-            if old != Some(new) {
-                set_of.insert(next, new);
+            if old != new {
+                set_of[next as usize] = new;
                 queue.push_back(next);
             }
         }
     }
 
     let mut retained = vec![0; group_count];
-    for (id, set) in set_of {
-        for &group in &sets.sets[set] {
-            retained[group] += graph.object(id).map_or(0, Object::shallow_size);
+    for (object, &set) in graph.objects().zip(&set_of) {
+        if set != NONE {
+            for &group in &sets.sets[set] {
+                retained[group] += object.shallow_size();
+            }
         }
     }
     retained
@@ -116,8 +121,8 @@ impl SetPool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hprof::ObjectGraph;
     use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectKind};
+    use crate::hprof::{ObjectGraph, ObjectId};
 
     /// Objects as (id, class, references), each 10 bytes, root object 1.
     fn graph(objects: &[(ObjectId, u64, &[ObjectId])]) -> ObjectGraph {

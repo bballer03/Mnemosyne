@@ -1116,32 +1116,31 @@ fn build_leak_suspects(
 
     for obj in graph.objects() {
         let obj_id = obj.id();
-        let class_name = graph
-            .class_name(obj.class_id())
-            .unwrap_or("<unknown>")
-            .to_string();
-        if !matches_package_filters(&class_name, &options.package_filters) {
-            continue;
-        }
-
-        let leak_kind = infer_kind_from_class_name(&class_name);
-        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
-            continue;
-        }
-
+        // Severity first: it rules out most objects, and needs no name.
         let retained_size = dom.retained_size(obj_id);
-        let shallow_size = obj.shallow_size();
-        let ratio = retained_size as f64 / shallow_size.max(1) as f64;
         let severity = severity_from_size(retained_size);
         if severity < options.min_severity {
             continue;
         }
 
+        let class_name = graph.class_name(obj.class_id()).unwrap_or("<unknown>");
+        if !matches_package_filters(class_name, &options.package_filters) {
+            continue;
+        }
+
+        let leak_kind = infer_kind_from_class_name(class_name);
+        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
+            continue;
+        }
+
+        let shallow_size = obj.shallow_size();
+        let ratio = retained_size as f64 / shallow_size.max(1) as f64;
+
         let score = retained_size as f64 * (ratio + 1.0_f64).log2();
 
         suspects.push(LeakSuspect {
             object_id: obj_id,
-            class_name,
+            class_name: class_name.to_string(),
             shallow_size,
             retained_size,
             ratio,

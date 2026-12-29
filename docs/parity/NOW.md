@@ -9,13 +9,16 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
+- P1-28 verified: grouped retained sizes walk object numbers. 5 M object dump: `analyze` 15.3 to 5.4 s, from the cache 13.1 to 3.2 s.
+- Peak memory there, probed by stage: 703 MB when building, in the dominator step (345 MB of parsed graph, plus `Edges`, a second copy of the references with 8-byte starts, plus the arrays of `immediate_dominators_of`). From the cache 993 MB, while the JSON is read: that is P1-02.
+- So for the rest of P1-01: do the binary index of P1-02 first (layout B writes the same arrays), then shrink the dominator step.
+
+## Earlier sessions
 - P1-27: references are 4-byte object numbers once the parser has every object (`ObjectTable::number_references`; `Snapshot::number_of`, `outgoing_numbers`). Dominator and reachability use them. 5 M object dump: `analyze` 18.4 to 15.4 s, `leaks` 8.7 to 5.6 s, peak only 748 to 734 MB.
-- So the peak of P1-01 is not the references or the old address map. Find what is alive at the peak before changing more (the peak comes after parsing starts to slow, past 2.4 s; `target/p1-01/peak.py`).
 - For the rest of P1-01: columns are all in memory (layout B writes them out, Q39); references are first collected as u64 addresses, then numbered; `class_ids` and the two span columns can shrink; there are no inbound arrays yet.
 - Full proof: target/p1-01/proof.sh, then cache.sh and `python3 -I ../canoncache.py` in cache-out; the old binary is target/p1-01/mnemosyne-before (copy it before changing code).
 - The parse cache of another build is not read, so alternate old and new binaries with care when timing a reopen.
 
-## Earlier sessions
 - P1-26 verified: objects are columns by object number (`core/src/hprof/object_table.rs`), in address order. 5 M object dump: building 1273 to 748 MB, from the cache 2058 to 901 MB, both faster.
 - P1-05 verified: `ObjectGraph` fields and reading methods are private to core; CLI, desktop and tests use `Snapshot` (Q40). 18 dumps equal in both modes, outputs unchanged, Rust 899, session 58, UI, clippy (stable and 1.101) and fmt pass.
 - `ObjectId` is an address, behind `core/src/snapshot/api.rs`. Core code outside hprof/ can still reach the fields, so search before changing them; graph/metrics.rs handle_unreachable is part of the parse and does.
