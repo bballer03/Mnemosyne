@@ -13,9 +13,9 @@ import diff  # noqa: E402
 MAT_CSV = "Class Name,Objects,Shallow Heap,\nbyte[],2,48,\njava.lang.String,1,24,\n"
 
 
-def ours(histogram, total=3, dominators=()):
+def ours(histogram, total=3, dominators=(), used=72):
     return {
-        "summary": {"total_objects": total},
+        "summary": {"total_objects": total, "total_size_bytes": used},
         "histogram": {
             "entries": [
                 {"key": k, "instance_count": n, "shallow_size": s, "retained_size": r}
@@ -36,12 +36,12 @@ class ParityDiffTest(unittest.TestCase):
         self.assertEqual(diff.diff_totals(self.mat, report), [])
 
     def test_wrong_missing_and_extra_rows_are_reported(self):
-        report = ours([("byte[]", 2, 32, 0), ("<unknown>", 5, 5, 0)], total=9)
+        report = ours([("byte[]", 2, 32, 0), ("<unknown>", 5, 5, 0)], total=9, used=37)
         self.assertEqual(
             [row[0] for row in diff.diff_histogram(self.mat, report)],
             ["java.lang.String", "byte[]", "<unknown>"],
         )
-        self.assertEqual(len(diff.diff_totals(self.mat, report)), 3)
+        self.assertEqual(len(diff.diff_totals(self.mat, report)), 4)
 
     def test_jvm_internal_names_match_but_are_counted(self):
         report = ours([("[B", 2, 48, 0), ("java/lang/String", 1, 24, 0)])
