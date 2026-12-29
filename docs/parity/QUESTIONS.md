@@ -13,6 +13,8 @@ more than three times. My recommendation: fix all four (each is small), then
 gate once more. To resume, write the answer and set NOW.md's first line to
 `STATE: RUN`. **Reason:** red CI, a command that does not finish and invented
 text are all against the rules of this phase.
+Status: no answer yet, but your note in NOW.md says to fix a failed gate's
+findings first, so the runs do that. P0-46 and P0-25 are fixed.
 Answer:
 
 ## Q31 (2026-12-29) How a cut list gives its full length (P0-44, P0-48)

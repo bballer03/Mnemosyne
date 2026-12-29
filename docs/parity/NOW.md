@@ -1,20 +1,23 @@
 STATE: RUN
-NEXT: BUILD phase=0 HARD
+NEXT: BUILD phase=0
 
 # Now
 
 **Phase:** 0 Truth (fourth gate: NO-GO, see Q32)
 **Current row:** none
-**Next three rows:** P0-46 (with P0-25), P0-50, P0-51 (then P0-52, then GATE)
+**Next three rows:** P0-50, P0-51, P0-52 (then GATE)
 **Blocked:** none
 
 ## Fixes from the failed gate
-1. P0-46 / P0-25: the desktop session chat test fails and CI is red; the UI calls a rule-based chat answer "provider".
-2. P0-50: analyze and leaks at low severity are quadratic in chain length (over 400 s on a 22 MB dump).
-3. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
-4. P0-52: direct dominator children are called "descendants".
+1. P0-50: analyze and leaks at low severity are quadratic in chain length (over 400 s on a 22 MB dump).
+2. P0-51: objects with a byte[] or char[] field named `value` are shown as strings.
+3. P0-52: direct dominator children are called "descendants".
 
 ## Last session
+- P0-46 and P0-25 verified: the desktop chat shows a rules answer as rules, and the Desktop Tauri Check is green again. Engine code did not change.
+- Screenshots work here: headless Windows Chrome at "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" can open a WSL localhost page (command shape: --headless=new --user-data-dir and --screenshot with `wslpath -w` paths); target/p046/host.py serves ui/dist with a bridge to the real MCP server.
+
+## Notes from gate 4
 - Gate 4 on b9e865f, clean build, empty cache, fresh MAT: 18 dumps equal (342 sections; 270 with --keep-unreachable). Rust 895, harness 12/12, UI, clippy (stable and 1.101), fmt pass. Session 57 of 58.
 - New JDK 21 dump (Parallel GC, no compressed class pointers, virtual threads, Unicode class names, 400-link list): 2 field values differ (P0-51), all else equal. Source: target/gate4-new/Gate4.java; the 60000-link dump for P0-50 is target/gate4-new/gate4-longchain.hprof.
 - MAT's own parse crashed on the 4000 and 60000 link variants (stack overflow in its text output), so chain dumps cannot be compared at length.
