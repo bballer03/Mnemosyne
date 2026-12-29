@@ -882,8 +882,10 @@ fn cell(value: &Value) -> String {
     }
 }
 
+type Table<'a> = (Vec<&'a String>, Vec<&'a Map<String, Value>>);
+
 /// The rows of a list of records, with every column that any row has.
-fn table(value: &Value) -> Option<(Vec<&String>, Vec<&Map<String, Value>>)> {
+fn table(value: &Value) -> Option<Table<'_>> {
     let rows: Vec<_> = value
         .as_array()?
         .iter()
