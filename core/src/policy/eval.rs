@@ -244,13 +244,14 @@ fn evaluate_rule(
                 return None;
             };
 
-            let actual = response
-                .graph
-                .dominators
-                .iter()
-                .filter(|node| node.immediate_dominator.is_none())
-                .count() as u64;
-            Some(evaluate_numeric(rule, actual))
+            let Some(actual) = response.graph.dominator_root_count else {
+                return Some(invalid_rule_outcome(
+                    Value::Null,
+                    json!(rule.threshold),
+                    "dominator root count is not available: there is no object graph".into(),
+                ));
+            };
+            Some(evaluate_numeric(rule, actual as u64))
         }
         Predicate::ClassloaderLeakCount => {
             let PolicyInput::Deep(response) = input else {
@@ -974,6 +975,7 @@ mod tests {
                 node_count: dominators.len(),
                 edge_count: 0,
                 dominators,
+                dominator_root_count: None,
             },
             ai: None,
             histogram,
@@ -1698,24 +1700,22 @@ leak_id = "leak-2"
 
     #[test]
     fn evaluate_dominator_root_count() {
-        let response = deep_response_with_details(
+        // The list holds only the largest objects; the rule reads the count.
+        let mut response = deep_response_with_details(
             4096,
             128,
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec![
-                dominator_node("0x1", None),
-                dominator_node("0x2", Some("0x1")),
-                dominator_node("0x3", None),
-            ],
+            vec![dominator_node("0x1", None)],
             Vec::new(),
         );
+        response.graph.dominator_root_count = Some(20);
         let mut rule = numeric_rule(
             "dominator-root-cap",
             Predicate::DominatorRootCount,
             Comparison::Eq,
-            2,
+            20,
         );
         rule.mode_requirement = ModeRequirement::DeepOnly;
         let policy = policy_with_rule(rule);
@@ -1728,7 +1728,17 @@ leak_id = "leak-2"
         );
 
         assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(2_u64));
+        assert_eq!(result.evaluations[0].actual, json!(20_u64));
+
+        response.graph.dominator_root_count = None;
+        let result = evaluate(
+            &policy,
+            &PolicyInput::Deep(&response),
+            AnalysisMode::Deep,
+            None,
+        );
+        assert_eq!(result.violations.len(), 1);
+        assert!(result.violations[0].message.contains("not available"));
     }
 
     #[test]

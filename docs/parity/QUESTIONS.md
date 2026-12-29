@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q17 (2026-12-29) A new report field for the top-level count (P0-22)
+**Choice:** added `graph.dominator_root_count` to the analysis JSON (CLI and
+MCP), absent without an object graph; the policy rule of the same name then
+fails as "not available". **Reason:** the dominator list holds 12 entries, so
+the count has to travel with it. A policy that passed below a small limit can
+now fail, because real dumps have thousands of top-level objects.
+Answer:
+
 ## Q16 (2026-12-29) Keeping unreachable objects in other commands (P0-21)
 **Choice:** added `--keep-unreachable` to `leaks`, `gc-path`, `inspect` and
 `query`, and `keep_unreachable` to their MCP tools. It cannot be combined with a

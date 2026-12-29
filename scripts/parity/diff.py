@@ -326,13 +326,16 @@ def our_counts(report):
     return {name: v[:2] for name, v in our_histogram(report).items()}
 
 
-def diff_policy(dump, classes):
-    """[(class, MAT retained set, what a retained_size scope=class rule sees)]."""
+def diff_policy(dump, classes, top_level):
+    """[(rule, MAT, what ci-check sees)] for dominator_root_count, against the
+    size of MAT's top level, and a retained_size scope=class rule per class."""
     policy = dump.parent / "policy.toml"
     policy.write_text("".join(
         f'[[rule]]\nid = "{number}"\npredicate = "retained_size"\nop = "=="\nvalue = {size}\n'
         f'severity = "error"\nmode_requirement = "deep_only"\nscope = "class"\nclass = \'{name}\'\n'
-        for number, (name, size) in enumerate(classes)))
+        for number, (name, size) in enumerate(classes))
+        + f'[[rule]]\nid = "top"\npredicate = "dominator_root_count"\nop = "=="\n'
+          f'value = {top_level}\nseverity = "error"\nmode_requirement = "deep_only"\n')
     out = dump.parent / "ci-check.json"
     status = subprocess.run(
         [str(BIN), "ci-check", str(dump), "--policy", str(policy), "--mode", "deep",
@@ -341,8 +344,9 @@ def diff_policy(dump, classes):
     if not out.exists():
         raise ToolError(f"ci-check exited {status.returncode}:\n{status.stderr[-2000:]}")
     actual = {e["rule_id"]: e["actual"] for e in json.loads(out.read_text())["result"]["evaluations"]}
-    return [(name, size, actual.get(str(number)))
-            for number, (name, size) in enumerate(classes) if actual.get(str(number)) != size]
+    rules = [("top", "dominator_root_count", top_level)]
+    rules += [(str(number), name, size) for number, (name, size) in enumerate(classes)]
+    return [(name, size, actual.get(rule)) for rule, name, size in rules if actual.get(rule) != size]
 
 
 def diff_threads(dump, report):
@@ -509,7 +513,8 @@ def compare_dump(source, dump, show):
         if expected != actual:
             retained.append((name, expected, actual))
 
-    dominators = parse_dominators(mat_query(dump, "dominator_tree", limit=TOP))
+    top_level = parse_dominators(mat_query(dump, "dominator_tree"))
+    dominators = top_level[:TOP]
 
     show(f"== {source}: {len(mat)} classes in MAT, {len(ours)} in Mnemosyne")
     sections = [
@@ -525,10 +530,10 @@ def compare_dump(source, dump, show):
         ("paths to GC roots", [] if no_graph else diff_paths(dump, mat)),
     ]
     if KEEP_OURS:
-        show("  policy class retained size: not compared (ci-check cannot keep unreachable objects)")
+        show("  policy rules: not compared (ci-check cannot keep unreachable objects)")
     else:
-        sections.append(("policy class retained size",
-                         [] if no_graph else diff_policy(dump, class_sets)))
+        sections.append(("policy rules",
+                         [] if no_graph else diff_policy(dump, class_sets, len(top_level))))
     if no_graph:
         show("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)

@@ -1,4 +1,4 @@
-use super::dominator::DominatorTree;
+use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::group_retained_sizes;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
 use petgraph::algo::kosaraju_scc;
@@ -12,6 +12,10 @@ pub struct GraphMetrics {
     pub node_count: usize,
     pub edge_count: usize,
     pub dominators: Vec<DominatorNode>,
+    /// Objects that no other object dominates, of which `dominators` lists
+    /// only the largest. `None` without an object graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominator_root_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -495,6 +499,7 @@ pub fn build_graph_metrics_from_dominator(
         node_count: dom.node_count(),
         edge_count,
         dominators,
+        dominator_root_count: Some(dom.dominated_by(VIRTUAL_ROOT_ID).len()),
     }
 }
 
