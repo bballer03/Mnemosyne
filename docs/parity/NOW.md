@@ -1,11 +1,11 @@
 STATE: RUN
-NEXT: BUILD phase=0
+NEXT: GATE phase=0
 
 # Now
 
 **Phase:** 0 Truth
 **Current row:** none
-**Next three rows:** P0-40, then the phase 0 gate
+**Next three rows:** the phase 0 gate (the third: a NO-GO means STATE: WAITING)
 **Blocked:** none
 
 ## Fixes from the failed phase 0 gate (2nd NO-GO; a 3rd means STATE: WAITING)
@@ -13,9 +13,10 @@ NEXT: BUILD phase=0
 2. ~~P0-37: leak record counts and ids~~ verified.
 3. ~~P0-38: `--by-referrer` hang~~ verified.
 4. ~~P0-39: small sizes print as 0.00 MB~~ verified.
-5. P0-40: a UI test batch is at its memory ceiling, so CI fails now and then (re-run passed on 643d8e1).
+5. ~~P0-40: a UI test batch at its memory ceiling~~ verified.
 
 ## Last session
+- P0-40 verified: one failing DOM matcher inside `waitFor` caused the memory spike; assert booleans there. UI suite and tsc pass on Bun 1.2.5 (`npm i bun@1.2.5` in a temp dir). No Rust change.
 - P0-39 verified: one `format_size` for all text output; full dump set equal, Rust 891, clippy, fmt, UI suite pass.
 - DumpSet.java changed, so delete target/parity-dumps/generated-* and classes if they are older than it.
 - `ObjectGraph.reference_size` holds 4 under compressed oops.

@@ -335,7 +335,11 @@ describe("InvestigationAssistantPage", () => {
     useInvestigationStore.getState().bumpRevisionOnArtifactChange();
     resolveChat({ summary: "stale answer", model: "provider" });
 
-    await waitFor(() => expect(view.getByRole("button", { name: /^ask$/i })).not.toBeDisabled());
+    // Assert on a boolean: a failing DOM matcher prints the node, which costs
+    // hundreds of MiB on every retry of waitFor.
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /^ask$/i }).hasAttribute("disabled")).toBe(false),
+    );
     expect(view.queryByText(/stale answer/i)).not.toBeInTheDocument();
     expect(view.queryByText(/Q: stale question/i)).not.toBeInTheDocument();
   });

@@ -101,7 +101,7 @@ export const uiTestBatches: readonly UiTestBatch[] = [
   },
   {
     id: "investigation-assistant",
-    // Observed ~438 MiB on Bun 1.2.5/jsdom 24; keep leaner headroom for ~10Gi WSL.
+    // Observed ~257 MiB on Bun 1.2.5/jsdom 24.
     rssCeilingMiB: 560,
     files: [
       // InvestigationAssistant used to import production `routes` and OOM WSL/CI
