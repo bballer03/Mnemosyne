@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q18 (2026-12-29) What a fingerprint's retained bytes count in object diff (P0-23)
+**Choice:** `before_retained_bytes` and `after_retained_bytes` are now the
+retained set of all objects with the fingerprint, not the sum over them.
+**Reason:** nested objects were counted many times. `object_growth_threshold`
+reads these values, so a CI policy can now give a different result.
+Answer:
+
 ## Q17 (2026-12-29) A new report field for the top-level count (P0-22)
 **Choice:** added `graph.dominator_root_count` to the analysis JSON (CLI and
 MCP), absent without an object graph; the policy rule of the same name then

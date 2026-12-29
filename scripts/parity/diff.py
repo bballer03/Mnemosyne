@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -349,6 +350,31 @@ def diff_policy(dump, classes, top_level):
     return [(name, size, actual.get(rule)) for rule, name, size in rules if actual.get(rule) != size]
 
 
+def tiny_dump(path):
+    """An HPROF with one rooted byte[0]: the smallest dump with an object graph."""
+    record = lambda tag, body: struct.pack(">BII", tag, 0, len(body)) + body
+    heap = (struct.pack(">BI", 0xFF, 1)  # ROOT_UNKNOWN
+            + struct.pack(">BIIIB", 0x23, 1, 0, 0, 8))  # byte[0]
+    path.write_bytes(b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 4, 0) + record(0x0C, heap))
+
+
+def diff_object_diff(dump, classes):
+    """[(class, MAT, ours)]: an object diff with one fingerprint per class gives
+    that class the retained size MAT gives all its instances."""
+    before = dump.parent / "tiny.hprof"
+    tiny_dump(before)
+    log = dump.parent / "object-diff.log"
+    run([str(BIN), "diff", str(before), str(dump), "--mode", "object", "--format", "json",
+               "--identity-strategy", "class+retained", "--retained-bucket-bits", "64",
+               "--object-diff-min-retained", "0", "--retained-change-threshold", "1",
+               "--top", str(NO_LIMIT)], log)
+    out = log.read_text()
+    report = json.loads(out[out.index("{"):])["object_diff"]
+    actual = {d["class_name"]: d["after_retained_bytes"]
+              for d in report["added"] + report["retained_changed"]}
+    return [(name, size, actual.get(name)) for name, size in classes if actual.get(name) != size]
+
+
 def diff_threads(dump, report):
     """[(what, MAT, ours)]: all threads together retain MAT's retained set of them."""
     table = parse_histogram(
@@ -534,6 +560,8 @@ def compare_dump(source, dump, show):
     else:
         sections.append(("policy rules",
                          [] if no_graph else diff_policy(dump, class_sets, len(top_level))))
+        sections.append(("object diff class retained",
+                         [] if no_graph else diff_object_diff(dump, class_sets)))
     if no_graph:
         show("  Mnemosyne built no object graph for this dump")
     different = int(no_graph)

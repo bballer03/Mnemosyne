@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     analysis::LeakInsight,
     errors::CoreError,
-    graph::DominatorTree,
+    graph::{group_retained_sizes, DominatorTree},
     hprof::{ClassId, ObjectGraph, ObjectId},
 };
 
@@ -284,6 +284,7 @@ fn collect_fingerprints(
     max_fingerprints: usize,
 ) -> Result<BTreeMap<ObjectFingerprint, FingerprintAggregate>, ObjectDiffErrorEnvelope> {
     let mut fingerprints = BTreeMap::new();
+    let mut members: Vec<(ObjectId, ObjectFingerprint)> = Vec::new();
 
     for (&obj_id, obj) in &graph.objects {
         let retained_bytes = dom.retained_size(obj_id);
@@ -317,10 +318,41 @@ fn collect_fingerprints(
             });
 
         entry.count += 1;
-        entry.retained_bytes += retained_bytes;
+        // Right for a fingerprint with one object; the others follow below.
+        entry.retained_bytes = retained_bytes;
+        members.push((obj_id, fingerprint));
     }
 
+    set_shared_retained_sizes(graph, &mut fingerprints, &members);
+
     Ok(fingerprints)
+}
+
+/// Members of a fingerprint can nest, so their retained sizes cannot be added:
+/// a fingerprint with several objects retains what the whole group retains.
+fn set_shared_retained_sizes(
+    graph: &ObjectGraph,
+    fingerprints: &mut BTreeMap<ObjectFingerprint, FingerprintAggregate>,
+    members: &[(ObjectId, ObjectFingerprint)],
+) {
+    let mut group_of_fingerprint = BTreeMap::new();
+    for (fingerprint, aggregate) in fingerprints.iter() {
+        if aggregate.count > 1 {
+            group_of_fingerprint.insert(*fingerprint, group_of_fingerprint.len());
+        }
+    }
+    let group_of_object: HashMap<ObjectId, usize> = members
+        .iter()
+        .filter_map(|(id, fingerprint)| Some((*id, *group_of_fingerprint.get(fingerprint)?)))
+        .collect();
+    let retained = group_retained_sizes(graph, group_of_fingerprint.len(), |object| {
+        group_of_object.get(&object.id).copied()
+    });
+    for (fingerprint, group) in group_of_fingerprint {
+        if let Some(aggregate) = fingerprints.get_mut(&fingerprint) {
+            aggregate.retained_bytes = retained[group];
+        }
+    }
 }
 
 fn make_delta(

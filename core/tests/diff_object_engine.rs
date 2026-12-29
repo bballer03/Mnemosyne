@@ -220,6 +220,45 @@ fn default_request() -> DiffRequest {
 }
 
 #[test]
+fn engine_does_not_add_up_nested_retained_sizes() {
+    let before = {
+        let mut graph = make_graph();
+        add_class(&mut graph, 100, "com.example.Root");
+        add_object(&mut graph, 1, 100, 10, &[]);
+        add_root(&mut graph, 1);
+        graph
+    };
+    // A list of three nodes, the last two sharing a value with each other.
+    let mut after = before.clone();
+    add_class(&mut after, 101, "com.example.Node");
+    add_class(&mut after, 102, "com.example.Value");
+    after.objects.get_mut(&1).unwrap().references = vec![2];
+    add_object(&mut after, 2, 101, 10, &[3]);
+    add_object(&mut after, 3, 101, 10, &[4, 5]);
+    add_object(&mut after, 4, 101, 10, &[5]);
+    add_object(&mut after, 5, 102, 100, &[]);
+
+    let report = run_diff(
+        &before,
+        &after,
+        DiffRequest {
+            identity_strategy: IdentityStrategy::ClassRetained,
+            retained_bucket_bits: 64,
+            min_retained_bytes: 0,
+            ..default_request()
+        },
+    );
+
+    let node = report
+        .added
+        .iter()
+        .find(|delta| delta.class_name == "com.example.Node")
+        .expect("nodes are added");
+    assert_eq!(node.after_count, 3);
+    assert_eq!(node.after_retained_bytes, 130);
+}
+
+#[test]
 fn engine_populates_all_three_sections() {
     let before = build_engine_before_graph();
     let after = build_engine_after_graph();
