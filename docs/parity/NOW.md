@@ -1,14 +1,18 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-36, P1-37, P1-39
+**Next three rows:** P1-37, P1-39, P1-41
 **Blocked:** none
 
 ## Last session
+- P1-36 verified: `analyze` with every analysis on the 1 GB dump peaks at 1.7 GB (was 5.7). Walks over all objects keep the top N with `analysis::smallest` and work by object number; value reads release the dump's mapped pages every 256 MB. Do not collect one record per object. Proof in target/p1-36/.
+- P1-37 is next (retained set query).
+
+## Before that
 - P1-18 verified: `map`, `fix`, `ci-check` and the artifact dominator page give no made-up places (`FixResponse.not_available`; Q38, Q65). Proof in target/p1-18/. P1-50 is new (workflow fix step).
 - `fix` uses the severity of `leaks` (High): the small test fixtures' suspects are Low, so tests name them with `--leak-id`.
 - Browser test now has two tests; the second needs ARTIFACT and DOMINATORS (see the file header). OBJECTS is `54,059` for generated-compressed.

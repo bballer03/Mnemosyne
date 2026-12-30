@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 use tracing::warn;
@@ -73,6 +74,11 @@ impl Bytes {
 /// How much of the dump the offset scan keeps in memory.
 const SCAN_WINDOW: usize = 32 << 20;
 
+/// How much reading values may bring in before the dump's pages are released.
+/// A read costs its length and [`READ_COST`].
+const READ_WINDOW: usize = 256 << 20;
+const READ_COST: usize = 256;
+
 /// Where the data of each row starts in the dump, 0 for a row with none.
 #[derive(Debug)]
 enum Offsets {
@@ -84,6 +90,8 @@ enum Offsets {
 struct Opened {
     bytes: Bytes,
     offsets: Offsets,
+    /// The cost of the reads since the pages were last released.
+    read: AtomicUsize,
 }
 
 /// The values of a heap's objects.
@@ -160,7 +168,11 @@ impl Values {
                     }
                 };
                 let offsets = find_offsets(&bytes, self.heap, rows, number_of)?;
-                Some(Arc::new(Opened { bytes, offsets }))
+                Some(Arc::new(Opened {
+                    bytes,
+                    offsets,
+                    read: AtomicUsize::new(0),
+                }))
             })
             .as_deref()
     }
@@ -202,6 +214,12 @@ impl Values {
             }
             ObjectKind::ObjectArray { .. } => 0,
         };
+        // A walk over every object would otherwise hold the whole dump.
+        let cost = length + READ_COST;
+        if opened.read.fetch_add(cost, Ordering::Relaxed) + cost >= READ_WINDOW {
+            opened.read.store(0, Ordering::Relaxed);
+            opened.bytes.release(0, opened.bytes.len());
+        }
         opened.bytes.get(start..start + length).unwrap_or_default()
     }
 }

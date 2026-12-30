@@ -5,9 +5,10 @@
 //! instance counts for its class object too, and an object that references a
 //! target twice counts once: MAT's inbound references.
 
+use crate::analysis::smallest;
 use crate::graph::DominatorTree;
 use crate::hprof::ObjectId;
-use crate::snapshot::{Object, Snapshot};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -50,51 +51,55 @@ pub fn analyze_by_referrer(
 ) -> ReferrerReport {
     let id_size = graph.identifier_size() as usize;
 
-    let mut counts: HashMap<ObjectId, usize> = HashMap::new();
-    for_each_reference(graph, |_, target| *counts.entry(target).or_insert(0) += 1);
+    let total_objects_considered = graph.object_count();
+    let mut counts = vec![0_u32; total_objects_considered];
+    for_each_reference(graph, |_, target| counts[target as usize] += 1);
 
-    let mut ranked: Vec<(usize, Option<u64>, ObjectId)> = graph
-        .objects()
-        .map(|object| {
-            let id = object.id();
+    let retained = dominator.map(DominatorTree::retained_sizes_by_number);
+    // Most referred to first, then by retained size, then by address, which is
+    // the order of the numbers.
+    let ranked = smallest(
+        top_n,
+        (0..total_objects_considered as u32).map(|number| {
+            let size = retained.map(|sizes| sizes[number as usize]);
             (
-                counts.get(&id).copied().unwrap_or(0),
-                dominator.map(|dom| dom.retained_size(id)),
-                id,
+                Reverse(counts[number as usize]),
+                Reverse(size.unwrap_or(0)),
+                number,
+                size,
             )
-        })
-        .collect();
+        }),
+    );
     drop(counts);
-    let total_objects_considered = ranked.len();
-    ranked.sort_unstable_by_key(|&(count, retained, id)| {
-        (Reverse(count), Reverse(retained.unwrap_or(0)), id)
-    });
-    ranked.truncate(top_n);
 
-    let mut classes: HashMap<ObjectId, HashMap<&str, usize>> = ranked
+    let mut classes: HashMap<u32, HashMap<&str, usize>> = ranked
         .iter()
-        .map(|&(_, _, id)| (id, HashMap::new()))
+        .map(|&(_, _, number, _)| (number, HashMap::new()))
         .collect();
     for_each_reference(graph, |source, target| {
         if let Some(by_class) = classes.get_mut(&target) {
-            let name = graph.class_name(source.class_id()).unwrap_or("<unknown>");
+            let name = graph
+                .class_name(graph.class_of(source))
+                .unwrap_or("<unknown>");
             *by_class.entry(name).or_insert(0) += 1;
         }
     });
 
+    let ids = graph.object_ids();
     let entries = ranked
         .into_iter()
-        .map(|(referrer_count, retained_size, id)| ReferrerEntry {
-            object_id: format_object_id(id, id_size),
-            class_name: graph
-                .object(id)
-                .and_then(|object| graph.class_name(object.class_id()))
-                .unwrap_or("<unknown>")
-                .to_string(),
-            retained_size,
-            referrer_count,
-            top_referrer_classes: top_referrer_classes(&classes[&id]),
-        })
+        .map(
+            |(Reverse(referrer_count), _, number, retained_size)| ReferrerEntry {
+                object_id: format_object_id(ids.0[number as usize], id_size),
+                class_name: graph
+                    .class_name(graph.class_of(number))
+                    .unwrap_or("<unknown>")
+                    .to_string(),
+                retained_size,
+                referrer_count: referrer_count as usize,
+                top_referrer_classes: top_referrer_classes(&classes[&number]),
+            },
+        )
         .collect();
 
     ReferrerReport {
@@ -103,12 +108,13 @@ pub fn analyze_by_referrer(
     }
 }
 
-/// Call `visit` once for each pair of an object and another object it references.
-fn for_each_reference<'a>(graph: &'a impl Snapshot, mut visit: impl FnMut(Object<'a>, ObjectId)) {
-    let mut targets: Vec<ObjectId> = Vec::new();
-    for source in graph.objects() {
+/// Call `visit` once for each pair of an object and another object it
+/// references, both by number.
+fn for_each_reference(graph: &impl Snapshot, mut visit: impl FnMut(u32, u32)) {
+    let mut targets: Vec<u32> = Vec::new();
+    for source in 0..graph.object_count() as u32 {
         targets.clear();
-        targets.extend(graph.outgoing(source));
+        targets.extend(graph.outgoing_numbers(source));
         targets.sort_unstable();
         targets.dedup();
         for &target in &targets {

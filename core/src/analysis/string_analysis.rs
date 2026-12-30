@@ -1,7 +1,9 @@
+use crate::analysis::smallest;
 use crate::graph::DominatorTree;
 use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
 use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,39 +37,39 @@ pub fn analyze_strings(
     top_n: usize,
     min_duplicate_count: usize,
 ) -> StringReport {
-    let mut strings = Vec::new();
+    let mut total_strings = 0;
+    let mut total_string_bytes = 0;
+    // Each text once, with how often it is there and its largest length.
+    let mut grouped: HashMap<Box<str>, (usize, u64)> = HashMap::new();
 
-    for object in graph.objects() {
-        let Some(class_name) = graph.class_name(object.class_id()) else {
-            continue;
-        };
-        if class_name != "java.lang.String" {
-            continue;
+    let strings = graph.objects().filter_map(|object| {
+        if graph.class_name(object.class_id()) != Some("java.lang.String") {
+            return None;
         }
-
-        let Some((value, byte_length)) = decode_string_object(graph, object) else {
-            continue;
-        };
-
-        strings.push(StringInfo {
-            object_id: object.id(),
+        let (value, byte_length) = decode_string_object(graph, object)?;
+        total_strings += 1;
+        total_string_bytes += byte_length;
+        match grouped.get_mut(value.as_str()) {
+            Some(entry) => {
+                entry.0 += 1;
+                entry.1 = entry.1.max(byte_length);
+            }
+            None => {
+                grouped.insert(value.as_str().into(), (1, byte_length));
+            }
+        }
+        Some((Reverse(byte_length), object.id(), value))
+    });
+    // Longest first, then by address.
+    let top_strings_by_size = smallest(top_n, strings)
+        .into_iter()
+        .map(|(Reverse(byte_length), object_id, value)| StringInfo {
+            object_id,
             value,
             byte_length,
-            retained_bytes: dominator.map(|dom| dom.retained_size(object.id())),
-        });
-    }
-
-    let total_strings = strings.len();
-    let total_string_bytes = strings.iter().map(|info| info.byte_length).sum();
-
-    let mut grouped: HashMap<String, (usize, u64)> = HashMap::new();
-    for info in &strings {
-        let entry = grouped
-            .entry(info.value.clone())
-            .or_insert((0, info.byte_length));
-        entry.0 += 1;
-        entry.1 = entry.1.max(info.byte_length);
-    }
+            retained_bytes: dominator.map(|dom| dom.retained_size(object_id)),
+        })
+        .collect();
 
     let unique_strings = grouped.len();
     let mut duplicate_groups: Vec<DuplicateStringGroup> = grouped
@@ -78,7 +80,7 @@ pub fn analyze_strings(
             }
 
             Some(DuplicateStringGroup {
-                value,
+                value: value.into(),
                 count,
                 total_wasted_bytes: (count.saturating_sub(1) as u64) * byte_length,
             })
@@ -98,21 +100,13 @@ pub fn analyze_strings(
         .map(|group| group.total_wasted_bytes)
         .sum();
 
-    strings.sort_by(|left, right| {
-        right
-            .byte_length
-            .cmp(&left.byte_length)
-            .then_with(|| left.object_id.cmp(&right.object_id))
-    });
-    strings.truncate(top_n);
-
     StringReport {
         total_strings,
         total_string_bytes,
         unique_strings,
         duplicate_groups,
         total_duplicate_waste,
-        top_strings_by_size: strings,
+        top_strings_by_size,
     }
 }
 
