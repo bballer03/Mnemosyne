@@ -1452,6 +1452,7 @@ def compare_dump(source, dump, show):
         ("column operations", None if no_graph else diff_column_ops(dump)),
     ]
     sections += [
+        ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),
         ("instance field values", diff_fields(dump, mat)),
         ("string values", None if no_graph else diff_strings(dump, mat)),
         *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
@@ -1485,6 +1486,27 @@ def compare_dump(source, dump, show):
     bad_names = non_java_names(report)
     show(f"  class names not in Java form: {bad_names}")
     return different + bad_names
+
+
+def diff_copied_cache(dump):
+    """A cache parsed from a copy of the dump that is gone answers as that parse did."""
+    other = dump.parent / "copy"
+    other.mkdir()
+    copy = other / dump.name
+    shutil.copyfile(dump, copy)
+
+    def values(path, *options):
+        out = other / "values.json"
+        run([str(BIN), "analyze", str(path), "--format", "json", "--threads", "--strings",
+             *options, *KEEP_OURS, "--output-file", str(out)], other / "values.log")
+        report = json.loads(out.read_text())
+        return {key: report.get(key) for key in ("string_report", "thread_report")}
+
+    parsed = values(copy, "--refresh")
+    copy.unlink()
+    cached = values(dump)
+    return [(key, str(parsed[key])[:200], str(cached[key])[:200])
+            for key in parsed if parsed[key] != cached[key]]
 
 
 def compare_one(source, fresh_mat):

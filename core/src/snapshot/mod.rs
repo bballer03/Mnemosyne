@@ -308,7 +308,7 @@ impl SnapshotStore {
             ));
         }
         heaps::remember(&payload.object_graph.heaps);
-        payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp, heap);
+        read_from(&mut payload, heap_path, stamp);
 
         Ok(payload)
     }
@@ -376,10 +376,12 @@ impl SnapshotStore {
     /// `heap_path` itself (e.g. it doesn't exist) still propagates as an
     /// error -- that's a problem with the caller's input, not a cache-miss.
     pub fn find_fresh_for_heap(&self, heap_path: &str) -> CoreResult<Option<SnapshotPayload>> {
+        // Before hashing, so that a later change to the file is seen.
+        let stamp = values::stamp(Path::new(heap_path));
         let current_sha256 = sha256_of_file(heap_path)?;
 
         let key = index_key(&current_sha256, selected_heap()?);
-        let payload = match self.load(&key) {
+        let mut payload = match self.load(&key) {
             Ok(payload) => payload,
             // Absent, unreadable or from other code: a miss, not an error.
             Err(_) => return Ok(None),
@@ -390,6 +392,7 @@ impl SnapshotStore {
         }
 
         heaps::remember(&payload.object_graph.heaps);
+        read_from(&mut payload, heap_path, stamp);
         Ok(Some(payload))
     }
 
@@ -412,6 +415,14 @@ impl SnapshotStore {
 pub(crate) fn test_snapshot_env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// The index is found by content, so it may come from another copy of the
+/// dump. Names and values are read from the file just hashed.
+fn read_from(payload: &mut SnapshotPayload, heap_path: &str, stamp: Option<values::Stamp>) {
+    let heap = payload.object_graph.heaps.number();
+    payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp, heap);
+    payload.manifest.heap_path = heap_path.to_string();
 }
 
 /// The key of the index of one heap of a dump. Heap 1, all there is in most
@@ -568,6 +579,27 @@ mod tests {
         let err = store.load("deadbeef").unwrap_err();
 
         assert!(err.to_string().contains("snapshot_corrupt"));
+    }
+
+    #[test]
+    fn cache_of_a_removed_copy_reads_the_dump_that_is_open() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let copy = write_temp_heap(b"pretend hprof bytes");
+        let other = write_temp_heap(b"pretend hprof bytes");
+        let graph = make_graph();
+        let dominator = build_dominator_tree(&graph);
+        let manifest = store
+            .save(copy.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+        drop(copy);
+        let other = other.path().to_str().unwrap();
+
+        let found = store.find_fresh_for_heap(other).unwrap().unwrap();
+        let checked = store.load_checked(&manifest.heap_sha256, other).unwrap();
+
+        assert_eq!(found.manifest.heap_path, other);
+        assert_eq!(checked.manifest.heap_path, other);
     }
 
     #[test]

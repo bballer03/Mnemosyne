@@ -15,7 +15,7 @@ use crate::{
     },
     hprof::{
         parse_heap, parse_hprof_file_with_options_controlled, ClassStat, HeapDiff, HeapParseJob,
-        HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions,
+        HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions, DUMP_UNAVAILABLE,
     },
     operation::{
         NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
@@ -353,19 +353,24 @@ fn assemble_graph_backed_analysis(
     ensure_not_cancelled(observer)?;
     let unreachable = Some(obj_graph.unreachable().clone());
     ensure_not_cancelled(observer)?;
-    let thread_report = request
-        .enable_threads
+    // Thread names, strings, array contents and collection sizes are values.
+    // Without them these sections would hold made-up names and zeros.
+    let asks_values = request.enable_threads
+        || request.enable_strings
+        || request.enable_collections
+        || request.enable_duplicate_arrays;
+    let values = asks_values && obj_graph.values_available();
+    let thread_report = (values && request.enable_threads)
         .then(|| inspect_threads(obj_graph, Some(dom), request.top_n));
     ensure_not_cancelled(observer)?;
     let classloader_report = request
         .enable_classloaders
         .then(|| analyze_classloaders(obj_graph, Some(dom)));
     ensure_not_cancelled(observer)?;
-    let collection_report = request
-        .enable_collections
+    let collection_report = (values && request.enable_collections)
         .then(|| inspect_collections(obj_graph, Some(dom), request.min_collection_capacity));
     ensure_not_cancelled(observer)?;
-    let string_report = request.enable_strings.then(|| {
+    let string_report = (values && request.enable_strings).then(|| {
         analyze_strings(
             obj_graph,
             Some(dom),
@@ -374,8 +379,7 @@ fn assemble_graph_backed_analysis(
         )
     });
     ensure_not_cancelled(observer)?;
-    let array_report = request
-        .enable_duplicate_arrays
+    let array_report = (values && request.enable_duplicate_arrays)
         .then(|| analyze_duplicate_arrays(obj_graph, request.min_duplicate_count));
     ensure_not_cancelled(observer)?;
     let top_instances = request
@@ -400,8 +404,13 @@ fn assemble_graph_backed_analysis(
         referrer_report,
         obj_graph
             .heap_note()
-            .map(|note| ProvenanceMarker::new(ProvenanceKind::Partial, note))
             .into_iter()
+            .chain(
+                (asks_values && !values).then(|| {
+                    format!("threads, strings, arrays and collections {DUMP_UNAVAILABLE}")
+                }),
+            )
+            .map(|note| ProvenanceMarker::new(ProvenanceKind::Partial, note))
             .collect(),
     ))
 }
@@ -1353,6 +1362,33 @@ mod tests {
         Mutex,
     };
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn sections_that_read_values_say_not_available_without_the_dump() {
+        let mut graph = ObjectGraph::new(8);
+        let gone = std::env::temp_dir().join("mnemosyne-no-such-dump.hprof");
+        graph.objects.values = crate::hprof::values::Values::file(&gone, None, 1);
+        let dominator = crate::graph::build_dominator_tree(&graph);
+        let request = AnalyzeRequest {
+            enable_threads: true,
+            enable_strings: true,
+            enable_collections: true,
+            enable_duplicate_arrays: true,
+            ..AnalyzeRequest::default()
+        };
+
+        let (_, _, _, _, threads, _, collections, strings, arrays, _, _, notes) =
+            assemble_graph_backed_analysis(&graph, &dominator, &request, &NoopOperationObserver)
+                .unwrap();
+
+        assert!(threads.is_none() && strings.is_none());
+        assert!(collections.is_none() && arrays.is_none());
+        assert!(notes[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains(DUMP_UNAVAILABLE));
+    }
 
     #[derive(Default)]
     struct RecordingOperationObserver {

@@ -5,10 +5,13 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-49, P1-18, P1-36
+**Next three rows:** P1-18, P1-36, P1-37
 **Blocked:** none
 
 ## Last session
+- P1-49 verified: a cache found by content reads values from the file that was opened (`read_from` in snapshot/mod.rs); without a readable dump `analyze` omits the value sections and says "not available". diff.py section "cache of a removed copy". Proof run: target/p1-49/full.log and full-keep.log, list target/p1-17/dumps.txt.
+
+## Before that
 - P1-17 verified: each `analyze` section once, control characters escaped (`report::escape_controls`), thread column "Dominated Objects". diff.py section "analyze text"; dumps.py now also makes text-values.hprof (20 dumps in all, list in target/p1-17/dumps.txt, run with target/p1-17/full.sh).
 - P1-49 is new and next: a silent wrong answer (0 strings) from a cache whose dump copy is gone. Use --refresh until then when a dump was copied.
 
