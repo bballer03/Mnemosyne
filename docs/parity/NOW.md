@@ -5,10 +5,16 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-11, P1-12, P1-13
+**Next three rows:** P1-12, P1-13, P1-14
 **Blocked:** none
 
 ## Last session
+- P1-11 verified: `.hprof.gz` opens everywhere (`core/src/hprof/gzip.rs`, Q60). Read a dump only through `DumpReader::open`; `values.rs` unpacks for random access.
+- diff.py now takes `.gz` dumps (MAT gets the same file). Gzipped copies of the 18: target/p1-11/all; the full run of plain and gzipped, both modes, is target/p1-11/full.sh, about 35 minutes.
+- tauri `cargo metadata --offline --locked` fails on a missing platform crate; add new crates to tauri/Cargo.lock by hand, then `cargo check --offline --locked` confirms it.
+- P1-12 is next.
+
+## Before that
 - P1-10 verified: `mnemosyne-web <dump>` (tauri/session-ops/src/bin) serves ui/dist and the desktop commands on 127.0.0.1 (Q59). The commands moved to session-ops/src/host.rs; tauri/src/commands.rs are wrappers, dispatch.rs is by name. A new command needs a wrapper, a dispatch arm and the handler list in main.rs.
 - Browser test (needed by every UI row): build ui and the binary, then in ui/ `DUMP=… OBJECTS=54,059 MNEMOSYNE_WEB=../tauri/target/debug/mnemosyne-web bun run test:browser`. System Chrome. Do not leave promises dangling in it: a failure then skips the cleanup and the server stays.
 - P1-44 is new (two faults in the heap explorer). P1-11 is next.
