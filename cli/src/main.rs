@@ -2647,7 +2647,7 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
                 .rules
                 .iter()
                 .any(|rule| matches!(rule.predicate, Predicate::ClassloaderLeakCount));
-            let response = match analyze_heap(AnalyzeRequest {
+            let (response, graph, _) = match analyze_heap_capturing_graph(AnalyzeRequest {
                 heap_path: args.heap.to_string_lossy().into(),
                 config: cfg.clone(),
                 leak_options: LeakDetectionOptions::from(&cfg.analysis),
@@ -2668,15 +2668,16 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
             .await
             .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))
             {
-                Ok(response) => response,
+                Ok(analysis) => analysis,
                 Err(err) => exit_ci_check_with_error(3, err),
             };
             finish_spinner(&pb, "Heap policy evaluation complete.");
-            mnemosyne_core::evaluate(
+            mnemosyne_core::evaluate_with_graph(
                 &policy,
                 &PolicyInput::Deep(&response),
                 requested_mode,
                 object_diff.as_ref(),
+                graph.as_ref(),
             )
         }
         AnalysisMode::Auto => unreachable!("resolved CLI mode should never remain auto"),

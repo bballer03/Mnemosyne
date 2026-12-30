@@ -1,15 +1,15 @@
 use crate::snapshot::Snapshot as _;
 use crate::{
     analysis::{
-        analyze_heap, analyze_heap_from_graph, analyze_heap_with_graph, detect_duplicate_classes,
-        detect_leaks_with_graph, focus_leaks, generate_ai_chat_turn_async,
-        generate_ai_insights_async, validate_leak_id, AiChatTurn, AnalysisMode, AnalyzeRequest,
-        LeakDetectionOptions, LeakKind, LeakSeverity,
+        analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
+        analyze_heap_with_graph, detect_duplicate_classes, detect_leaks_with_graph, focus_leaks,
+        generate_ai_chat_turn_async, generate_ai_insights_async, validate_leak_id, AiChatTurn,
+        AnalysisMode, AnalyzeRequest, LeakDetectionOptions, LeakKind, LeakSeverity,
     },
     config::AppConfig,
     diff::{DiffMode, DiffRequest, DiffResult, IdentityStrategy},
     errors::{CoreError, CoreResult},
-    evaluate,
+    evaluate, evaluate_with_graph,
     fix::{propose_fix_for_leaks_with_config, propose_fix_with_config, FixRequest, FixStyle},
     graph::{
         find_all_gc_paths, find_all_gc_paths_in_graph, find_gc_path, find_gc_path_in_graph,
@@ -1425,20 +1425,27 @@ async fn run_ci_check(params: CiCheckParams, config: &AppConfig) -> CoreResult<V
                 keep_unreachable: false,
             };
 
-            let analysis = if let Some(key) = &params.snapshot {
+            let (analysis, graph) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &heap_path)?;
-                analyze_heap_from_graph(request, &payload.object_graph, &payload.dominator_tree)
-                    .await?
+                let analysis = analyze_heap_from_graph(
+                    request,
+                    &payload.object_graph,
+                    &payload.dominator_tree,
+                )
+                .await?;
+                (analysis, Some(payload.object_graph))
             } else {
-                analyze_heap(request).await?
+                let (analysis, graph, _) = analyze_heap_capturing_graph(request).await?;
+                (analysis, graph)
             };
 
-            evaluate(
+            evaluate_with_graph(
                 &policy,
                 &PolicyInput::Deep(&analysis),
                 requested_mode,
                 object_diff.as_ref(),
+                graph.as_ref(),
             )
         }
         AnalysisMode::Auto => unreachable!("resolved MCP mode should never remain auto"),

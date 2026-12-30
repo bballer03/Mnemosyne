@@ -61,8 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `total_instances` is now `total_object_records`.
 - A `retained_size` policy rule with `scope = "class"` now counts what all
   instances of the class retain, not only its leak suspects. A `class_pattern`
-  matching several classes fails as "not available". The thread report's total
-  retained size no longer counts nested threads twice.
+  matching several classes counts the retained set of all their instances, and
+  the rule's message names them. The thread report's total retained size no
+  longer counts nested threads twice.
 - One object count everywhere: the reachable objects of the object graph, as
   Eclipse MAT counts them. `parse` no longer reports the number of HPROF records
   as the object count; `total_objects` and `delta_objects` are `null` ("not

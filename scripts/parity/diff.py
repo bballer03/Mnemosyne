@@ -472,20 +472,34 @@ def our_counts(report):
     return {name: v[:2] for name, v in our_histogram(report).items()}
 
 
+# (MAT's pattern, the same as a class_pattern): each matches several classes.
+PATTERNS = [(p, "^" + p.replace("$", "\\$") + "$")
+            for p in (r"DumpSet$Node", r"DumpSet.*", r"java\.util\..*", r"java\.lang\..*")]
+
+
 def diff_policy(dump, classes, top_level, leaks):
     """[(rule, MAT, what ci-check sees)] for dominator_root_count, against the
     size of MAT's top level, and a retained_size scope=class rule per class.
-    A scope=leak_suspect rule reads the listed suspect of the class, and is not
+    A scope=class rule with a class_pattern reads MAT's retained set of the
+    pattern. A scope=leak_suspect rule reads the listed suspect of the class, and is not
     available, never 0, for a class that has none."""
     suspects = [(name, max((l["retained_size_bytes"] for l in leaks if l["class_name"] == name),
                            default=None))
                 for name in sorted({name for name, _ in classes} | {l["class_name"] for l in leaks})
                 + ["no.such.Class"]]
+    sets = mat_retained_sets(dump, [mat for mat, _ in PATTERNS])
+    patterns = [(f"p{number}", ours, sum(shallow for _, shallow in table.values()))
+                for number, ((_, ours), table) in enumerate(zip(PATTERNS, sets))]
     policy = dump.parent / "policy.toml"
     policy.write_text("".join(
         f'[[rule]]\nid = "{number}"\npredicate = "retained_size"\nop = "=="\nvalue = {size}\n'
         f'severity = "error"\nmode_requirement = "deep_only"\nscope = "class"\nclass = \'{name}\'\n'
         for number, (name, size) in enumerate(classes))
+        + "".join(
+        f'[[rule]]\nid = "{rule}"\npredicate = "retained_size"\nop = "=="\nvalue = {size}\n'
+        f'severity = "error"\nmode_requirement = "deep_only"\nscope = "class"\n'
+        f'class_pattern = \'{pattern}\'\n'
+        for rule, pattern, size in patterns)
         + "".join(
         f'[[rule]]\nid = "s{number}"\npredicate = "retained_size"\nop = "=="\nvalue = 0\n'
         f'severity = "error"\nmode_requirement = "deep_only"\nscope = "leak_suspect"\n'
@@ -505,6 +519,7 @@ def diff_policy(dump, classes, top_level, leaks):
     unavailable = {v["rule_id"] for v in result["violations"] if "not available" in v["message"]}
     rules = [("top", "dominator_root_count", top_level)]
     rules += [(str(number), name, size) for number, (name, size) in enumerate(classes)]
+    rules += patterns
     rows = [(name, size, actual.get(rule)) for rule, name, size in rules if actual.get(rule) != size]
     for number, (name, size) in enumerate(suspects):
         rule = f"s{number}"

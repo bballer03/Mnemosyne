@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-14, P1-15, P1-16
+**Next three rows:** P1-15, P1-16, P1-17
 **Blocked:** none
 
 ## Last session
+- P1-14 verified: a `class_pattern` retained_size rule over several classes is the retained set of their instances, equal to MAT. `evaluate_with_graph` takes the graph; `evaluate` still works without one (then "not available"). diff.py `PATTERNS`.
+- A background command that ends with `&` inside braces can lose its exit status: use run_in_background for long diff runs.
+- P1-15 is next.
+
+## Before that
 - P1-13 verified, narrowed to CLI parse progress and Ctrl-C (Q62); rest is P1-45 (queries), P1-46 (MCP), P1-47 (UI). A stage reports through `operation::report`/`report_step`; `observe_process` sees every operation. Proof: `scripts/parity/progress.py DUMP`.
 - The browser test is flaky (about half the runs, also without P1-13): `inspect_object failed TypeError: network error`. Run it again; noted on P1-44.
 

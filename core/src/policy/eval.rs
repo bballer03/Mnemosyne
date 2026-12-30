@@ -1,5 +1,6 @@
 use crate::{
-    analysis::LeakSeverity, diff::ObjectDiffReport, AnalysisMode, GcRootKind, ProvenanceKind,
+    analysis::LeakSeverity, diff::ObjectDiffReport, graph::metrics::retained_size_of_classes,
+    hprof::ObjectGraph, AnalysisMode, GcRootKind, ProvenanceKind,
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -19,10 +20,23 @@ use super::{
 /// byte -- the same additive-parameter shape used for `requested_mode`
 /// when deep-only predicates were introduced.
 pub fn evaluate(
+    policy: &super::Policy,
+    input: &PolicyInput<'_>,
+    requested_mode: AnalysisMode,
+    object_diff: Option<&ObjectDiffReport>,
+) -> PolicyResult {
+    evaluate_with_graph(policy, input, requested_mode, object_diff, None)
+}
+
+/// [`evaluate`] with the object graph the input was computed from. A
+/// `retained_size` rule whose `class_pattern` matches several classes needs it:
+/// without it that rule is not available.
+pub fn evaluate_with_graph(
     policy: &Policy,
     input: &PolicyInput<'_>,
     requested_mode: AnalysisMode,
     object_diff: Option<&ObjectDiffReport>,
+    graph: Option<&ObjectGraph>,
 ) -> PolicyResult {
     let mut result = PolicyResult {
         mode_used: input.mode_used(),
@@ -57,7 +71,7 @@ pub fn evaluate(
             continue;
         }
 
-        let Some(outcome) = evaluate_rule(rule, input, object_diff) else {
+        let Some(outcome) = evaluate_rule(rule, input, object_diff, graph) else {
             result.skipped.push(SkippedRule {
                 rule_id: rule.id.clone(),
                 reason: SkipReason::UnsupportedInThisMode,
@@ -88,6 +102,9 @@ pub fn evaluate(
     result
 }
 
+/// How many of the classes a pattern matched a rule's message names.
+const NAMED_CLASSES: usize = 5;
+
 struct RuleOutcome {
     passed: bool,
     actual: Value,
@@ -99,6 +116,7 @@ fn evaluate_rule(
     rule: &super::PolicyRule,
     input: &PolicyInput<'_>,
     object_diff: Option<&ObjectDiffReport>,
+    graph: Option<&ObjectGraph>,
 ) -> Option<RuleOutcome> {
     match rule.predicate {
         Predicate::TotalBytes | Predicate::TotalInstances => {
@@ -215,10 +233,18 @@ fn evaluate_rule(
             };
 
             let actual = match parse_retained_size_scope(rule.scope.as_deref()) {
-                Some(RetainedSizeScope::Class) => match retained_size_for_class(rule, response) {
-                    Ok(actual) => actual,
-                    Err(outcome) => return Some(outcome),
-                },
+                Some(RetainedSizeScope::Class) => {
+                    match retained_size_for_class(rule, response, graph) {
+                        Ok((actual, matched)) => {
+                            let mut outcome = evaluate_numeric(rule, actual);
+                            if let Some(matched) = matched {
+                                outcome.message = format!("{} ({matched})", outcome.message);
+                            }
+                            return Some(outcome);
+                        }
+                        Err(outcome) => return Some(outcome),
+                    }
+                }
                 Some(RetainedSizeScope::LeakSuspect) => {
                     match retained_size_for_leak_suspect(rule, response) {
                         Ok(actual) => actual,
@@ -662,11 +688,14 @@ fn parse_retained_size_scope(scope: Option<&str>) -> Option<RetainedSizeScope> {
     }
 }
 
-/// Retained size of all instances of a class, from the class histogram.
+/// Retained size of all instances of the classes a rule names, and for a
+/// `class_pattern` which classes it matched. One class is read from the class
+/// histogram; several are one set, whose size the graph gives.
 fn retained_size_for_class(
     rule: &super::PolicyRule,
     response: &crate::AnalyzeResponse,
-) -> Result<u64, RuleOutcome> {
+    graph: Option<&ObjectGraph>,
+) -> Result<(u64, Option<String>), RuleOutcome> {
     let regex = match (&rule.class, rule.class_pattern.as_deref()) {
         (Some(_), _) => None,
         (None, Some(pattern)) => Some(Regex::new(pattern).map_err(|err| {
@@ -708,15 +737,30 @@ fn retained_size_for_class(
             }
     });
     let Some(entry) = matched.next() else {
-        return Ok(0);
+        let note = regex.map(|_| "class_pattern matches no class".to_string());
+        return Ok((0, note));
     };
-    // Classes can hold each other's objects, so their sizes do not add up.
-    if matched.next().is_some() {
-        return Err(not_available(
-            "class_pattern matches several classes, whose retained sizes overlap",
-        ));
+    if matched.next().is_none() {
+        let note = regex.map(|_| format!("class_pattern matches {}", entry.key));
+        return Ok((entry.retained_size, note));
     }
-    Ok(entry.retained_size)
+    // Classes can hold each other's objects, so their sizes do not add up.
+    let (Some(graph), Some(regex)) = (graph, regex) else {
+        return Err(not_available(
+            "class_pattern matches several classes, whose retained sizes overlap, \
+             and there is no object graph",
+        ));
+    };
+    let (retained, names) = retained_size_of_classes(graph, |name| regex.is_match(name));
+    let mut note = format!(
+        "retained set of the {} classes class_pattern matches: {}",
+        names.len(),
+        names[..names.len().min(NAMED_CLASSES)].join(", ")
+    );
+    if names.len() > NAMED_CLASSES {
+        note.push_str(&format!(" and {} more", names.len() - NAMED_CLASSES));
+    }
+    Ok((retained, Some(note)))
 }
 
 /// Retained size of the leak suspect a rule names; the largest one for a class.
@@ -1628,6 +1672,72 @@ mod tests {
         assert_eq!(result.violations.len(), 1);
         assert_eq!(result.evaluations[0].actual, serde_json::Value::Null);
         assert!(result.violations[0].message.contains("not available"));
+    }
+
+    #[test]
+    fn evaluate_retained_size_over_several_classes_is_their_retained_set() {
+        use crate::hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectKind};
+
+        // Root 1 holds an `a.A` (2) and an `a.B` (3), which share object 4.
+        let mut graph = ObjectGraph::new(8);
+        for (class_obj_id, name) in [(100, "Root"), (101, "a.A"), (102, "a.B")] {
+            graph.insert_class(ClassInfo {
+                class_obj_id,
+                super_class_id: 0,
+                class_loader_id: 0,
+                instance_size: 0,
+                name: Some(name.into()),
+                instance_fields: Vec::new(),
+                static_references: Vec::new(),
+            });
+        }
+        for (id, class_id, references) in [
+            (1, 100, vec![2, 3]),
+            (2, 101, vec![4]),
+            (3, 102, vec![4]),
+            (4, 100, vec![]),
+        ] {
+            graph.insert_object(HeapObject {
+                id,
+                class_id,
+                shallow_size: 10,
+                references,
+                field_data: Vec::new(),
+                kind: ObjectKind::Instance,
+            });
+        }
+        graph.insert_gc_root(GcRoot {
+            object_id: 1,
+            root_type: GcRootType::StickyClass,
+        });
+        let response = deep_response_with_details(
+            40,
+            4,
+            Vec::new(),
+            vec![
+                histogram_entry("a.A", 1, 10, 10),
+                histogram_entry("a.B", 1, 10, 10),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut rule = numeric_rule("set", Predicate::RetainedSize, Comparison::Lt, 30);
+        rule.mode_requirement = ModeRequirement::DeepOnly;
+        rule.scope = Some("class".into());
+        rule.class_pattern = Some("^a\\.".into());
+
+        let result = evaluate_with_graph(
+            &policy_with_rule(rule),
+            &PolicyInput::Deep(&response),
+            AnalysisMode::Deep,
+            None,
+            Some(&graph),
+        );
+
+        // Both and what they share; neither alone retains object 4.
+        assert_eq!(result.evaluations[0].actual, json!(30_u64));
+        assert!(result.violations[0].message.contains("a.A, a.B"));
     }
 
     #[test]

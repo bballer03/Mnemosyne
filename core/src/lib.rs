@@ -66,8 +66,8 @@ pub use plugin::{
     AnalyzerFinding, AnalyzerPlugin, AnalyzerResult, PluginRegistry, ReportFormatterPlugin,
 };
 pub use policy::{
-    evaluate, Comparison, Evaluation, ModeRequirement, Policy, PolicyInput, PolicyResult,
-    PolicyRule, Predicate, Severity, SkipReason, SkippedRule, Violation,
+    evaluate, evaluate_with_graph, Comparison, Evaluation, ModeRequirement, Policy, PolicyInput,
+    PolicyResult, PolicyRule, Predicate, Severity, SkipReason, SkippedRule, Violation,
 };
 pub use report::{
     render_extra_reports, render_report, render_report_with_plugins, ReportArtifact, ReportRequest,

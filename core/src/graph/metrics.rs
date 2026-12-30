@@ -179,6 +179,33 @@ pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> His
     }
 }
 
+/// Retained size of all instances of the classes `matches` accepts by name, and
+/// those names, sorted: what would become unreachable without any of them.
+pub(crate) fn retained_size_of_classes(
+    graph: &impl Snapshot,
+    matches: impl Fn(&str) -> bool,
+) -> (u64, Vec<String>) {
+    let mut names = Vec::new();
+    let mut matched: HashMap<ClassId, bool> = HashMap::new();
+    let objects = graph.object_ids().0.len() as u32;
+    let groups = (0..objects).map(|number| {
+        let class_id = graph.class_of(number);
+        let member = *matched.entry(class_id).or_insert_with(|| {
+            let name = resolve_histogram_key(graph, class_id, HistogramGroupBy::Class);
+            let member = matches(&name);
+            if member {
+                names.push(name);
+            }
+            member
+        });
+        member.then_some(0)
+    });
+    let retained = retained_by_number(graph, 1, groups)[0];
+    names.sort();
+    names.dedup();
+    (retained, names)
+}
+
 /// Deal with the objects no GC root leads to, and record them in
 /// `graph.unreachable`. By default they are removed, so no later result counts
 /// them. With `keep`, enough of them become roots that all are reachable.
