@@ -26,6 +26,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -840,6 +841,78 @@ def mat_retained_sets(dump, arguments):
     return mat_tables(dump, ["show_retained_set " + argument for argument in arguments])
 
 
+def diff_object_sets(dump, top_level):
+    """[(command, MAT, ours)]: `histogram` and `list_objects` of the same set of
+    objects, given by class names, addresses, an OQL select and the set flags."""
+    addresses = " ".join(hex(a) for a, _ in top_level[:3])
+    threads = '"select * from java.lang.Thread;"'
+    commands = [
+        "histogram",
+        "histogram java.util.AbstractMap",
+        "histogram java.util.AbstractMap -include_subclasses",
+        "histogram java.util.*Map",
+        "histogram java.lang.Object[]",
+        f"histogram {addresses} java.lang.String",
+        f"histogram {threads}",
+        "histogram java.lang.Thread -include_subclasses -include_class_instance",
+        "histogram no.such.Class",
+        f"list_objects {addresses}",
+        f"list_objects {threads}",
+        "list_objects java.lang.Thread -include_subclasses -include_class_instance",
+        "list_objects java.lang.ClassLoader -include_class_instance -include_subclasses",
+        "list_objects java.lang.ClassLoader -include_subclasses -include_loaded_instances",
+        "list_objects no.such.Class",
+    ]
+    out = dump.parent / "set.txt"
+    # Each row of a result stands for its objects: MAT lists the same ones for
+    # the class that the row names.
+    picked = []
+    for command, wanted in (("histogram java.lang.Thread -include_subclasses", None),
+                            ("histogram", "java.lang.Thread")):
+        run([str(BIN), "run", str(dump), *KEEP_OURS, *shlex.split(command)], out)
+        names = [line.split(" | ")[0]
+                 for line in out.read_text().partition("Matched:")[2].splitlines()[1:]]
+        picked += [(command, row, f"list_objects {name}")
+                   for row, name in enumerate(names, 1)
+                   if (name == wanted if wanted else row <= 3)]
+    rows = []
+    for command, row, same in [(c, None, c) for c in commands] + picked:
+        # MAT takes the OQL bare; our language wants the class name quoted.
+        arguments = shlex.split(command.replace(threads, shlex.quote(
+            'SELECT * FROM "java.lang.Thread";')))
+        options = ["--row", str(row)] if row else []
+        run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
+        lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
+        ours = [line.split(" | ") for line in lines]
+        # MAT counts an object twice if two values give it; its list, read by
+        # address, holds the set once.
+        text = mat_query(dump, same.replace(threads, threads[1:-1]))
+        if same.startswith("histogram"):
+            expected, actual = parse_histogram(text), {}
+            for name, objects, shallow in ours:
+                name = java_name(name)
+                before = actual.get(name, (0, 0))
+                actual[name] = (before[0] + int(objects), before[1] + int(shallow))
+        else:
+            expected = {}
+            # A label holds the object's text, which can hold line breaks, so a
+            # record is taken to end at its two sizes.
+            for name, address, shallow, retained in re.findall(
+                    r'^"?([^\n@]+?) @ (0x[0-9a-f]+)[\s\S]*?,(\d+),(\d+),$', text, re.M):
+                # MAT labels an array with its length.
+                name = re.sub(r"\[\d+\]", "[]", name)
+                expected[int(address, 16)] = (name, int(shallow), int(retained))
+            if len(expected) == 0 and csv_rows(text):
+                raise ToolError(f"no object read from MAT's answer to {same!r}")
+            actual = {int(a, 16): (name, int(shallow), int(retained))
+                      for a, name, shallow, retained in ours}
+        if expected != actual:
+            differ = sorted((k for k in expected.keys() | actual.keys()
+                             if expected.get(k) != actual.get(k)), key=str)
+            rows += [(f"{command} (row {row}): {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
+    return rows
+
+
 def diff_referrers(dump, report):
     """[(object, MAT, ours)]: the most referenced objects, how many objects
     reference each and the classes that do so most, as MAT's inbounds give them."""
@@ -1043,6 +1116,7 @@ def compare_dump(source, dump, show):
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
         ("class loaders", None if no_graph else diff_loaders(dump, report)),
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
+        ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),

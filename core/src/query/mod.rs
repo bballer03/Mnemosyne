@@ -1,10 +1,12 @@
 mod executor;
 mod parser;
+mod registry;
 mod synth;
 mod types;
 
 pub use executor::{execute_query, execute_query_statement};
 pub use parser::{parse_query, parse_query_statement};
+pub use registry::{list_set, run_query, FlagSpec, ObjectSet, QuerySpec, QueryTable, Row, QUERIES};
 pub use types::{
     BuiltInField, CellValue, ClassPattern, ComparisonOp, Condition, FieldRef, FromClause,
     LogicalOp, Query, QueryError, QueryParseError, QueryResult, QueryStatement, SelectClause,

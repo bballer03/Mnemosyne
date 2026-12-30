@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q54 (2026-12-30) New command `run` for named queries (P1-38, P1-06)
+**Choice:** P1-07 is split; its first part is built with P1-06. New CLI command
+`mnemosyne run <dump> [--row N] <query> <values and -flags>` with the queries
+`histogram` and `list_objects`. `query` stays OQL. A set of objects is a union:
+an object named by two values counts once (MAT's histogram counts it twice).
+`-retained` waits for P1-37, and the OQL text of a row for P1-39. No existing
+command or output changed.
+**Reason:** an object set cannot be compared with MAT without a command that
+takes one. To undo, revert the commit.
+Answer:
+
 ## Q53 (2026-12-30) Retained set of a set split from P1-04 (P1-37)
 **Choice:** P1-04 is closed with the tree, the retained sizes and the order of
 dominated objects. The exact retained set of several objects, and the lower-bound

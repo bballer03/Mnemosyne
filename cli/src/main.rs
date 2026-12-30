@@ -72,7 +72,7 @@ use mnemosyne_core::{
         render_github_actions_report, render_json_envelope, render_junit_report,
         render_text_report, PolicyRenderContext,
     },
-    query::{execute_query, parse_query, CellValue, QueryError},
+    query::{execute_query, list_set, parse_query, run_query, CellValue, QueryError},
     report::{
         cut_note,
         diff::{render as render_diff_report, Format as DiffRenderFormat},
@@ -129,6 +129,8 @@ enum Commands {
     Inspect(InspectArgs),
     /// Execute an OQL-style query against the heap graph, including retained instance fields on query paths.
     Query(QueryArgs),
+    /// Run a named query (histogram, list_objects) on a set of objects.
+    Run(RunArgs),
     /// Generate AI explanations for a leak candidate.
     Explain(ExplainArgs),
     /// Start a bounded leak-focused chat session.
@@ -360,6 +362,22 @@ struct QueryArgs {
     query: String,
     #[command(flatten)]
     snapshot_flags: SnapshotFlags,
+}
+
+#[derive(Debug, Parser)]
+struct RunArgs {
+    heap: PathBuf,
+    #[command(flatten)]
+    snapshot_flags: SnapshotFlags,
+    /// List the objects that row N (from 1) of the result stands for.
+    #[arg(long, value_name = "N")]
+    row: Option<usize>,
+    /// The query name, then class name patterns, addresses (0x…), OQL
+    /// selects ending in `;` and flags: -include_subclasses,
+    /// -include_class_instance, -include_loaded_instances. Options of
+    /// `run` itself go before the query name.
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
 }
 
 #[derive(Debug, Parser)]
@@ -736,6 +754,7 @@ async fn run() -> Result<()> {
         Commands::GcPath(args) => handle_gc_path(args).await?,
         Commands::Inspect(args) => handle_inspect(args).await?,
         Commands::Query(args) => handle_query(args).await?,
+        Commands::Run(args) => handle_run(args)?,
         Commands::Explain(args) => handle_explain(args, &loaded_config.data).await?,
         Commands::Chat(args) => handle_chat(args, &loaded_config.data).await?,
         Commands::Fix(args) => handle_fix(args, &loaded_config.data).await?,
@@ -1742,6 +1761,46 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         println!("{} result set truncated by LIMIT", bold_label("Note:"));
     }
 
+    Ok(())
+}
+
+fn handle_run(args: RunArgs) -> Result<()> {
+    validate_heap_file(&args.heap)?;
+
+    let pb = start_spinner("Running query...");
+    let (graph, dominator) = match resolve_object_graph(
+        &args.heap,
+        args.snapshot_flags.snapshot.as_deref(),
+        args.snapshot_flags.refresh,
+        ParseOptions {
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+        },
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            if snapshot_exit_code(&err).is_some() {
+                exit_snapshot_with_error(err);
+            }
+            return Err(err)
+                .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
+        }
+    };
+    let mut table =
+        run_query(&args.command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+    if let Some(number) = args.row {
+        let row = number
+            .checked_sub(1)
+            .and_then(|at| table.rows.get(at))
+            .with_context(|| format!("no row {number}: there are {}", table.rows.len()))?;
+        table = list_set(table.objects(&graph, row), &graph, &dominator);
+    }
+    finish_spinner(&pb, "Query complete.");
+
+    println!("{} {}", bold_label("Columns:"), table.columns.join(", "));
+    println!("{} {}", bold_label("Matched:"), table.rows.len());
+    for row in &table.rows {
+        println!("{}", format_query_row(&row.cells));
+    }
     Ok(())
 }
 

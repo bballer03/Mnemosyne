@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-06, P1-07 (split first), P1-08
+**Next three rows:** P1-07, P1-08, P1-09
 **Blocked:** none
 
 ## Last session
+- P1-06 and P1-38 verified: `core/src/query/registry.rs` holds the named queries (`histogram`, `list_objects`), `ObjectSet` and the flags; CLI `run <dump> [--row N] <query> …` (Q54). New harness section "object sets": 18 dumps equal in both modes (450 and 378 sections). Rust 909, clippy (stable and 1.101), fmt pass. No existing output changed, so no UI suite.
+- A new query goes in `QUERIES` and the `Rows` trait there; add its command to `diff_object_sets` in diff.py.
+- P1-07 now means the rest: dominator_tree, generated help, MCP tools, --json schema. P1-37 (retained set) can follow it; P1-39 is new (a row's origin and OQL text).
+
+## Before that
 - P1-04 verified: dominated objects are listed largest first (cache schema 6). The harness section "objects immediately dominated" checks the members and the order through `inspect`. 18 dumps equal in both modes, reopen equal, Rust, session, harness, UI, clippy (stable and 1.101) and fmt pass.
 - New row P1-37 (retained set of a set, Q53): after P1-07.
 - P1-06 has no surface of its own until P1-07 exists: if its proof needs a command, build the first part of P1-07 before it.
