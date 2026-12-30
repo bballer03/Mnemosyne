@@ -5,10 +5,17 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-09, P1-10, P1-11
+**Next three rows:** P1-10, P1-11, P1-12
 **Blocked:** none
 
 ## Last session
+- P1-09 verified: `--sort`, `--filter` and totals on named queries (`Arrange` in registry.rs), MCP the same. 18 dumps equal in both modes, Rust 910, clippy (stable and 1.101), fmt, harness tests, UI pass.
+- Histogram grouping is the new row P1-43 (Q58).
+- MAT headless keeps only the last `-filter`: join several with commas. Its text filter is a case-sensitive search, not a whole match.
+- A full run of both modes with `--jobs 3` each took well under 90 minutes with the new MAT answers; they are cached now.
+- P1-10 (local server) is next.
+
+## Before that
 - P1-08 verified: query columns have a name, type and total flag (`registry.rs`); `QueryTable::page` cuts rows and sums the rest; `expand` opens tree levels; `dominator_tree` has `retained_share`. 18 dumps equal in both modes, Rust, clippy (stable), fmt, harness tests, UI, tauri check pass. Clippy 1.101 was not run.
 - Text, property and composite results are P1-42 (Q57), to build with the first query that gives one.
 - P1-09 next: sort and filter go on `QueryTable` before `page`, using `Column.kind`; totals of all rows next to `more_totals`.

@@ -183,6 +183,153 @@ pub struct QueryTable {
     input: Option<ObjectSet>,
 }
 
+/// How to sort and filter the rows of a result, as the user wrote it.
+#[derive(Debug, Clone, Default)]
+pub struct Arrange {
+    /// `column`, `column:asc` or `column:desc`. Numbers sort descending and
+    /// text ascending, ignoring case, unless the direction is given.
+    pub sort: Option<String>,
+    /// `column=criteria`, at most one for each column.
+    pub filters: Vec<String>,
+}
+
+/// The column `name` stands for: its name, or `#` and its number from 0.
+fn column_at(columns: &[Column], name: &str) -> Result<usize, String> {
+    match name.strip_prefix('#') {
+        Some(number) => number.parse().ok().filter(|&at| at < columns.len()),
+        None => columns.iter().position(|column| column.name == name),
+    }
+    .ok_or_else(|| {
+        let names: Vec<_> = columns.iter().map(|column| column.name).collect();
+        format!("no column '{name}'; there are: {}", names.join(", "))
+    })
+}
+
+/// A cell as a number; `None` if it is not one.
+fn number(cell: &CellValue) -> Option<f64> {
+    match *cell {
+        CellValue::Int(value) => Some(value as f64),
+        CellValue::Share(part, whole) => Some(part as f64 / whole.max(1) as f64),
+        _ => None,
+    }
+}
+
+/// A cell of a text or address column as it is shown.
+fn text(cell: &CellValue) -> String {
+    match cell {
+        CellValue::Str(value) => value.clone(),
+        CellValue::Id(id) => format!("0x{id:08X}"),
+        _ => String::new(),
+    }
+}
+
+/// What one column's values must be.
+enum Filter {
+    /// Found anywhere in the text.
+    Text(Regex),
+    /// From `low` to `high`, both included unless `open`; `invert` keeps the
+    /// numbers outside, and `keep_empty` says what happens to a cell with none.
+    Number {
+        low: f64,
+        high: f64,
+        open: bool,
+        invert: bool,
+        keep_empty: bool,
+    },
+}
+
+impl Filter {
+    /// `n`, `>n`, `>=n`, `<n`, `<=n`, `!=n`, `<>n`, `lo..hi`, `lo..` or
+    /// `..hi`; `!` or `U\` before a number or range inverts it. A share takes a
+    /// fraction, or a percentage ending in `%`.
+    fn parse(kind: ColumnKind, criteria: &str) -> Result<Self, String> {
+        if matches!(kind, ColumnKind::Text | ColumnKind::Address) {
+            return Regex::new(criteria)
+                .map(Self::Text)
+                .map_err(|err| format!("'{criteria}' is not a regular expression: {err}"));
+        }
+        let bad = || format!("'{criteria}' is not a number filter, such as >10, 5..20 or !=0");
+        let value = |written: &str| {
+            let (written, scale) = match written.strip_suffix('%') {
+                Some(percent) if kind == ColumnKind::Share => (percent, 100.0),
+                _ => (written, 1.0),
+            };
+            written
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| n / scale)
+                .ok_or_else(bad)
+        };
+        let mut rest = criteria.trim();
+        let (mut invert, mut keep_empty) = (false, false);
+        if let Some(inner) = rest.strip_prefix("U\\") {
+            (rest, invert) = (inner, true);
+        } else if !rest.starts_with("!=") {
+            if let Some(inner) = rest.strip_prefix('!') {
+                (rest, invert, keep_empty) = (inner, true, true);
+            }
+        }
+        let (mut low, mut high, mut open) = (f64::NEG_INFINITY, f64::INFINITY, false);
+        if let Some(n) = rest.strip_prefix(">=") {
+            low = value(n)?;
+        } else if let Some(n) = rest.strip_prefix("<=") {
+            high = value(n)?;
+        } else if let Some(n) = rest.strip_prefix("!=").or_else(|| rest.strip_prefix("<>")) {
+            low = value(n)?;
+            (high, invert) = (low, !invert);
+        } else if let Some(n) = rest.strip_prefix('>') {
+            (low, open) = (value(n)?, true);
+        } else if let Some(n) = rest.strip_prefix('<') {
+            (high, open) = (value(n)?, true);
+        } else if let Some((from, to)) = rest.split_once("..") {
+            if from.is_empty() && to.is_empty() {
+                return Err(bad());
+            }
+            if !from.is_empty() {
+                low = value(from)?;
+            }
+            if !to.is_empty() {
+                high = value(to)?;
+            }
+        } else {
+            low = value(rest)?;
+            high = low;
+        }
+        Ok(Self::Number {
+            low,
+            high,
+            open,
+            invert,
+            keep_empty,
+        })
+    }
+
+    fn keeps(&self, cell: &CellValue) -> bool {
+        match *self {
+            Self::Text(ref pattern) => pattern.is_match(&text(cell)),
+            Self::Number {
+                low,
+                high,
+                open,
+                invert,
+                keep_empty,
+            } => match number(cell) {
+                Some(n) => {
+                    let inside = if open {
+                        n > low && n < high
+                    } else {
+                        n >= low && n <= high
+                    };
+                    inside != invert
+                }
+                None => keep_empty,
+            },
+        }
+    }
+}
+
 /// Some rows of a table, and what comes after them.
 pub struct Page<'a> {
     pub rows: &'a [Row],
@@ -198,24 +345,97 @@ impl QueryTable {
         let start = offset.min(self.rows.len());
         let end = start.saturating_add(limit).min(self.rows.len());
         let after = &self.rows[end..];
-        let more_totals = self
-            .columns
+        Page {
+            rows: &self.rows[start..end],
+            more: after.len(),
+            more_totals: if after.is_empty() {
+                Vec::new()
+            } else {
+                self.sums(after)
+            },
+        }
+    }
+
+    /// The sums of the totalled columns over all rows.
+    pub fn totals(&self) -> Vec<(&'static str, i64)> {
+        self.sums(&self.rows)
+    }
+
+    fn sums(&self, rows: &[Row]) -> Vec<(&'static str, i64)> {
+        self.columns
             .iter()
             .enumerate()
-            .filter(|(_, column)| column.total && !after.is_empty())
+            .filter(|(_, column)| column.total)
             .map(|(at, column)| {
-                let sum = after.iter().filter_map(|row| match row.cells[at] {
+                let sum = rows.iter().filter_map(|row| match row.cells[at] {
                     CellValue::Int(value) => Some(value),
                     _ => None,
                 });
                 (column.name, sum.sum())
             })
-            .collect();
-        Page {
-            rows: &self.rows[start..end],
-            more: after.len(),
-            more_totals,
+            .collect()
+    }
+
+    /// Drop the rows the filters do not keep and sort the rest. A bad column or
+    /// filter changes nothing.
+    pub fn arrange(&mut self, arrange: &Arrange) -> Result<(), String> {
+        let mut filters: Vec<(usize, Filter)> = Vec::new();
+        for filter in &arrange.filters {
+            let (name, criteria) = filter
+                .split_once('=')
+                .ok_or_else(|| format!("'{filter}' is not column=criteria"))?;
+            let at = column_at(self.columns, name)?;
+            if filters.iter().any(|&(other, _)| other == at) {
+                return Err(format!("two filters for column '{name}'"));
+            }
+            filters.push((at, Filter::parse(self.columns[at].kind, criteria)?));
         }
+        let sort = match &arrange.sort {
+            Some(sort) => {
+                let (name, direction) = match sort.split_once(':') {
+                    Some((name, direction)) => (name, Some(direction)),
+                    None => (sort.as_str(), None),
+                };
+                let at = column_at(self.columns, name)?;
+                let words = matches!(
+                    self.columns[at].kind,
+                    ColumnKind::Text | ColumnKind::Address
+                );
+                let descending = match direction {
+                    Some("asc") => false,
+                    Some("desc") => true,
+                    None => !words,
+                    Some(other) => return Err(format!("'{other}' is not asc or desc")),
+                };
+                Some((at, words, descending))
+            }
+            None => None,
+        };
+
+        self.rows
+            .retain(|row| filters.iter().all(|(at, f)| f.keeps(&row.cells[*at])));
+        // Both sorts are stable, so equal rows stay in the query's order.
+        match sort {
+            Some((at, true, descending)) => {
+                self.rows
+                    .sort_by_cached_key(|row| text(&row.cells[at]).to_lowercase());
+                if descending {
+                    self.rows.reverse();
+                }
+            }
+            Some((at, false, descending)) => self.rows.sort_by(|a, b| {
+                let order = number(&a.cells[at])
+                    .partial_cmp(&number(&b.cells[at]))
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Whether `row` of a tree has rows under it.
@@ -276,9 +496,11 @@ fn row_at(table: &QueryTable, number: usize) -> Result<&Row, String> {
 
 /// The level under a row of a tree. `path` holds one row number (from 1) for
 /// each level, starting at `table`; an empty path leaves the table as it is.
+/// Each level is arranged like `table` was, so row numbers are as shown.
 pub fn expand(
     mut table: QueryTable,
     path: &[usize],
+    arrange: &Arrange,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
@@ -297,6 +519,7 @@ pub fn expand(
             }
             RowOf::Class(_) => Vec::new(),
         };
+        table.arrange(arrange)?;
     }
     Ok(table)
 }
@@ -621,6 +844,42 @@ mod tests {
                 assert!(!flag.help.is_empty(), "-{} has no help", flag.name);
             }
         }
+    }
+
+    #[test]
+    fn number_filters_keep_what_they_say() {
+        let kept = |kind, criteria: &str| {
+            let filter = Filter::parse(kind, criteria).unwrap();
+            [1, 5, 10]
+                .into_iter()
+                .filter(|&n| filter.keeps(&CellValue::Int(n)))
+                .collect::<Vec<_>>()
+        };
+        for (criteria, expected) in [
+            ("5", &[5][..]),
+            (">5", &[10]),
+            (">=5", &[5, 10]),
+            ("<5", &[1]),
+            ("<=5", &[1, 5]),
+            ("!=5", &[1, 10]),
+            ("<>5", &[1, 10]),
+            ("1..5", &[1, 5]),
+            ("5..", &[5, 10]),
+            ("..5", &[1, 5]),
+            ("!5..", &[1]),
+            ("U\\1..5", &[10]),
+        ] {
+            assert_eq!(kept(ColumnKind::Count, criteria), expected, "{criteria}");
+        }
+        for bad in ["", "..", "many", ">", "5%", "1,000", "nan"] {
+            assert!(Filter::parse(ColumnKind::Count, bad).is_err(), "{bad}");
+        }
+        let share = Filter::parse(ColumnKind::Share, ">5%").unwrap();
+        assert!(share.keeps(&CellValue::Share(6, 100)));
+        assert!(!share.keeps(&CellValue::Share(5, 100)));
+        assert!(!share.keeps(&CellValue::Null));
+        let outside = Filter::parse(ColumnKind::Share, "!0..1").unwrap();
+        assert!(outside.keeps(&CellValue::Null));
     }
 
     #[test]

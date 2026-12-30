@@ -534,8 +534,8 @@ each tool's category, columns and parameters.
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
 selects ending in `;`; not for `run_dominator_tree`, required for
 `run_list_objects`); the query's flags as booleans; `row` (list the objects that
-row N of the result stands for); `offset` (default 0) and `limit` (default
-100); `expand` (`run_dominator_tree` only: show the level under a row, one row
+row N of the result stands for); `sort` and `filter` (below); `offset`
+(default 0) and `limit` (default 100); `expand` (`run_dominator_tree` only: show the level under a row, one row
 number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
 parameter is an error.
 
@@ -545,10 +545,28 @@ cells as in `query_heap`. A column is `{ "name", "type", "total" }`: `type` is
 whole]}`), and `total` says that rows can be added up. `total_rows` counts all
 rows. When rows come after the ones returned, `more` holds their number
 (`rows`) and the sums of their totalled columns. A tree result also has
-`has_children`, one boolean for each returned row.
+`has_children`, one boolean for each returned row. `totals` holds the number of
+rows and the sums of the totalled columns over all of them.
 
-`mnemosyne run` takes the same as `--row`, `--expand 2,1`, `--offset` and
-`--limit`; without `--limit` it prints every row.
+`sort` is a column name, with `:asc` or `:desc` if wanted; numbers sort
+descending and text ascending, ignoring case. `filter` is a list of
+`column=criteria`, at most one per column. For a text column the criteria is a
+case-sensitive regular expression found anywhere in the value. For a number
+column it is `n`, `>n`, `>=n`, `<n`, `<=n`, `!=n` (or `<>n`), `lo..hi`, `lo..`
+or `..hi`, ends included; `!` before it keeps the rows outside, and `U\` does
+the same but also drops empty values. A share is a fraction (`>0.05`) or a
+percentage (`>5%`). `#0`, `#1`, … may stand for a column name. Sorting and
+filtering happen before `offset` and `limit`, and apply to every level of a
+tree, so `expand` counts rows as shown. `row` picks from the sorted and
+filtered result; the list it opens is in its own order.
+
+`mnemosyne run` takes the same as `--sort`, `--filter` (repeated), `--row`,
+`--expand 2,1`, `--offset` and `--limit`, all before the query name; without
+`--limit` it prints every row. Its last line is the totals.
+
+```bash
+mnemosyne run heap.hprof --filter 'objects=>1000' --sort class histogram
+```
 
 ## `map_to_code`
 

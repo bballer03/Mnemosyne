@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q58 (2026-12-30) P1-09 split: sort, filter and totals now, histogram grouping later (P1-43)
+**Choice:** P1-09 is sort, filter and totals. Grouping the histogram by
+superclass, class loader or package is the new row P1-43: it needs rows of
+groups that open into classes. Visible changes: `run` has `--sort` and
+`--filter` and ends with a `Total:` line; the MCP query tools have `sort`,
+`filter` and `totals`. As in MAT, a text filter matches anywhere in the value
+and is case-sensitive. Unlike MAT, a bad filter is an error (MAT shows the
+unfiltered table), and `!=` and `..` take no thousands separators. `--row`
+picks from the sorted and filtered rows; the list it opens is not rearranged.
+**Reason:** the row was too big for one step. To undo, revert the commit.
+Answer:
+
 ## Q57 (2026-12-30) P1-08 split: table and tree now, other result kinds with their first query (P1-42)
 **Choice:** P1-08 is typed columns, paging and tree levels. Text, named-property
 and composite results are the new row P1-42: no query gives one yet. Visible

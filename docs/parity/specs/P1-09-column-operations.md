@@ -6,8 +6,9 @@ Labels: **observed** (MAT was run), **derived** (read in MAT source), **inferred
 2. **Input:** any table or tree result (P1-08). **Arguments:** sort column and direction; one filter per column; row limit; for histograms, group by class (default), superclass, class loader or package (derived, `HistogramQuery`).
 3. **Output:** the same columns, fewer or reordered rows, plus a totals row. Groups are a tree: group → classes, with summed counts and sizes.
 4. **Rules** (derived, `Filter`, `TotalsCalculator`):
-   - number column: `n`, `>n`, `>=n`, `<n`, `<=n`, `!=n` or `<>n`, `lo..hi`, `lo..`, `..hi` (ends included). `!lo..hi` inverts and keeps empty cells; `U\lo..hi` inverts and drops them. A percentage column takes percentages
-   - text column: a regular expression over the whole cell
+   - number column: `n`, `>n`, `>=n`, `<n`, `<=n`, `!=n` or `<>n`, `lo..hi`, `lo..`, `..hi` (ends included). `!lo..hi` inverts and keeps empty cells; `U\lo..hi` inverts and drops them. A percentage column takes a fraction, or a number ending in `%` (observed: `>0.05` and `>5%` give the same rows, `>5` none)
+   - text column: a case-sensitive regular expression found anywhere in the cell (observed: `util` matches `java.util.HashMap`)
+   - headless MAT keeps only the last `-filter` option; several filters are one option joined by commas (observed)
    - a bad filter is reported and changes nothing
    - totals sum the numeric columns over all rows that passed, not only the rows shown (inferred). A retained size column is not additive: objects overlap, so its total is left empty unless computed for the whole set (inferred)
    - in the package tree, a class without a package sits at the top level beside packages (observed)

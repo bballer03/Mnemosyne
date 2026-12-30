@@ -21,7 +21,10 @@ use crate::{
         new_session_id, timestamp_now, top_leak_ids, McpSessionStore, PersistedAiSession,
         SessionAnalysisSnapshot, SessionConversationSnapshot, MCP_SESSION_VERSION,
     },
-    query::{execute_query, expand, open_row, parse_query, run_query, Objects, QuerySpec, QUERIES},
+    query::{
+        execute_query, expand, open_row, parse_query, run_query, Arrange, Objects, QuerySpec,
+        QUERIES,
+    },
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     snapshot::{SnapshotPayload, SnapshotStore},
     workflow::{WorkflowKind, WorkflowState, WorkflowStore},
@@ -1839,6 +1842,8 @@ fn query_tools() -> impl Iterator<Item = Value> {
         }));
         params.extend([
             json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for." }),
+            json!({ "name": "sort", "type": "string", "required": false, "description": "A column name, with :asc or :desc if wanted. Numbers sort descending and text ascending by default." }),
+            json!({ "name": "filter", "type": "array<string>", "required": false, "description": "column=criteria, one per column. Text: a regular expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n, lo..hi, lo.., ..hi; ! before it inverts. A share is a fraction or ends in %." }),
             json!({ "name": "offset", "type": "number", "required": false, "default": 0, "description": "Rows to skip." }),
             json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_rows counts them all; more says what comes after." }),
             snapshot_param(),
@@ -1870,6 +1875,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let mut limit = QUERY_ROW_LIMIT;
     let mut offset = 0u64;
     let mut path: Vec<usize> = Vec::new();
+    let mut arrange = Arrange::default();
     let mut command = vec![query.name.to_string()];
     for (name, value) in params {
         match name.as_str() {
@@ -1879,6 +1885,8 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             "row" => row = serde_json::from_value::<Option<usize>>(value)?,
             "limit" => limit = serde_json::from_value(value)?,
             "offset" => offset = serde_json::from_value(value)?,
+            "sort" => arrange.sort = serde_json::from_value(value)?,
+            "filter" => arrange.filters = serde_json::from_value(value)?,
             "expand" if query.tree => path = serde_json::from_value(value)?,
             "objects" if query.objects != Objects::None => {
                 let objects: Vec<String> = serde_json::from_value(value)?;
@@ -1916,7 +1924,8 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         (graph, dominator)
     };
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
-    table = expand(table, &path, &graph, &dominator).map_err(invalid)?;
+    table.arrange(&arrange).map_err(invalid)?;
+    table = expand(table, &path, &arrange, &graph, &dominator).map_err(invalid)?;
     if let Some(number) = row {
         table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
     }
@@ -1925,14 +1934,17 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
     let mut result =
         json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
-    if page.more > 0 {
-        let mut more: serde_json::Map<String, Value> = page
-            .more_totals
+    let summary = |sums: &[(&str, i64)], rows: usize| {
+        let mut map: serde_json::Map<String, Value> = sums
             .iter()
             .map(|&(name, sum)| (name.to_string(), sum.into()))
             .collect();
-        more.insert("rows".into(), page.more.into());
-        result["more"] = more.into();
+        map.insert("rows".into(), rows.into());
+        Value::Object(map)
+    };
+    result["totals"] = summary(&table.totals(), table.rows.len());
+    if page.more > 0 {
+        result["more"] = summary(&page.more_totals, page.more);
     }
     if table.tree {
         result["has_children"] = page

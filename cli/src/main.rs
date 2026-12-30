@@ -73,8 +73,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        execute_query, expand, open_row, parse_query, run_query, CellValue, Objects, QueryError,
-        QUERIES,
+        execute_query, expand, open_row, parse_query, run_query, Arrange, CellValue, Objects,
+        QueryError, QUERIES,
     },
     report::{
         cut_note,
@@ -380,6 +380,15 @@ struct RunArgs {
     /// level, such as `2,1`.
     #[arg(long, value_name = "N,N", value_delimiter = ',')]
     expand: Vec<usize>,
+    /// Sort by a column: numbers descending and text ascending, unless
+    /// `:asc` or `:desc` follows the name.
+    #[arg(long, value_name = "COLUMN[:asc|:desc]")]
+    sort: Option<String>,
+    /// Keep the rows whose column matches, once per column. Text: a regular
+    /// expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n,
+    /// lo..hi, lo.., ..hi; `!` before it inverts.
+    #[arg(long, value_name = "COLUMN=CRITERIA")]
+    filter: Vec<String>,
     /// Skip this many rows.
     #[arg(long, value_name = "N", default_value_t = 0)]
     offset: usize,
@@ -1820,7 +1829,15 @@ fn handle_run(args: RunArgs) -> Result<()> {
     };
     let mut table =
         run_query(&args.command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
-    table = expand(table, &args.expand, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+    let arrange = Arrange {
+        sort: args.sort,
+        filters: args.filter,
+    };
+    table
+        .arrange(&arrange)
+        .map_err(|err| anyhow::anyhow!(err))?;
+    table = expand(table, &args.expand, &arrange, &graph, &dominator)
+        .map_err(|err| anyhow::anyhow!(err))?;
     if let Some(number) = args.row {
         table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     }
@@ -1845,6 +1862,12 @@ fn handle_run(args: RunArgs) -> Result<()> {
             page.more
         );
     }
+    let totals: String = table
+        .totals()
+        .iter()
+        .map(|(name, sum)| format!(", {name} {sum}"))
+        .collect();
+    println!("{} {} rows{totals}", bold_label("Total:"), table.rows.len());
     Ok(())
 }
 

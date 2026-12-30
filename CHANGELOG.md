@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Named query results can be sorted and filtered by column (`run --sort`,
+  `--filter`; MCP `sort`, `filter`) and end with their totals.
 - MCP tools `run_histogram`, `run_list_objects` and `run_dominator_tree`, made
   from the query registry. Each query has a category.
 

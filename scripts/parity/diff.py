@@ -836,9 +836,10 @@ def mat_tables(dump, commands):
     return [parse_histogram(pages[i]) for i in range(len(commands))]
 
 
-def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None):
-    """The rows of `run`, after checking that the query's MCP tool gives the same.
-    A cut list ends with its "Not shown" line."""
+def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
+    """The rows of `run`, after checking that the query's MCP tool gives the same
+    and that the totals are the sums of all rows. A cut list ends with its "Not
+    shown" line."""
     out = dump.parent / "query.txt"
     options = ["--row", str(row)] if row else []
     if expand:
@@ -847,6 +848,10 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None):
         options += ["--offset", str(offset)]
     if limit is not None:
         options += ["--limit", str(limit)]
+    if sort:
+        options += ["--sort", sort]
+    for criteria in filters:
+        options += ["--filter", criteria]
     run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
     lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
     name, *values = arguments
@@ -855,6 +860,10 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None):
         params["expand"] = list(expand)
     if offset:
         params["offset"] = offset
+    if sort:
+        params["sort"] = sort
+    if filters:
+        params["filter"] = list(filters)
     objects = [v for v in values if not v.startswith("-")]
     if objects:
         params["objects"] = objects
@@ -883,11 +892,18 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None):
     if more:
         totals = "".join(f", {c['name']} {more[c['name']]}" for c in result["columns"] if c["total"])
         tool.append(f"Not shown: {more['rows']} more rows{totals}")
+    totals = result["totals"]
+    tool.append(f"Total: {totals['rows']} rows" + "".join(
+        f", {c['name']} {totals[c['name']]}" for c in result["columns"] if c["total"]))
+    if complete := not offset and limit is None:
+        for at, column in enumerate(result["columns"]):
+            if column["total"] and totals[column["name"]] != sum(r[at]["Int"] for r in result["rows"]):
+                raise ToolError(f"run_{name}: the total of {column['name']} is not the sum of its rows")
     # A line of `run` can hold line breaks from a name, so compare the text.
-    complete = not offset and limit is None
-    if (complete and result["total_rows"] != len(tool)) or "\n".join(tool).splitlines() != lines:
+    shown_rows = len(tool) - 1
+    if (complete and result["total_rows"] != shown_rows) or "\n".join(tool).splitlines() != lines:
         raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row} {expand}")
-    return lines
+    return "\n".join(tool[:-1]).splitlines()
 
 
 def diff_dominator_tree(dump):
@@ -962,6 +978,67 @@ def diff_dominator_tree(dump):
         paged += page
     if paged != lines:
         rows.append(("pages", len(lines), len(paged)))
+    return rows
+
+
+# (filters as (column number, criteria), sort column number), the numbers being
+# MAT's. MAT sorts text ascending and numbers descending.
+HISTOGRAM_OPS = [
+    ([(1, ">1000")], 0),
+    ([(1, ">=100")], 1),
+    ([(0, r"java\.util\..*")], 2),
+    ([(0, "util")], None),
+    ([(1, "<=3"), (2, "!=16")], 2),
+    ([(1, "<>1"), (2, "<64")], 1),
+    ([(2, "100..1000")], 0),
+    ([(2, "!100..1000")], 1),
+    ([(1, "U\\10..")], None),
+    ([(1, "..1"), (2, "1000..")], 2),
+    ([(1, "7")], None),
+    ([(0, "no.such.Class")], None),
+]
+TREE_OPS = [
+    ([(1, ">100")], 2),
+    ([(2, "100..10000")], 1),
+    ([(3, ">0.05")], None),
+    ([(3, ">1%")], 1),
+    ([(3, "!..0.01")], 2),
+]
+
+
+def diff_column_ops(dump):
+    """[(options, MAT, ours)]: sorted and filtered results hold MAT's rows in
+    MAT's order of the sort column."""
+    rows = []
+    for query, cases, names in (
+            ("histogram", HISTOGRAM_OPS, ["class", "objects", "shallow_size"]),
+            ("dominator_tree", TREE_OPS, ["class", "shallow_size", "retained_size", "retained_share"])):
+        for filters, sort in cases:
+            # MAT keeps only the last of several -filter options.
+            options = ["-filter=" + ",".join(f"#{at}={criteria}" for at, criteria in filters)]
+            if sort is not None:
+                options.append(f"-sort_column=#{sort}")
+            mat = csv_rows(mat_query(dump, query, options=options))
+            ours = [line.split(" | ") for line in our_rows(
+                dump, [query], filters=[f"{names[at]}={c}" for at, c in filters],
+                sort=None if sort is None else names[sort])]
+            if query == "histogram":
+                expected = [(r[0], int(r[1]), int(r[2])) for r in mat]
+                actual = [(r[0], int(r[1]), int(r[2])) for r in ours]
+                keys = [0, 1, 2]
+            else:
+                expected = [(int(re.search(r" @ (0x[0-9a-f]+)", r[0])[1], 16), int(r[1]), int(r[2]))
+                            for r in mat]
+                actual = [(int(r[0], 16), int(r[2]), int(r[3])) for r in ours]
+                keys = [None, 1, 2]
+            if sorted(expected) != sorted(actual):
+                rows.append((f"{query} {options} rows", sorted(set(expected) - set(actual))[:5],
+                             sorted(set(actual) - set(expected))[:5]))
+            elif sort is not None:
+                at = keys[sort]
+                key = (lambda r: r[at].lower()) if at == 0 else (lambda r: r[at])
+                if [key(r) for r in expected] != [key(r) for r in actual]:
+                    rows.append((f"{query} {options} order", expected[:5], actual[:5]))
     return rows
 
 
@@ -1087,9 +1164,11 @@ def run(command, log):
         raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
 
 
-def mat_query(dump, command, limit=NO_LIMIT):
-    """Run one MAT query and return its CSV."""
-    page, log = ask_mat(dump, command, ["-format=csv", f"-limit={limit}"], "*_Query/**/*.csv")
+def mat_query(dump, command, limit=NO_LIMIT, options=()):
+    """Run one MAT query and return its CSV. `options` are MAT's `-filter=` and
+    `-sort_column=`."""
+    page, log = ask_mat(dump, command, ["-format=csv", f"-limit={limit}", *options],
+                        "*_Query/**/*.csv")
     if page is not None:
         return page
     if NO_ROWS in log:
@@ -1241,6 +1320,7 @@ def compare_dump(source, dump, show):
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("column operations", None if no_graph else diff_column_ops(dump)),
     ]
     sections += [
         ("instance field values", diff_fields(dump, mat)),
