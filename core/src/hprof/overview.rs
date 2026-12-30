@@ -1193,7 +1193,6 @@ mod tests {
             &bytes,
             crate::hprof::ParseOptions {
                 keep_unreachable: true,
-                ..Default::default()
             },
         )
         .expect("deep parser should succeed on the same fixture");

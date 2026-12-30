@@ -58,6 +58,9 @@ pub trait Snapshot {
     fn object_ids(&self) -> ObjectIds;
     /// The objects whose fields or elements hold `id`. Scans every object.
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId>;
+    /// Whether the dump can still be read. Field values and array contents are
+    /// read from it; without it they come back empty.
+    fn values_available(&self) -> bool;
     /// The value of one instance field, `None` if it cannot be read.
     fn field(&self, object: Object<'_>, name: &str) -> Option<FieldValue>;
     /// All instance fields that can be read.
@@ -156,6 +159,10 @@ impl Snapshot for ObjectGraph {
 
     fn referrers(&self, id: ObjectId) -> Vec<ObjectId> {
         ObjectGraph::referrers(self, id)
+    }
+
+    fn values_available(&self) -> bool {
+        self.objects.values_available()
     }
 
     fn field(&self, object: Object<'_>, name: &str) -> Option<FieldValue> {

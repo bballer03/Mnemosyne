@@ -568,8 +568,6 @@ struct FindGcPathParams {
 struct InspectObjectParams {
     heap_path: String,
     object_id: String,
-    #[serde(default)]
-    retain_field_data: bool,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present, inspects against the cached graph instead of parsing
     /// `heap_path`.
@@ -755,8 +753,6 @@ struct OpenSnapshotParams {
 #[derive(Debug, Deserialize)]
 struct SaveSnapshotParams {
     heap_path: String,
-    #[serde(default)]
-    retain_field_data: bool,
 }
 
 /// M18 Slice 18.D: params for the `remove_snapshot` tool.
@@ -887,8 +883,6 @@ struct DiffHeapsParams {
     top_n: usize,
     #[serde(default = "default_diff_object_min_retained")]
     object_diff_min_retained: u64,
-    #[serde(default)]
-    retain_field_data: bool,
     #[serde(default)]
     cross_reference_leaks: bool,
 }
@@ -1325,7 +1319,6 @@ async fn run_ci_check_baseline_diff(
         min_retained_bytes: crate::diff::object::types::DEFAULT_OBJECT_DIFF_MIN_RETAINED_BYTES,
         retained_change_threshold: crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
         top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-        retain_field_data: false,
         cross_reference_leaks: false,
     })
     .await?;
@@ -1504,7 +1497,6 @@ fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
         "heap_sha256": payload.manifest.heap_sha256,
         "object_count": payload.manifest.object_count,
         "total_shallow_size_bytes": total_shallow_size_bytes,
-        "has_field_data": payload.manifest.has_field_data,
         "schema_version": payload.manifest.schema_version,
         "created_at": payload.manifest.created_at,
         "mnemosyne_version": payload.manifest.mnemosyne_version,
@@ -1583,7 +1575,6 @@ fn tool_catalog() -> Value {
                     { "name": "retained_change_threshold", "type": "number", "required": false, "default": 1048576, "description": "Minimum |retained delta| in bytes for inclusion in retained_changed; default 1048576." },
                     { "name": "top_n", "type": "number", "required": false, "default": 50, "description": "Per-section result cap; default 50." },
                     { "name": "object_diff_min_retained", "type": "number", "required": false, "default": 4096, "description": "Skip objects whose retained size is below this floor; default 4096." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "default": false, "description": "Required when identity_strategy='full-fingerprint'." },
                     { "name": "cross_reference_leaks", "type": "boolean", "required": false, "default": false, "description": "Cross-reference added/retained_changed object deltas against after-heap leak suspects (object mode only)." }
                 ],
                 "output_schema": "HeapDiff (existing) extended with optional object_diff: ObjectDiffReport"
@@ -1629,7 +1620,6 @@ fn tool_catalog() -> Value {
                     keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "object_id", "type": "string", "required": true, "description": "Target object identifier, for example 0x1000." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "description": "Populate the fields section with typed instance field values." },
                     snapshot_param()
                 ],
                 "output_schema": "ObjectInspection"
@@ -1714,7 +1704,6 @@ fn tool_catalog() -> Value {
                 "description": "Parse a heap dump and cache its object graph + dominator tree in the configured snapshot store (mirrors `mnemosyne snapshot save`).",
                 "params": [
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump to parse and cache." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "default": false, "description": "When true, instance field values are retained in the cached graph (needed for field-based query_heap)." }
                 ],
                 "output_schema": "SnapshotManifest"
             },
@@ -1846,10 +1835,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let params: SaveSnapshotParams = serde_json::from_value(packet.params)?;
             let graph = crate::hprof::parse_hprof_file_with_options(
                 &params.heap_path,
-                ParseOptions {
-                    retain_field_data: params.retain_field_data,
-                    ..Default::default()
-                },
+                ParseOptions::default(),
             )?;
             let dominator = crate::graph::build_dominator_tree(&graph);
             let store = snapshot_store();
@@ -2162,7 +2148,6 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 min_retained_bytes: params.object_diff_min_retained,
                 retained_change_threshold: params.retained_change_threshold,
                 top_n: params.top_n,
-                retain_field_data: params.retain_field_data,
                 cross_reference_leaks: params.cross_reference_leaks,
             })
             .await?
@@ -2176,9 +2161,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let params: QueryHeapParams = serde_json::from_value(packet.params)?;
             reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
-            // M9 Slice 9.D: same snapshot-backed shape as `inspect_object`
-            // above. Same field-data caveat: a cached snapshot saved without
-            // `retain_field_data` will not retroactively gain field values.
+            // Same snapshot-backed shape as `inspect_object` above.
             let (graph, dominator) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &params.heap_path)?;
@@ -2187,7 +2170,6 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 let graph = crate::hprof::parse_hprof_file_with_options(
                     &params.heap_path,
                     ParseOptions {
-                        retain_field_data: true,
                         keep_unreachable: params.keep_unreachable,
                     },
                 )?;
@@ -2286,13 +2268,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
 
             // M9 Slice 9.D: an explicit `snapshot` key loads the cached
             // `(ObjectGraph, DominatorTree)` pair via `load_checked` instead
-            // of parsing `heap_path`. Note: the cached graph's field data
-            // reflects whatever `retain_field_data` was in effect when the
-            // snapshot was *saved* -- an explicit snapshot key loads exactly
-            // what's there (same "explicit is loud, not silently different"
-            // precedent `SnapshotStore::load_checked`'s doc comment
-            // establishes), it does not force a re-parse just because this
-            // request's `retain_field_data` differs.
+            // of parsing `heap_path`.
             let (graph, dominator) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &params.heap_path)?;
@@ -2301,7 +2277,6 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 let graph = crate::hprof::parse_hprof_file_with_options(
                     &params.heap_path,
                     ParseOptions {
-                        retain_field_data: params.retain_field_data,
                         keep_unreachable: params.keep_unreachable,
                     },
                 )?;
@@ -2310,13 +2285,10 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             };
             let target_id = parse_inspect_object_id(&params.object_id)
                 .ok_or_else(|| inspect_object_id_not_found(&params.object_id, &params.heap_path))?;
-            let inspection = crate::analysis::inspect_object(
-                &graph,
-                Some(&dominator),
-                target_id,
-                params.retain_field_data,
-            )
-            .ok_or_else(|| inspect_object_id_not_found(&params.object_id, &params.heap_path))?;
+            let inspection = crate::analysis::inspect_object(&graph, Some(&dominator), target_id)
+                .ok_or_else(|| {
+                inspect_object_id_not_found(&params.object_id, &params.heap_path)
+            })?;
             Ok(serde_json::to_value(inspection)?)
         }
         "detect_classloader_leaks" => {
@@ -2328,10 +2300,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             // call" rationale as `diff_heaps`.
             let graph = crate::hprof::parse_hprof_file_with_options(
                 &params.heap_path,
-                ParseOptions {
-                    retain_field_data: false,
-                    ..Default::default()
-                },
+                ParseOptions::default(),
             )?;
             let duplicates = detect_duplicate_classes(&graph);
             Ok(serde_json::to_value(duplicates)?)
@@ -2586,19 +2555,14 @@ mod tests {
     /// Parses `heap_file`, builds its dominator tree, and saves it to a
     /// snapshot store rooted at `store_dir` -- returns the manifest
     /// (notably `heap_sha256`, the key every snapshot-backed call below
-    /// uses). `retain_field_data` controls whether the cached graph carries
-    /// instance field values (needed by field-based `query_heap` tests).
+    /// uses).
     fn seed_snapshot(
         store_dir: &std::path::Path,
         heap_file: &std::path::Path,
-        retain_field_data: bool,
     ) -> crate::snapshot::SnapshotManifest {
         let graph = crate::hprof::parse_hprof_file_with_options(
             &heap_file.to_string_lossy(),
-            ParseOptions {
-                retain_field_data,
-                ..Default::default()
-            },
+            ParseOptions::default(),
         )
         .unwrap();
         let dominator = crate::graph::build_dominator_tree(&graph);
@@ -3725,13 +3689,6 @@ mod tests {
                     "description": "Skip objects whose retained size is below this floor; default 4096."
                 },
                 {
-                    "name": "retain_field_data",
-                    "type": "boolean",
-                    "required": false,
-                    "default": false,
-                    "description": "Required when identity_strategy='full-fingerprint'."
-                },
-                {
                     "name": "cross_reference_leaks",
                     "type": "boolean",
                     "required": false,
@@ -3781,7 +3738,6 @@ mod tests {
             retained_change_threshold:
                 crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: false,
         })
         .await
@@ -3842,7 +3798,6 @@ mod tests {
             retained_change_threshold:
                 crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: true,
         })
         .await
@@ -3856,7 +3811,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn diff_heaps_full_fingerprint_without_retain_field_data_returns_error_7() {
+    async fn diff_heaps_full_fingerprint_needs_no_flag() {
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
 
@@ -3870,13 +3825,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.get("success"), Some(&json!(false)));
-        assert_eq!(
-            response
-                .get("error_details")
-                .and_then(|value| value.get("code")),
-            Some(&json!("feature_unavailable_without_field_data"))
-        );
+        assert_eq!(response.get("success"), Some(&json!(true)));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4209,7 +4158,7 @@ mod tests {
     // --- M8 Slice 8.C: `inspect_object` ---
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mcp_inspect_object_returns_correct_shape_without_fields() {
+    async fn mcp_inspect_object_returns_correct_shape() {
         let file = write_fixture();
 
         let result = handle_request(
@@ -4236,13 +4185,13 @@ mod tests {
             Some(&json!([{"object_id": "0x00002000", "class_name": "java.lang.Object"}]))
         );
         assert!(
-            result.get("fields").is_none(),
-            "fields must be omitted when retain_field_data is not set"
+            result.get("fields").is_some(),
+            "fields are read from the dump"
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mcp_inspect_object_retain_field_data_populates_fields() {
+    async fn mcp_inspect_object_accepts_the_old_retain_field_data_param() {
         let file = write_fixture();
 
         let result = handle_request(
@@ -4383,7 +4332,7 @@ mod tests {
             .and_then(Value::as_array)
             .expect("params array");
 
-        for expected in ["heap_path", "object_id", "retain_field_data"] {
+        for expected in ["heap_path", "object_id"] {
             assert!(
                 params
                     .iter()
@@ -4447,14 +4396,13 @@ mod tests {
             .get("params")
             .and_then(Value::as_array)
             .expect("save_snapshot params");
-        for expected in ["heap_path", "retain_field_data"] {
-            assert!(
-                save_params
-                    .iter()
-                    .any(|param| param.get("name") == Some(&json!(expected))),
-                "save_snapshot should advertise the '{expected}' param"
-            );
-        }
+        let expected = "heap_path";
+        assert!(
+            save_params
+                .iter()
+                .any(|param| param.get("name") == Some(&json!(expected))),
+            "save_snapshot should advertise the '{expected}' param"
+        );
 
         let remove_snapshot = tools
             .iter()
@@ -4514,7 +4462,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let result = handle_request(
             RpcRequest {
@@ -4580,8 +4528,8 @@ mod tests {
 
         let file_a = write_fixture();
         let file_b = write_bytes_fixture(&build_diamond_fixture());
-        let manifest_a = seed_snapshot(store_dir.path(), file_a.path(), false);
-        let manifest_b = seed_snapshot(store_dir.path(), file_b.path(), false);
+        let manifest_a = seed_snapshot(store_dir.path(), file_a.path());
+        let manifest_b = seed_snapshot(store_dir.path(), file_b.path());
 
         let result = handle_request(
             RpcRequest {
@@ -4772,7 +4720,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let mut baseline = analyze_heap_result(&file.path().to_string_lossy(), json!({})).await;
         let mut via_snapshot = analyze_heap_result(
@@ -4827,7 +4775,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let mut file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         // Mutate the heap file's bytes after the snapshot was saved (mirrors
         // core::snapshot::tests::load_checked_detects_stale_source).
@@ -4867,7 +4815,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         // A snapshot saved by an older or newer binary.
         let version = crate::snapshot::SNAPSHOT_SCHEMA_VERSION;
@@ -4908,7 +4856,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let baseline = handle_request(
             RpcRequest {
@@ -4980,7 +4928,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let baseline = handle_request(
             RpcRequest {
@@ -5021,10 +4969,10 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        // query_heap always parses with retain_field_data: true, so the
+        // query_heap reads field values from the dump, so the
         // seeded snapshot must carry field data too for the field-based
         // WHERE clause below to match on both paths.
-        let manifest = seed_snapshot(store_dir.path(), file.path(), true);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let query = r#"SELECT @objectId, entries FROM "com.example.BigCache" WHERE entries = 8192"#;
 
@@ -5099,7 +5047,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let result = parse_heap_result(
             &file.path().to_string_lossy(),
@@ -5686,7 +5634,7 @@ mod tests {
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
-        let manifest = seed_snapshot(snapshot_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(snapshot_dir.path(), file.path());
         let policy_toml = "[[rule]]\nid = \"no-runaway-growth\"\npredicate = \"object_growth_threshold\"\nop = \"<=\"\nvalue = 999999999999\nseverity = \"error\"\n";
 
         let result = ci_check_result(
@@ -5741,7 +5689,7 @@ mod tests {
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
-        let manifest = seed_snapshot(snapshot_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(snapshot_dir.path(), file.path());
         let policy_toml = "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = 999999999999\nseverity = \"error\"\n";
 
         let err = ci_check_result(

@@ -57,7 +57,6 @@ pub fn find_gc_path(request: &GcPathRequest) -> CoreResult<GcPathResult> {
     let graph = parse_hprof_file_with_options(
         &request.heap_path,
         ParseOptions {
-            retain_field_data: true,
             keep_unreachable: request.keep_unreachable,
         },
     )?;
@@ -301,7 +300,6 @@ pub fn find_all_gc_paths(request: &AllPathsRequest) -> CoreResult<GcPathResult> 
     let graph = parse_hprof_file_with_options(
         &request.heap_path,
         ParseOptions {
-            retain_field_data: true,
             keep_unreachable: request.keep_unreachable,
         },
     )?;

@@ -48,7 +48,7 @@ Evidence: `mcp_ci_check_object_growth_with_baseline_evaluates_instead_of_skippin
 {"id":1,"method":"save_snapshot","params":{"heap_path":"<heap>"}}
 ```
 
-Response includes `heap_sha256` (`<snapshot-key>`), `object_count`, and `has_field_data`. Evidence: `mcp_save_snapshot_open_list_remove_lifecycle_with_synthetic_heap`.
+Response includes `heap_sha256` (`<snapshot-key>`), and `object_count`. Evidence: `mcp_save_snapshot_open_list_remove_lifecycle_with_synthetic_heap`.
 
 ### 2b. `diff_heaps`
 

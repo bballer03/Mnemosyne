@@ -65,11 +65,8 @@ pub struct ArrayReport {
 
 /// Detect duplicate-content primitive arrays in `graph`.
 ///
-/// Requires the heap to have been parsed with field data retained (the
-/// same `retain_field_data` precondition `analyze_strings` has for its
-/// backing-array reads) -- arrays whose `field_data` is empty are counted
-/// in `total_arrays` but excluded from grouping, since their content
-/// cannot be verified as identical rather than merely uninspected.
+/// Contents are read from the dump. An array whose content cannot be read is
+/// counted in `total_arrays` but not grouped.
 pub fn analyze_duplicate_arrays(graph: &impl Snapshot, min_duplicate_count: usize) -> ArrayReport {
     let mut total_arrays = 0usize;
     // Key: (element_type, length, content_hash) -> (count, max shallow_size seen).

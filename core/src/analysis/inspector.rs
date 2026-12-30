@@ -6,14 +6,13 @@
 //! `DominatorTree` accessors (`get_object` / `get_references` /
 //! `get_referrers` / `immediate_dominator` / `dominated_by` /
 //! `retained_size`) plus the existing typed field reader
-//! (`read_all_fields`), gated by `retain_field_data` — the same opt-in
-//! discipline already used by the string/collection analyzers. No new
+//! (`read_all_fields`). No new
 //! graph-walking algorithms are introduced here. See
 //! `docs/archive/design/milestone-8-reachability-references.md` §6/§10 (Slice 8.C).
 
 use crate::analysis::string_analysis::extract_string_value;
 use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
-use crate::hprof::{FieldValue, ObjectId};
+use crate::hprof::{FieldValue, ObjectId, ObjectKind, DUMP_UNAVAILABLE};
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 
@@ -51,12 +50,12 @@ pub struct ObjectInspection {
     pub class_name: String,
     pub shallow_size: u64,
     pub retained_size: Option<u64>,
-    /// `Some(...)` only when `retain_field_data` was requested AND the
-    /// graph actually retained field data for this object (i.e. the heap
-    /// was parsed with `ParseOptions { retain_field_data: true }` and this
-    /// object has non-empty `field_data`).
+    /// The field values of an instance that has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldValueEntry>>,
+    /// Why `fields` cannot be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields_unavailable: Option<String>,
     pub references_out: Vec<ObjectRef>,
     pub referrers_in: Vec<ObjectRef>,
     pub dominator_parent: Option<ObjectRef>,
@@ -64,7 +63,7 @@ pub struct ObjectInspection {
 }
 
 /// Inspect a single object: identity/size, refs in/out, dominator context,
-/// and (opt-in) typed field values.
+/// and typed field values.
 ///
 /// Returns `None` when `object_id` does not exist in `graph` — callers map
 /// that to the "object id not found" error, reusing the same exit
@@ -79,7 +78,6 @@ pub fn inspect_object(
     graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     object_id: ObjectId,
-    retain_field_data: bool,
 ) -> Option<ObjectInspection> {
     let object = graph.object(object_id)?;
     let id_size = graph.identifier_size() as usize;
@@ -122,7 +120,10 @@ pub fn inspect_object(
         None => (None, Vec::new(), None),
     };
 
-    let fields = (retain_field_data && !object.field_data().is_empty()).then(|| {
+    let instance = object.kind() == ObjectKind::Instance;
+    let fields_unavailable =
+        (instance && !graph.values_available()).then(|| DUMP_UNAVAILABLE.to_string());
+    let fields = (instance && !object.field_data().is_empty()).then(|| {
         graph
             .fields(object)
             .into_iter()
@@ -143,6 +144,7 @@ pub fn inspect_object(
         shallow_size: object.shallow_size(),
         retained_size,
         fields,
+        fields_unavailable,
         references_out,
         referrers_in,
         dominator_parent,
@@ -315,7 +317,7 @@ mod tests {
         let dominator = build_dominator_tree(&graph);
 
         let inspection =
-            inspect_object(&graph, Some(&dominator), 2, false).expect("object 2 must be found");
+            inspect_object(&graph, Some(&dominator), 2).expect("object 2 must be found");
 
         assert_eq!(inspection.object_id, "0x0000000000000002");
         assert_eq!(inspection.class_name, "com.example.Middle");
@@ -329,7 +331,7 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        let inspection = inspect_object(&graph, Some(&dominator), 2, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 2).unwrap();
 
         assert_eq!(
             inspection.references_out,
@@ -352,7 +354,7 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        let inspection = inspect_object(&graph, Some(&dominator), 2, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 2).unwrap();
 
         assert_eq!(
             inspection.dominator_parent,
@@ -377,7 +379,7 @@ mod tests {
 
         // Object 1 is itself a GC root: its immediate dominator is the
         // virtual super-root, which is not a real object.
-        let inspection = inspect_object(&graph, Some(&dominator), 1, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 1).unwrap();
 
         assert_eq!(inspection.dominator_parent, None);
     }
@@ -386,7 +388,7 @@ mod tests {
     fn no_dominator_tree_yields_none_retained_size_and_empty_dominator_data() {
         let graph = build_chain_graph();
 
-        let inspection = inspect_object(&graph, None, 2, false).unwrap();
+        let inspection = inspect_object(&graph, None, 2).unwrap();
 
         assert_eq!(inspection.retained_size, None);
         assert_eq!(inspection.dominator_parent, None);
@@ -398,41 +400,20 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF, false).is_none());
+        assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF).is_none());
     }
 
     #[test]
-    fn retain_field_data_false_leaves_fields_none_even_with_data_present() {
-        let mut graph = ObjectGraph::new(8);
-        add_class(
-            &mut graph,
-            100,
-            "com.example.Holder",
-            vec![("count", field_types::INT)],
-        );
-        let mut field_bytes = Vec::new();
-        field_bytes.extend_from_slice(&42i32.to_be_bytes());
-        add_object_with_fields(&mut graph, 1, 100, 16, &[], field_bytes);
-
-        let inspection = inspect_object(&graph, None, 1, false).unwrap();
-
-        assert_eq!(inspection.fields, None);
-    }
-
-    #[test]
-    fn retain_field_data_true_but_no_data_retained_leaves_fields_none() {
+    fn an_instance_without_data_has_no_fields() {
         let graph = build_chain_graph();
 
-        // Object 2's class has no declared fields and field_data is empty
-        // (built via `add_object`, not `add_object_with_fields`) — this is
-        // the "parsed without retain_field_data" case.
-        let inspection = inspect_object(&graph, None, 2, true).unwrap();
+        let inspection = inspect_object(&graph, None, 2).unwrap();
 
         assert_eq!(inspection.fields, None);
     }
 
     #[test]
-    fn retain_field_data_true_populates_primitive_and_object_ref_fields() {
+    fn populates_primitive_and_object_ref_fields() {
         let mut graph = ObjectGraph::new(8);
         add_class(
             &mut graph,
@@ -448,7 +429,7 @@ mod tests {
         field_bytes.extend_from_slice(&2u64.to_be_bytes());
         add_object_with_fields(&mut graph, 1, 100, 24, &[2], field_bytes);
 
-        let inspection = inspect_object(&graph, None, 1, true).unwrap();
+        let inspection = inspect_object(&graph, None, 1).unwrap();
 
         let fields = inspection.fields.expect("fields must be populated");
         assert_eq!(fields.len(), 2);
@@ -461,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn retain_field_data_true_resolves_string_field_content() {
+    fn resolves_string_field_content() {
         let mut graph = ObjectGraph::new(8);
         add_class(
             &mut graph,
@@ -500,7 +481,7 @@ mod tests {
         label_field_bytes.extend_from_slice(&2u64.to_be_bytes());
         add_object_with_fields(&mut graph, 1, 100, 8, &[2], label_field_bytes);
 
-        let inspection = inspect_object(&graph, None, 1, true).unwrap();
+        let inspection = inspect_object(&graph, None, 1).unwrap();
 
         let fields = inspection.fields.expect("fields must be populated");
         assert_eq!(fields.len(), 1);

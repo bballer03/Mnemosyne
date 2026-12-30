@@ -424,15 +424,9 @@ async fn analyze_heap_internal(
     };
     let mut summary = parse_heap(&parse_job)?;
     ensure_not_cancelled(observer)?;
-    let retain_field_data = request.enable_strings
-        || request.enable_collections
-        || request.enable_threads
-        || request.enable_duplicate_arrays;
-
     // Attempt graph-backed analysis
     let dominator_result = try_build_dominator_controlled(
         &request.heap_path,
-        retain_field_data,
         request.keep_unreachable,
         observer,
         start,
@@ -887,8 +881,8 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
     let mut before_summary = parse_heap(&before_job)?;
     let mut after_summary = parse_heap(&after_job)?;
 
-    let before_graph = try_build_dominator(before_path, false);
-    let after_graph = try_build_dominator(after_path, false);
+    let before_graph = try_build_dominator(before_path);
+    let after_graph = try_build_dominator(after_path);
     if let Some((graph, dom)) = &before_graph {
         set_graph_totals(&mut before_summary, graph, dom);
     }
@@ -936,7 +930,6 @@ pub async fn detect_leaks_with_graph(
 
     let built = try_build_dominator_controlled(
         heap_path,
-        false,
         keep_unreachable,
         &NoopOperationObserver,
         Instant::now(),
@@ -1002,24 +995,14 @@ impl LeakDetectionOptions {
 
 /// Attempt to parse the HPROF file into an object graph and build a dominator tree.
 /// Returns None if parsing fails (graceful fallback to heuristic path).
-pub(crate) fn try_build_dominator(
-    heap_path: &str,
-    retain_field_data: bool,
-) -> Option<(ObjectGraph, DominatorTree)> {
-    try_build_dominator_controlled(
-        heap_path,
-        retain_field_data,
-        false,
-        &NoopOperationObserver,
-        Instant::now(),
-    )
-    .expect("the no-op observer cannot cancel graph construction")
-    .ok()
+pub(crate) fn try_build_dominator(heap_path: &str) -> Option<(ObjectGraph, DominatorTree)> {
+    try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())
+        .expect("the no-op observer cannot cancel graph construction")
+        .ok()
 }
 
 fn try_build_dominator_controlled(
     heap_path: &str,
-    retain_field_data: bool,
     keep_unreachable: bool,
     observer: &dyn OperationObserver,
     started: Instant,
@@ -1027,10 +1010,7 @@ fn try_build_dominator_controlled(
     let empty = || Ok(Err("the dump holds no objects".to_string()));
     match parse_hprof_file_with_options_controlled(
         heap_path,
-        ParseOptions {
-            retain_field_data,
-            keep_unreachable,
-        },
+        ParseOptions { keep_unreachable },
         observer,
     ) {
         Ok(graph) => {

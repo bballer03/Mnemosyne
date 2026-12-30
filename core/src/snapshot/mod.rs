@@ -86,18 +86,20 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::hprof::values::{self, Values};
 use crate::{
     errors::{CoreError, CoreResult},
     graph::DominatorTree,
     hprof::ObjectGraph,
     mcp::session::{replace_session_file, timestamp_now},
 };
+use std::path::Path;
 
 /// Snapshot payload schema version. Bump this whenever the serialized shape
 /// of `ObjectGraph`/`DominatorTree` (or `SnapshotPayload` itself) changes in
 /// a wire-incompatible way. `mnemosyne_version` is informational only --
 /// `schema_version` is the enforced compatibility contract.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 5;
 
 /// Hash of the parser, graph and snapshot source this binary was built from
 /// (see `build.rs`). A snapshot written by other code may hold wrong numbers,
@@ -123,9 +125,6 @@ pub struct SnapshotManifest {
     pub created_at: String,
     pub mnemosyne_version: String,
     pub object_count: usize,
-    /// True when any object in the graph carries non-empty `field_data`,
-    /// i.e. the graph was parsed with `ParseOptions { retain_field_data: true }`.
-    pub has_field_data: bool,
     /// Which parser and graph code wrote this snapshot. Empty in snapshots
     /// written before it was recorded.
     #[serde(default)]
@@ -198,8 +197,6 @@ impl SnapshotStore {
             created_at: timestamp_now(),
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
             object_count: dominator.node_count(),
-            // Not by walking the objects: that reads every column back.
-            has_field_data: graph.objects.has_field_data(),
             engine_fingerprint: ENGINE_FINGERPRINT.to_string(),
         };
 
@@ -266,8 +263,9 @@ impl SnapshotStore {
     /// exactly the distinction the design doc's exit-code table (§7, codes
     /// 11/12) requires for explicit `--snapshot` usage.
     pub fn load_checked(&self, key: &str, heap_path: &str) -> CoreResult<SnapshotPayload> {
-        let payload = self.load(key)?;
+        let mut payload = self.load(key)?;
 
+        let stamp = values::stamp(Path::new(heap_path));
         let current_sha256 = sha256_of_file(heap_path)?;
         if payload.manifest.heap_sha256 != current_sha256 {
             return Err(snapshot_error(
@@ -277,6 +275,7 @@ impl SnapshotStore {
                 ),
             ));
         }
+        payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp);
 
         Ok(payload)
     }
@@ -499,7 +498,6 @@ mod tests {
 
         assert_eq!(manifest.schema_version, SNAPSHOT_SCHEMA_VERSION);
         assert_eq!(manifest.object_count, 2);
-        assert!(!manifest.has_field_data);
 
         let loaded = store.load(&manifest.heap_sha256).unwrap();
         assert_eq!(loaded.manifest.heap_sha256, manifest.heap_sha256);

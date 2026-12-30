@@ -182,7 +182,7 @@ def diff_fields(dump, classes):
             with open(out, "w") as stdout:
                 status = subprocess.run(
                     [str(BIN), "inspect", str(dump), "--object-id", address,
-                     "--retain-field-data", "--format", "json", *KEEP_OURS],
+                     "--format", "json", *KEEP_OURS],
                     stdout=stdout, stderr=subprocess.PIPE, text=True)
             if status.returncode:
                 rows.append((f"{name} {address}", "found", status.stderr.strip()[-200:]))

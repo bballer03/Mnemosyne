@@ -23,7 +23,6 @@ pub struct DiffRequest {
     pub min_retained_bytes: u64,
     pub retained_change_threshold: u64,
     pub top_n: usize,
-    pub retain_field_data: bool,
     /// Leak-progression cross-reference (M10-B, opt-in, default `false`):
     /// when `true` and `mode` is `Object`, `run_diff` additionally calls
     /// `detect_leaks()` on the after-heap and annotates `added`/
@@ -45,7 +44,6 @@ impl DiffRequest {
             min_retained_bytes: object::types::DEFAULT_OBJECT_DIFF_MIN_RETAINED_BYTES,
             retained_change_threshold: object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: false,
         }
     }
@@ -67,20 +65,10 @@ pub async fn run_diff(request: DiffRequest) -> CoreResult<DiffResult> {
 }
 
 async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
-    if request.identity_strategy == IdentityStrategy::FullFingerprint && !request.retain_field_data
-    {
-        return Err(diff_feature_unavailable(
-            "feature_unavailable_without_field_data",
-            "full-fingerprint requires --retain-field-data",
-        ));
-    }
-
     let mut diff = build_heap_diff_summary(&request.before_path, &request.after_path)?;
 
-    let (before_graph, before_dom) =
-        load_object_diff_graph(&request.before_path, request.retain_field_data)?;
-    let (after_graph, after_dom) =
-        load_object_diff_graph(&request.after_path, request.retain_field_data)?;
+    let (before_graph, before_dom) = load_object_diff_graph(&request.before_path)?;
+    let (after_graph, after_dom) = load_object_diff_graph(&request.after_path)?;
 
     diff.delta_objects = crate::analysis::engine::object_delta(
         Some(before_dom.node_count() as u64),
@@ -157,15 +145,8 @@ fn build_heap_diff_summary(before_path: &str, after_path: &str) -> CoreResult<He
 
 fn load_object_diff_graph(
     heap_path: &str,
-    retain_field_data: bool,
 ) -> CoreResult<(crate::hprof::ObjectGraph, crate::graph::DominatorTree)> {
-    let graph = parse_hprof_file_with_options(
-        heap_path,
-        ParseOptions {
-            retain_field_data,
-            ..Default::default()
-        },
-    )?;
+    let graph = parse_hprof_file_with_options(heap_path, ParseOptions::default())?;
     if graph.object_count() == 0 {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",

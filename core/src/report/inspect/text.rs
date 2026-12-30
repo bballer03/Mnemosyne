@@ -48,8 +48,11 @@ pub fn render_text(inspection: &ObjectInspection) -> String {
         join_or_none(&inspection.referrers_in)
     );
 
+    if let Some(reason) = &inspection.fields_unavailable {
+        let _ = writeln!(out, "  Fields: {reason}");
+    }
     if let Some(fields) = &inspection.fields {
-        let _ = writeln!(out, "  Fields (--retain-field-data only):");
+        let _ = writeln!(out, "  Fields:");
         for field in fields {
             let _ = writeln!(
                 out,
@@ -101,6 +104,7 @@ mod tests {
                 type_name: "com.example.Key".into(),
                 value: "0x00002000".into(),
             }]),
+            fields_unavailable: None,
             references_out: vec![obj_ref("0x00003000", "java.lang.String")],
             referrers_in: vec![obj_ref("0x00004000", "com.example.Cache")],
             dominator_parent: Some(obj_ref("0x00004000", "com.example.Cache")),
@@ -122,7 +126,7 @@ mod tests {
         assert!(text.contains("Dominator children: 2"));
         assert!(text.contains("References out (1): 0x00003000 (java.lang.String)"));
         assert!(text.contains("Referrers in (1): 0x00004000 (com.example.Cache)"));
-        assert!(text.contains("Fields (--retain-field-data only):"));
+        assert!(text.contains("Fields:"));
         assert!(text.contains("key: com.example.Key = 0x00002000"));
     }
 
@@ -144,6 +148,7 @@ mod tests {
             shallow_size: 8,
             retained_size: None,
             fields: None,
+            fields_unavailable: None,
             references_out: Vec::new(),
             referrers_in: Vec::new(),
             dominator_parent: None,

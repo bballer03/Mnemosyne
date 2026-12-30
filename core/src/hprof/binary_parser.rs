@@ -8,6 +8,7 @@ use super::object_graph::{
     LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
 };
 use super::tags::*;
+use super::values::{self, Values};
 use crate::errors::{CoreError, CoreResult};
 use crate::graph::metrics::handle_unreachable;
 use crate::hprof::java_class_name;
@@ -18,6 +19,7 @@ use byteorder::{BigEndian, ReadBytesExt};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
@@ -34,7 +36,6 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 
 #[derive(Debug, Clone, Default)]
 pub struct ParseOptions {
-    pub retain_field_data: bool,
     /// Keep the objects no GC root leads to, instead of removing them.
     pub keep_unreachable: bool,
 }
@@ -64,7 +65,9 @@ pub fn parse_hprof_with_options_controlled(
     observer: &dyn OperationObserver,
 ) -> CoreResult<ObjectGraph> {
     let mut cursor = Cursor::new(data);
-    parse_hprof_reader(&mut cursor, options, observer, data.len() as u64)
+    let mut graph = parse_hprof_reader(&mut cursor, options, observer, data.len() as u64)?;
+    graph.objects.values = Values::memory(data);
+    Ok(graph)
 }
 
 /// Parse an HPROF file into an [`ObjectGraph`].
@@ -91,10 +94,14 @@ pub fn parse_hprof_file_with_options_controlled(
     options: ParseOptions,
     observer: &dyn OperationObserver,
 ) -> CoreResult<ObjectGraph> {
+    // Before reading, so that a later change to the file is seen.
+    let stamp = values::stamp(Path::new(path));
     let file = File::open(path)?;
     let total_bytes = file.metadata()?.len();
     let mut reader = BufReader::new(file);
-    parse_hprof_reader(&mut reader, options, observer, total_bytes)
+    let mut graph = parse_hprof_reader(&mut reader, options, observer, total_bytes)?;
+    graph.objects.values = Values::file(Path::new(path), stamp);
+    Ok(graph)
 }
 
 // ── Internal parser state ──────────────────────────────────────────
@@ -119,7 +126,6 @@ struct ParserState {
     raw_classes: HashMap<ClassId, RawClassInfo>,
     /// Cache of fully-resolved field layouts, in instance dump order.
     layout_cache: HashMap<ClassId, Vec<RawFieldDescriptor>>,
-    retain_field_data: bool,
     /// Address and uncompressed end of the last object array read.
     previous_array: (ObjectId, u64),
     /// The JVM stored references in 4 bytes although ids take 8.
@@ -222,7 +228,6 @@ fn parse_hprof_reader<R: Read>(
         graph: ObjectGraph::new(id_size),
         raw_classes: HashMap::new(),
         layout_cache: HashMap::new(),
-        retain_field_data: options.retain_field_data,
         previous_array: (0, 0),
         compressed_oops: false,
         pending_instances: Vec::new(),
@@ -692,9 +697,6 @@ fn parse_instance_dump<R: Read>(
         state.pending_instances.push((object_id, data.clone()));
     }
 
-    if state.retain_field_data {
-        state.graph.objects.push_data(&data);
-    }
     state.scratch = data;
 
     state.graph.objects.push(
@@ -808,18 +810,7 @@ fn parse_prim_array_dump<R: Read>(
 
     let elem_width = field_value_size(element_type, id_size).unwrap_or(0) as u64;
     let total_data = num_elements as u64 * elem_width;
-    let retain_data =
-        state.retain_field_data && matches!(element_type, field_types::BYTE | field_types::CHAR);
-    if retain_data {
-        let mut data = std::mem::take(&mut state.scratch);
-        data.clear();
-        data.resize(total_data as usize, 0);
-        reader.read_exact(&mut data)?;
-        state.graph.objects.push_data(&data);
-        state.scratch = data;
-    } else {
-        skip_bytes(reader, total_data)?;
-    }
+    skip_bytes(reader, total_data)?;
 
     state.graph.objects.push(
         array_id,
@@ -1165,7 +1156,6 @@ mod tests {
             data,
             ParseOptions {
                 keep_unreachable: true,
-                ..Default::default()
             },
         )
     }
@@ -1239,7 +1229,6 @@ mod tests {
 
         let options = ParseOptions {
             keep_unreachable: true,
-            ..Default::default()
         };
         let controlled = parse_hprof_with_options_controlled(&data, options, &observer)
             .expect("controlled parse should succeed");
@@ -1420,7 +1409,6 @@ mod tests {
 
         let options = ParseOptions {
             keep_unreachable: true,
-            ..ParseOptions::default()
         };
         let graph = parse_hprof_with_options(&builder.build(), options).unwrap();
 
@@ -1504,18 +1492,7 @@ mod tests {
         assert_eq!(obj1.class_id, 0x200);
         assert_eq!(obj1.kind, ObjectKind::Instance);
         assert_eq!(obj1.references().collect::<Vec<_>>(), vec![0x2002]);
-        assert!(obj1.field_data.is_empty());
-
-        let graph = parse_hprof_with_options(
-            &data,
-            ParseOptions {
-                retain_field_data: true,
-                keep_unreachable: true,
-            },
-        )
-        .expect("parse should succeed");
-        let obj1 = graph.objects.get(&0x2001).expect("0x2001 should exist");
-        assert_eq!(obj1.field_data, encode_node_instance(0x2002, 42));
+        assert_eq!(obj1.field_data(), encode_node_instance(0x2002, 42));
 
         // 0x2002: next=0x2003
         let obj2 = graph.objects.get(&0x2002).expect("0x2002 should exist");
@@ -1547,7 +1524,6 @@ mod tests {
         let graph = parse_hprof_with_options(
             &builder.build(),
             ParseOptions {
-                retain_field_data: true,
                 keep_unreachable: true,
             },
         )
@@ -1589,11 +1565,11 @@ mod tests {
             }
         );
         assert!(arr.references().next().is_none());
-        assert!(arr.field_data.is_empty());
+        assert_eq!(arr.field_data().len(), 12);
     }
 
     #[test]
-    fn test_parse_small_byte_array_retains_field_data() {
+    fn test_parse_small_byte_array_is_read_from_the_dump() {
         let mut builder = HprofBuilder::new(8);
         let mut heap = HeapDumpBuilder::new(8);
         heap.add_prim_array_dump_bytes(0x5000, b"hello");
@@ -1602,18 +1578,17 @@ mod tests {
         let graph = parse_hprof_with_options(
             &builder.build(),
             ParseOptions {
-                retain_field_data: true,
                 keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
         let array = graph.objects.get(&0x5000).expect("byte array should exist");
 
-        assert_eq!(array.field_data, b"hello");
+        assert_eq!(array.field_data(), b"hello");
     }
 
     #[test]
-    fn test_parse_small_char_array_retains_field_data() {
+    fn test_parse_small_char_array_is_read_from_the_dump() {
         let mut builder = HprofBuilder::new(8);
         let mut heap = HeapDumpBuilder::new(8);
         heap.add_prim_array_dump_chars(0x5002, &[b'H' as u16, b'i' as u16]);
@@ -1622,14 +1597,13 @@ mod tests {
         let graph = parse_hprof_with_options(
             &builder.build(),
             ParseOptions {
-                retain_field_data: true,
                 keep_unreachable: true,
             },
         )
         .expect("parse should succeed");
         let array = graph.objects.get(&0x5002).expect("char array should exist");
 
-        assert_eq!(array.field_data, vec![0, b'H', 0, b'i']);
+        assert_eq!(array.field_data(), vec![0, b'H', 0, b'i']);
     }
 
     #[test]
@@ -1645,23 +1619,6 @@ mod tests {
 
             assert_eq!(graph.utf16_big_endian, big_endian);
         }
-    }
-
-    #[test]
-    fn test_parse_defaults_to_not_retaining_field_data() {
-        let data = build_simple_fixture();
-        let graph = parse_hprof(&data).expect("parse should succeed");
-        let instance = graph.objects.get(&0x2001).expect("instance should exist");
-        assert!(instance.field_data.is_empty());
-
-        let mut builder = HprofBuilder::new(8);
-        let mut heap = HeapDumpBuilder::new(8);
-        heap.add_prim_array_dump_bytes(0x5000, b"hello");
-        builder.add_heap_dump(heap.build());
-
-        let graph = parse_hprof(&builder.build()).expect("parse should succeed");
-        let array = graph.objects.get(&0x5000).expect("byte array should exist");
-        assert!(array.field_data.is_empty());
     }
 
     #[test]

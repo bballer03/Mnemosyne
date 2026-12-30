@@ -578,7 +578,6 @@ fn realistic_dump_pair_object_diff_finishes_within_budget() {
         min_retained_bytes: 4 * 1024,
         retained_change_threshold: 1_048_576,
         top_n: 50,
-        retain_field_data: false,
         cross_reference_leaks: false,
     };
 

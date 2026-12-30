@@ -22,6 +22,7 @@ mod tests {
                 type_name: "com.example.Key".into(),
                 value: "0x00002000".into(),
             }]),
+            fields_unavailable: None,
             references_out: vec![ObjectRef {
                 object_id: "0x00003000".into(),
                 class_name: "java.lang.String".into(),
@@ -45,6 +46,7 @@ mod tests {
             shallow_size: 8,
             retained_size: None,
             fields: None,
+            fields_unavailable: None,
             references_out: Vec::new(),
             referrers_in: Vec::new(),
             dominator_parent: None,

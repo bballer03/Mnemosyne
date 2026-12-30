@@ -30,17 +30,15 @@ use mnemosyne_desktop_session::{
     close_ai_session_for_session, close_workflow_for_session, create_ai_session_for_session,
     default_snapshot_store, default_workflow_store, describe_workflow_for_session,
     diff_objects_for_session, dominator_children_for_session, find_all_gc_paths_for_session,
-    get_ai_session_for_session, get_workflow_for_session, graph_has_field_data,
-    inspect_object_for_session_controlled, install_field_data_cache_if_still_current,
+    get_ai_session_for_session, get_workflow_for_session, inspect_object_for_session_controlled,
     list_class_instances_for_session, list_snapshots_for_session, next_step_for_session,
     open_snapshot_for_session, parse_identity_strategy, parse_object_id,
     regroup_histogram_for_session, remove_snapshot_for_session, replace_session_analysis,
     resume_ai_session_for_session, start_workflow_for_session, startup_heap_path_from_args,
     structured_operation_cancelled_error, CancelOperationResult, CreateAiSessionInput,
-    DiffObjectsSessionInput, FieldDataCacheCapture, OperationContext, OperationEnvelope,
-    OperationProgress, OperationProgressCoalescer, OperationRegistration, OperationRegistry,
-    SnapshotWorkspaceHydrate, StartWorkflowSessionInput, DEFAULT_CLASS_INSTANCES_LIMIT,
-    DEFAULT_DOMINATOR_CHILDREN_LIMIT,
+    DiffObjectsSessionInput, OperationContext, OperationEnvelope, OperationProgress,
+    OperationProgressCoalescer, OperationRegistration, OperationRegistry, SnapshotWorkspaceHydrate,
+    StartWorkflowSessionInput, DEFAULT_CLASS_INSTANCES_LIMIT, DEFAULT_DOMINATOR_CHILDREN_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -285,7 +283,7 @@ pub async fn run_desktop_analysis(
     }
 
     // Home Open-heap / incident defaults: dashboard-useful, field-data light.
-    // Strings/collections/threads/duplicate_arrays force retain_field_data and
+    // Strings/collections/threads/duplicate_arrays take
     // multi-GB RSS on large dumps — opt in via custom flags from other surfaces.
     let enable_classloaders = input.enable_classloaders.unwrap_or(true);
     let enable_threads = input.enable_threads.unwrap_or(false);
@@ -310,7 +308,6 @@ pub async fn run_desktop_analysis(
             .session_mutation
             .lock()
             .map_err(|_| LOCK_ERROR.to_string())?;
-        state.bump_session_epoch();
         let mut graph = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
         let mut dominator = state
             .dominator
@@ -318,10 +315,6 @@ pub async fn run_desktop_analysis(
             .map_err(|_| LOCK_ERROR.to_string())?;
         replace_session_analysis(&mut graph, &mut dominator, None);
         *state.analysis.write().map_err(|_| LOCK_ERROR.to_string())? = None;
-        *state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())? = None;
         *state
             .heap_path
             .write()
@@ -410,7 +403,6 @@ pub async fn run_desktop_analysis(
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
         return Err(error);
     }
-    state.bump_session_epoch();
     let replacement = match (object_graph, dominator) {
         (Some(graph), Some(dominator)) => Some((graph, dominator)),
         (None, None) => None,
@@ -425,10 +417,6 @@ pub async fn run_desktop_analysis(
     replace_session_analysis(&mut graph, &mut dominator, replacement);
     *analysis_slot = Some(response.clone());
     *state
-        .field_data_graph
-        .write()
-        .map_err(|_| LOCK_ERROR.to_string())? = None;
-    *state
         .heap_path
         .write()
         .map_err(|_| LOCK_ERROR.to_string())? = Some(path);
@@ -436,10 +424,6 @@ pub async fn run_desktop_analysis(
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
         replace_session_analysis(&mut graph, &mut dominator, None);
         *analysis_slot = None;
-        *state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())? = None;
         *state
             .heap_path
             .write()
@@ -452,10 +436,6 @@ pub async fn run_desktop_analysis(
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
         replace_session_analysis(&mut graph, &mut dominator, None);
         *analysis_slot = None;
-        *state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())? = None;
         *state
             .heap_path
             .write()
@@ -586,7 +566,6 @@ pub async fn run_ci_check(
             retained_change_threshold:
                 mnemosyne_core::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: mnemosyne_core::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: false,
         })
         .await
@@ -795,7 +774,6 @@ pub async fn generate_desktop_flamegraph(
             emit_indeterminate(&observer, OperationPhase::Cancelled, started);
             return Err(error);
         }
-        state.bump_session_epoch();
         let mut graph_slot = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
         let mut dominator_slot = state
             .dominator
@@ -809,20 +787,12 @@ pub async fn generate_desktop_flamegraph(
         );
         *analysis_slot = Some(analysis);
         *state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())? = None;
-        *state
             .heap_path
             .write()
             .map_err(|_| LOCK_ERROR.to_string())? = Some(path);
         if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
             replace_session_analysis(&mut graph_slot, &mut dominator_slot, None);
             *analysis_slot = None;
-            *state
-                .field_data_graph
-                .write()
-                .map_err(|_| LOCK_ERROR.to_string())? = None;
             *state
                 .heap_path
                 .write()
@@ -1189,7 +1159,6 @@ async fn load_heap_internal(
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
         return Err(error);
     }
-    state.bump_session_epoch();
     let mut graph_slot = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
     let mut dominator_slot = state
         .dominator
@@ -1203,10 +1172,6 @@ async fn load_heap_internal(
     );
     *analysis_slot = None;
     *state
-        .field_data_graph
-        .write()
-        .map_err(|_| LOCK_ERROR.to_string())? = None;
-    *state
         .heap_path
         .write()
         .map_err(|_| LOCK_ERROR.to_string())? = Some(path);
@@ -1214,10 +1179,6 @@ async fn load_heap_internal(
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
         replace_session_analysis(&mut graph_slot, &mut dominator_slot, None);
         *analysis_slot = None;
-        *state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())? = None;
         *state
             .heap_path
             .write()
@@ -1246,13 +1207,8 @@ pub fn unload_heap(state: State<'_, HeapSession>) -> Result<(), String> {
         return Ok(());
     }
 
-    state.bump_session_epoch();
     replace_session_analysis(&mut graph, &mut dominator, None);
     *analysis = None;
-    *state
-        .field_data_graph
-        .write()
-        .map_err(|_| LOCK_ERROR.to_string())? = None;
     *state
         .heap_path
         .write()
@@ -1513,7 +1469,6 @@ pub async fn explain_leak(
 #[tauri::command(rename_all = "camelCase")]
 pub async fn inspect_object(
     object_id: String,
-    retain_field_data: Option<bool>,
     context: Option<OperationContext>,
     app: AppHandle,
     state: State<'_, HeapSession>,
@@ -1525,108 +1480,24 @@ pub async fn inspect_object(
     emit_completed(&observer, OperationPhase::Accepted, started);
     let graph = require_loaded_graph(&state)?;
     let heap_path = require_loaded_heap_path(&state)?;
-    let retain_field_data = retain_field_data.unwrap_or(false);
-    let cache_capture = FieldDataCacheCapture {
-        epoch: state.session_epoch.load(Ordering::Acquire),
-        heap_path: heap_path.clone(),
-    };
-    let cached_field_graph = if retain_field_data && !graph_has_field_data(&graph) {
-        state
-            .field_data_graph
-            .read()
-            .map_err(|_| LOCK_ERROR.to_string())?
-            .clone()
-    } else {
-        None
-    };
 
     let background_observer = observer.clone();
-    let (inspection, refreshed_field_graph) = spawn_blocking(move || {
-        let (inspect_graph, refreshed_field_graph) = if retain_field_data
-            && !graph_has_field_data(&graph)
-        {
-            if let Some(cached) = cached_field_graph.filter(|cached| graph_has_field_data(cached)) {
-                (cached, None)
-            } else {
-                let reloaded = parse_hprof_file_with_options_controlled(
-                    &heap_path,
-                    ParseOptions {
-                        retain_field_data: true,
-                        keep_unreachable: false,
-                    },
-                    core_observer(&background_observer),
-                )
-                .map_err(map_native_error)?;
-                (reloaded.clone(), Some(reloaded))
-            }
-        } else {
-            (graph, None)
-        };
-
+    let inspection = spawn_blocking(move || {
         emit_indeterminate(&background_observer, OperationPhase::Analyzing, started);
         ensure_observer_not_cancelled(&background_observer)?;
         let inspection = inspect_object_for_session_controlled(
-            &inspect_graph,
+            &graph,
             &heap_path,
             &object_id,
-            retain_field_data,
             core_observer(&background_observer),
         )
         .map_err(map_native_error)?;
         ensure_observer_not_cancelled(&background_observer)?;
-        Ok::<_, String>((inspection, refreshed_field_graph))
+        Ok::<_, String>(inspection)
     })
     .await
     .map_err(|error| error.to_string())??;
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
-        emit_indeterminate(&observer, OperationPhase::Cancelled, started);
-        return Err(error);
-    }
-
-    let mut installed_field_data = false;
-    let _session = if refreshed_field_graph.is_some() {
-        Some(
-            state
-                .session_mutation
-                .lock()
-                .map_err(|_| LOCK_ERROR.to_string())?,
-        )
-    } else {
-        None
-    };
-    if let Some(field_graph) = refreshed_field_graph {
-        emit_indeterminate(&observer, OperationPhase::Committing, started);
-        if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
-            emit_indeterminate(&observer, OperationPhase::Cancelled, started);
-            return Err(error);
-        }
-        let current_epoch = state.session_epoch.load(Ordering::Acquire);
-        let current_heap_path = state
-            .heap_path
-            .read()
-            .map_err(|_| LOCK_ERROR.to_string())?
-            .as_deref()
-            .map(str::to_string);
-        let mut field_data_graph = state
-            .field_data_graph
-            .write()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        installed_field_data = install_field_data_cache_if_still_current(
-            &cache_capture,
-            current_epoch,
-            current_heap_path.as_deref(),
-            &mut field_data_graph,
-            field_graph,
-        );
-    }
-
-    if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
-        if installed_field_data {
-            *state
-                .field_data_graph
-                .write()
-                .map_err(|_| LOCK_ERROR.to_string())? = None;
-        }
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
         return Err(error);
     }
@@ -1959,8 +1830,6 @@ pub struct SaveSnapshotInput {
     source_id: String,
     #[serde(default)]
     context: Option<OperationContext>,
-    #[serde(default)]
-    retain_field_data: Option<bool>,
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1985,17 +1854,13 @@ pub async fn save_snapshot(
             .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
     };
 
-    let retain_field_data = input.retain_field_data.unwrap_or(false);
     let heap_path = path.clone();
     let background_observer = observer.clone();
     let result = spawn_blocking(move || {
         ensure_observer_not_cancelled(&background_observer)?;
         let graph = parse_hprof_file_with_options_controlled(
             &heap_path,
-            ParseOptions {
-                retain_field_data,
-                keep_unreachable: false,
-            },
+            ParseOptions::default(),
             core_observer(&background_observer),
         )
         .map_err(map_native_error)?;
@@ -2120,10 +1985,6 @@ pub async fn open_snapshot(
         .write()
         .map_err(|_| LOCK_ERROR.to_string())?;
     let mut analysis_slot = state.analysis.write().map_err(|_| LOCK_ERROR.to_string())?;
-    let mut field_data_slot = state
-        .field_data_graph
-        .write()
-        .map_err(|_| LOCK_ERROR.to_string())?;
     let mut heap_path_slot = state
         .heap_path
         .write()
@@ -2136,14 +1997,12 @@ pub async fn open_snapshot(
         .as_ref()
         .ok_or_else(|| "Missing operation registration".to_string())?;
     let committed = registration.commit_if_current(|| {
-        state.bump_session_epoch();
         replace_session_analysis(
             &mut graph_slot,
             &mut dominator_slot,
             Some((graph, dominator)),
         );
         *analysis_slot = Some(analysis);
-        *field_data_slot = None;
         *heap_path_slot = Some(heap_path.clone());
         sources.insert(source_id, heap_path);
     });

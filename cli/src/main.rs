@@ -293,7 +293,9 @@ struct DiffArgs {
     top: usize,
     #[arg(long = "object-diff-min-retained", default_value_t = 4 * 1024, hide_short_help = true)]
     object_diff_min_retained: u64,
-    #[arg(long)]
+    /// Accepted and ignored: field values are read from the dump.
+    #[arg(long, hide = true)]
+    #[allow(dead_code)]
     retain_field_data: bool,
     /// Cross-reference `--mode object` deltas against `detect_leaks()` on
     /// the after-heap, annotating matches with their leak severity
@@ -342,9 +344,9 @@ struct InspectArgs {
     heap: PathBuf,
     #[arg(long = "object-id")]
     object_id: String,
-    /// Populate the fields section with typed instance field values
-    /// (requires re-parsing the heap with field data retained).
-    #[arg(long)]
+    /// Accepted and ignored: field values are read from the dump.
+    #[arg(long, hide = true)]
+    #[allow(dead_code)]
     retain_field_data: bool,
     #[arg(long, value_enum, default_value_t = InspectFormatArg::Text)]
     format: InspectFormatArg,
@@ -1254,7 +1256,6 @@ async fn handle_diff(args: DiffArgs) -> Result<()> {
             min_retained_bytes: args.object_diff_min_retained,
             retained_change_threshold: args.retained_change_threshold,
             top_n: args.top,
-            retain_field_data: args.retain_field_data,
             cross_reference_leaks: args.cross_reference_leaks,
         })
         .await
@@ -1409,11 +1410,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         &args.heap,
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-        false,
+        ParseOptions::default(),
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1620,10 +1617,8 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
         ParseOptions {
-            retain_field_data: args.retain_field_data,
             keep_unreachable: args.snapshot_flags.keep_unreachable,
         },
-        args.retain_field_data,
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1639,8 +1634,7 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
     let target_id =
         parse_inspect_object_id(&args.object_id).filter(|id| graph.object(*id).is_some());
 
-    let inspection = target_id
-        .and_then(|id| inspect_object(&graph, Some(&dominator), id, args.retain_field_data));
+    let inspection = target_id.and_then(|id| inspect_object(&graph, Some(&dominator), id));
 
     let Some(inspection) = inspection else {
         finish_spinner(&pb, "Object inspection failed.");
@@ -1720,10 +1714,8 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
         ParseOptions {
-            retain_field_data: true,
             keep_unreachable: args.snapshot_flags.keep_unreachable,
         },
-        true,
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -2124,17 +2116,11 @@ fn exit_snapshot_with_error(err: CoreError) -> ! {
 ///   through to a normal parse.
 /// - `--refresh`: always re-parses and overwrites the cache entry,
 ///   regardless of whether `--snapshot` was also passed.
-///
-/// `require_field_data`: when `true`, a cached snapshot without field data
-/// is treated as a miss during *auto-discovery only* (never for an
-/// explicit `--snapshot <key>`, which loads exactly what's there --
-/// explicit is loud, not silently different).
 fn resolve_object_graph(
     heap: &Path,
     snapshot: Option<&str>,
     refresh: bool,
     parse_options: ParseOptions,
-    require_field_data: bool,
 ) -> CoreResult<(ObjectGraph, DominatorTree)> {
     let store = snapshot_store();
     let heap_path_str = heap.to_string_lossy().into_owned();
@@ -2148,9 +2134,7 @@ fn resolve_object_graph(
         }
 
         if let Ok(Some(payload)) = store.find_fresh_for_heap(&heap_path_str) {
-            if !require_field_data || payload.manifest.has_field_data {
-                return Ok((payload.object_graph, payload.dominator_tree));
-            }
+            return Ok((payload.object_graph, payload.dominator_tree));
         }
     }
 
@@ -2357,11 +2341,6 @@ fn print_snapshot_manifest(manifest: &SnapshotManifest) {
         "  {} {}",
         bold_label("Object count:"),
         manifest.object_count
-    );
-    println!(
-        "  {} {}",
-        bold_label("Has field data:"),
-        manifest.has_field_data
     );
 }
 
@@ -2615,7 +2594,6 @@ async fn run_ci_check_baseline_diff(
         retained_change_threshold:
             mnemosyne_core::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
         top_n: mnemosyne_core::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-        retain_field_data: false,
         cross_reference_leaks: false,
     })
     .await

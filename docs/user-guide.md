@@ -200,7 +200,6 @@ Expected output pattern:
 Snapshot saved: a1b2c3d4e5f6...
   Heap path: heap.hprof
   Object count: 1234567
-  Has field data: false
   Schema version: 1
   Created at: 1745766000
 ```
@@ -638,13 +637,12 @@ Use `inspect` when you want a focused, single-object view — fields, refs in/ou
 Usage:
 
 ```bash
-mnemosyne-cli inspect <HEAP> --object-id <ID> [--retain-field-data] [--format text|json|toon]
+mnemosyne-cli inspect <HEAP> --object-id <ID> [--format text|json|toon]
 ```
 
 Flags:
 
 - `--object-id <ID>` — required
-- `--retain-field-data` — opt in to typed field values (re-parses the heap with field data retained); without it, the `fields` section is omitted
 - `--format text|json|toon` — default `text`
 - `--snapshot <HASH_OR_PATH>` — load exactly this cached snapshot instead of parsing; errors loudly if missing/corrupt/stale/schema-mismatched
 - `--refresh` — always re-parse and overwrite the snapshot cache entry, even if a fresh one exists
@@ -653,13 +651,13 @@ What it does:
 
 - resolves the object's shallow/retained size, dominator parent/children, references out, and referrers in via existing `ObjectGraph`/`DominatorTree` accessors — no new graph-walking logic
 - references and dominator context are structured (`object_id` + `class_name`), not baked display strings, so JSON/TOON/MCP consumers can chain the returned ids straight back into another `inspect`/`gc-path`/`query` call
-- with `--retain-field-data`: also reads and renders typed instance field values
-- with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists; when `--retain-field-data` is also passed, a cached snapshot lacking field data is treated as a miss (falls through to a fresh field-data-retaining parse) rather than silently serving fields-less data — but an *explicit* `--snapshot <key>` always loads exactly what's cached, so a field-data-less explicit snapshot yields no `fields` section even with `--retain-field-data`
+- reads and renders the typed field values of an instance from the dump file; if the file is gone or changed since it was parsed, the section says `not available: dump file missing or changed`
+- with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists
 
 Example:
 
 ```bash
-mnemosyne-cli inspect heap.hprof --object-id 0x00001000 --retain-field-data
+mnemosyne-cli inspect heap.hprof --object-id 0x00001000
 ```
 
 ```text
@@ -669,7 +667,7 @@ Object 0x00001000  (com.example.CacheEntry)
   Dominator children: 2
   References out (1): 0x00003000 (java.lang.String)
   Referrers in (1): 0x00004000 (com.example.Cache)
-  Fields (--retain-field-data only):
+  Fields:
     key: com.example.Key = 0x00002000
 ```
 
@@ -688,12 +686,11 @@ mnemosyne-cli diff before.hprof after.hprof
 Flags:
 
 - `--mode {class|object}` — default `class` (today's behavior, byte-identical to v0.3.0). `object` additionally runs fingerprint-based per-object identity diffing (requires deep mode on both dumps).
-- `--identity-strategy {class+retained|class+dominator|full-fingerprint}` — default `class+dominator`. Ignored when `--mode class`. `full-fingerprint` requires `--retain-field-data`.
+- `--identity-strategy {class+retained|class+dominator|full-fingerprint}` — default `class+dominator`. Ignored when `--mode class`.
 - `--retained-bucket-bits <u8>` — default `10` (1 KB power-of-two retained-size bucket).
 - `--retained-change-threshold <bytes>` — default `1048576`; minimum absolute retained-size delta for an object to appear in `retained_changed`.
 - `--top <n>` — default `50`; per-section cap for `added` / `removed` / `retained_changed`.
 - `--object-diff-min-retained <bytes>` — default `4096`; objects below this retained-size floor are skipped to keep memory bounded (hidden in `--help`, shown in `--help-long`).
-- `--retain-field-data` — opt in to field-level retention; required for `full-fingerprint`.
 - `--format {text|json|toon}` — default `text`.
 - `--cross-reference-leaks` (M10-B) — opt in, default off. Ignored when `--mode class`.
 
@@ -1147,7 +1144,7 @@ Once `leaks` or `--top-instances` names a suspect, use the M8 reachability surfa
 mnemosyne-cli gc-path heap.hprof --object-id 0x00001000 --all-paths --max-paths 10
 mnemosyne-cli gc-path heap.hprof --by-class com.example.CacheEntry --all-paths --max-paths 20
 mnemosyne-cli analyze heap.hprof --by-referrer --top-n 10
-mnemosyne-cli inspect heap.hprof --object-id 0x00001000 --retain-field-data
+mnemosyne-cli inspect heap.hprof --object-id 0x00001000
 ```
 
 Recommended practice:

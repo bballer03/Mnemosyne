@@ -8,6 +8,7 @@ use crate::snapshot::{Object, Snapshot};
 use crate::{
     analysis::string_analysis::extract_string_value,
     graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
+    hprof::DUMP_UNAVAILABLE,
     hprof::{field_types, FieldValue, ObjectId},
 };
 use regex::Regex;
@@ -70,6 +71,9 @@ pub fn execute_query(
 ) -> Result<QueryResult, QueryError> {
     let derived = &Derived::new(dominator);
     validate_supported_query(query, derived)?;
+    if query_reads_values(query) && !graph.values_available() {
+        return Err(QueryError::Unsupported(DUMP_UNAVAILABLE.to_string()));
+    }
 
     // Compile any `=~` regex patterns in the WHERE clause exactly once, here,
     // before either candidate loop below -- not once per candidate object.
@@ -468,6 +472,25 @@ fn query_uses_instance_string_predicates(query: &Query) -> Option<String> {
             }
         })
     })
+}
+
+fn query_reads_values(query: &Query) -> bool {
+    let reads = |field: &FieldRef| {
+        matches!(
+            field,
+            FieldRef::InstanceField(_) | FieldRef::BuiltIn(BuiltInField::ToString)
+        )
+    };
+    let selects = match &query.select {
+        SelectClause::All => false,
+        SelectClause::Fields(fields) => fields.iter().any(reads),
+        SelectClause::Objects(field) | SelectClause::DistinctObjects(field) => reads(field),
+    };
+    selects
+        || query
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter.conditions.iter().any(|c| reads(&c.field)))
 }
 
 fn query_uses_retained_size(query: &Query) -> bool {

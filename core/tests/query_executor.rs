@@ -685,14 +685,8 @@ fn build_retained_size_fixture() -> Vec<u8> {
 
 #[test]
 fn where_retained_size_in_overview_mode_returns_unavailable_error() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000"#)
             .expect("query should parse");
@@ -709,14 +703,8 @@ fn where_retained_size_in_overview_mode_returns_unavailable_error() {
 
 #[test]
 fn where_retained_size_gt_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000"#)
@@ -733,14 +721,8 @@ fn where_retained_size_gt_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_lt_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize < 1000"#)
@@ -757,14 +739,8 @@ fn where_retained_size_lt_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_eq_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize = 1032"#)
@@ -778,14 +754,8 @@ fn where_retained_size_eq_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_no_match_returns_empty_result() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 3000"#)
@@ -799,14 +769,8 @@ fn where_retained_size_no_match_returns_empty_result() {
 
 #[test]
 fn select_retained_size_projects_into_result_column() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId, @retainedSize FROM "com.example.BigCache""#)
         .expect("query should parse");
@@ -827,14 +791,8 @@ fn select_retained_size_projects_into_result_column() {
 
 #[test]
 fn select_retained_size_in_overview_mode_returns_unavailable_error() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let query = parse_query(r#"SELECT @retainedSize FROM "com.example.BigCache""#)
         .expect("query should parse");
 
@@ -850,14 +808,8 @@ fn select_retained_size_in_overview_mode_returns_unavailable_error() {
 
 #[test]
 fn where_retained_size_combined_with_instanceof_works() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000 AND entries INSTANCEOF "java.lang.Object""#,
@@ -875,14 +827,8 @@ fn where_retained_size_combined_with_instanceof_works() {
 
 #[test]
 fn where_retained_size_combined_with_class_field_eq_works() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000 AND entries = 16384"#,
@@ -897,14 +843,8 @@ fn where_retained_size_combined_with_class_field_eq_works() {
 
 #[test]
 fn execute_query_returns_builtin_fields_for_matching_objects() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId, @className, @shallowSize, @retainedSize FROM "com.example.BigCache" WHERE @retainedSize > 1"#,
@@ -933,14 +873,8 @@ fn execute_query_returns_builtin_fields_for_matching_objects() {
 
 #[test]
 fn execute_query_applies_limit_after_matching() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId FROM "java.lang.Object" LIMIT 1"#)
         .expect("query should parse");
@@ -953,14 +887,8 @@ fn execute_query_applies_limit_after_matching() {
 
 #[test]
 fn execute_query_matches_from_instanceof_across_superclasses() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId FROM INSTANCEOF "java.lang.Object""#)
         .expect("query should parse");
@@ -977,14 +905,8 @@ fn execute_query_matches_from_instanceof_across_superclasses() {
 
 #[test]
 fn execute_query_projects_and_filters_instance_fields() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId, entries FROM "com.example.BigCache" WHERE entries = 8192"#,
@@ -1003,14 +925,8 @@ fn execute_query_projects_and_filters_instance_fields() {
 
 #[test]
 fn execute_query_supports_instanceof_filters_on_instance_fields() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE entries INSTANCEOF "java.lang.Object""#,
@@ -1853,14 +1769,8 @@ fn contains_combined_with_field_equality_works() {
 
 #[test]
 fn field_ne_null_matches_non_null_object_ref() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-            ..Default::default()
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE entries != null"#)

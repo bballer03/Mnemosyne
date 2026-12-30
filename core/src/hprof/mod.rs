@@ -1,6 +1,8 @@
 pub mod binary_parser;
 pub mod object_graph;
 mod object_table;
+pub(crate) mod values;
+pub use values::DUMP_UNAVAILABLE;
 pub mod overview;
 pub mod parser;
 pub mod tags;

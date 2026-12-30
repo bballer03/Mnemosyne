@@ -2,6 +2,26 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q52 (2026-12-30) Field values are always read from the dump (P1-03)
+**Choice:** nothing keeps field values while parsing any more. They are read
+from the dump file when asked. Interface changes:
+- `--retain-field-data` (diff, inspect) is hidden, accepted and ignored.
+- MCP tools no longer advertise `retain_field_data`; a call that sends it still
+  works. `inspect` always shows an instance's fields, and the `full-fingerprint`
+  diff no longer needs a flag (error `feature_unavailable_without_field_data` is
+  gone).
+- `has_field_data` is gone from snapshot info and manifests; the parse cache is
+  schema version 5.
+- The duplicate array report now reads every primitive array, not only `byte[]`
+  and `char[]`, so it can list more groups.
+- A value question on a dump that is gone or changed (size or time) answers
+  "not available: dump file missing or changed".
+The dump file is mapped while it is read. If another program cuts it short at
+that moment, the process can crash.
+**Reason:** the spec says no second parse and no flag. To undo, revert the P1-03
+commit.
+Answer:
+
 ## Q51 (2026-12-30) Inbound arrays moved from P1-01 to P1-16
 **Choice:** P1-01 is closed without inbound reference arrays. P1-16
 (`inbounds` without a scan per object) builds them. `Snapshot` gained

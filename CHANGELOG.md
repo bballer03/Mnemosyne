@@ -8,9 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Field values and array contents are read from the dump file when asked, not
+  held while parsing. `inspect` always shows an instance's fields, and
+  `--retain-field-data` (also the MCP `retain_field_data` parameter) is ignored.
+  `has_field_data` is gone from snapshots. The duplicate array report now reads
+  every primitive array. Library: `ParseOptions::retain_field_data` and the
+  `retain_field_data` argument of `inspect_object` are gone.
 - The parse cache is a binary index, `<heap-sha256>.mnidx`, mapped into memory
   on reopen instead of read as JSON. Caches written before (`.json`) are not
-  read; the next parse replaces them. The snapshot schema version is 2.
+  read; the next parse replaces them. The snapshot schema version is 5.
 - Library (`mnemosyne-core`): the fields of `ObjectGraph` and its reading
   methods are private. Read a parsed heap through the `snapshot::Snapshot`
   trait. `get_object`, `get_references` and `get_referrers` are gone.

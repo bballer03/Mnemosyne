@@ -3,10 +3,12 @@
 //! An object's number is its place in address order. Its references and field
 //! data are a span of one shared array each.
 
+use super::values::{Held, Values};
 use super::{ClassId, ObjectId, ObjectKind};
 use crate::snapshot::column::{self, Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -23,7 +25,9 @@ pub struct Object<'a> {
     /// their addresses. One of the two lists is empty.
     pub(crate) targets: &'a [u32],
     pub(crate) table: Option<&'a ObjectTable>,
-    pub(crate) field_data: &'a [u8],
+    /// Set for an object made by hand; a table's object asks the table.
+    pub(crate) field_data: Option<&'a [u8]>,
+    pub(crate) row: u32,
 }
 
 impl std::fmt::Debug for Object<'_> {
@@ -66,9 +70,13 @@ impl<'a> Object<'a> {
         self.references.iter().copied().chain(targets)
     }
 
-    /// Field values or primitive array content. Empty if it was not retained.
+    /// Field values or primitive array content, read from the dump. Empty for
+    /// any other object, and if the dump cannot be read.
     pub fn field_data(self) -> &'a [u8] {
-        self.field_data
+        match self.table {
+            Some(table) if self.field_data.is_none() => table.data(self.row as usize),
+            _ => self.field_data.unwrap_or_default(),
+        }
     }
 }
 
@@ -83,7 +91,8 @@ impl<'a> From<&'a super::HeapObject> for Object<'a> {
             references: &object.references,
             targets: &[],
             table: None,
-            field_data: &object.field_data,
+            field_data: Some(&object.field_data),
+            row: 0,
         }
     }
 }
@@ -129,15 +138,8 @@ pub(crate) struct ObjectTable {
     /// where the next one starts.
     #[serde(skip)]
     reference_counts: Column<u32>,
-    /// Empty, like `data_counts`, if no object has data.
-    #[serde(skip)]
-    data_starts: Column<u64>,
-    #[serde(skip)]
-    data_counts: Column<u32>,
     #[serde(skip)]
     references: Column<ObjectId>,
-    #[serde(skip)]
-    data: Column<u8>,
     /// Once numbered, the spans of `reference_starts` are in here and
     /// `references` is empty. A target with [`MISSING`] set is a place in
     /// `missing`, any other an object number.
@@ -147,9 +149,15 @@ pub(crate) struct ObjectTable {
     #[serde(skip)]
     missing: Column<ObjectId>,
     numbered: bool,
-    /// Where the next row's references and data start.
+    /// Where field values are read from.
+    #[serde(default)]
+    pub(crate) values: Values,
+    /// Values given to objects in tests; a parsed heap has none.
+    #[serde(default)]
+    held: Held,
+    /// Where the next row's references start.
     #[serde(skip)]
-    open: (usize, usize),
+    open: usize,
     /// The place of each class in `class_ids`, while the table is built.
     #[serde(skip)]
     class_places: HashMap<ClassId, u32>,
@@ -200,7 +208,7 @@ impl ObjectTable {
     }
 
     /// Every column, in the order the index holds them.
-    pub(crate) fn columns(&self) -> [&dyn Stored; 15] {
+    pub(crate) fn columns(&self) -> [&dyn Stored; 12] {
         [
             &self.ids,
             &self.class_numbers,
@@ -211,17 +219,14 @@ impl ObjectTable {
             &self.lengths,
             &self.reference_starts,
             &self.reference_counts,
-            &self.data_starts,
-            &self.data_counts,
             &self.references,
-            &self.data,
             &self.targets,
             &self.missing,
         ]
     }
 
     /// [`Self::columns`], to map them from an index.
-    pub(crate) fn columns_mut(&mut self) -> [&mut dyn Stored; 15] {
+    pub(crate) fn columns_mut(&mut self) -> [&mut dyn Stored; 12] {
         [
             &mut self.ids,
             &mut self.class_numbers,
@@ -232,10 +237,7 @@ impl ObjectTable {
             &mut self.lengths,
             &mut self.reference_starts,
             &mut self.reference_counts,
-            &mut self.data_starts,
-            &mut self.data_counts,
             &mut self.references,
-            &mut self.data,
             &mut self.targets,
             &mut self.missing,
         ]
@@ -286,9 +288,6 @@ impl ObjectTable {
             } else {
                 spans(&self.reference_starts, &self.reference_counts, references)
             }
-            && (self.data.is_empty() && self.data_starts.is_empty() && self.data_counts.is_empty()
-                || self.data_starts.len() == rows
-                    && spans(&self.data_starts, &self.data_counts, self.data.len()))
             && self.targets.iter().all(|&target| {
                 if target & MISSING == 0 {
                     (target as usize) < rows
@@ -416,10 +415,8 @@ impl ObjectTable {
                 &[]
             },
             table: Some(self),
-            field_data: match self.data_starts.get(row) {
-                Some(&start) => span(&self.data, start as usize, self.data_counts[row]),
-                None => &[],
-            },
+            field_data: self.held.get(&self.ids[row]).map(Vec::as_slice),
+            row: row as u32,
         }
     }
 
@@ -431,9 +428,34 @@ impl ObjectTable {
         )
     }
 
-    /// Whether any object has its field data.
-    pub(crate) fn has_field_data(&self) -> bool {
-        !self.data.is_empty()
+    fn data(&self, row: usize) -> &[u8] {
+        self.values.read(
+            row,
+            self.kind(row),
+            self.len(),
+            self.numbers_in_dump_order(),
+        )
+    }
+
+    /// Whether the dump can be read for values.
+    pub(crate) fn values_available(&self) -> bool {
+        self.values
+            .available(self.len(), self.numbers_in_dump_order())
+    }
+
+    /// [`Self::number_of`] for addresses asked for in dump order, which is
+    /// mostly address order: the row after the last one is tried first.
+    fn numbers_in_dump_order(&self) -> impl Fn(ObjectId) -> Option<usize> + '_ {
+        let next = Cell::new(0);
+        move |id| {
+            let row = if self.ids.get(next.get()) == Some(&id) {
+                next.get()
+            } else {
+                self.number_of(id)?
+            };
+            next.set(row + 1);
+            Some(row)
+        }
     }
 
     /// The address a numbered reference stands for.
@@ -512,12 +534,7 @@ impl ObjectTable {
         self.references.vec().push(target);
     }
 
-    /// Field data of the object that the next [`Self::push`] adds.
-    pub(crate) fn push_data(&mut self, bytes: &[u8]) {
-        self.data.vec().extend_from_slice(bytes);
-    }
-
-    /// Add an object with the references and data pushed since the last one.
+    /// Add an object with the references pushed since the last one.
     pub(crate) fn push(
         &mut self,
         id: ObjectId,
@@ -525,7 +542,7 @@ impl ObjectTable {
         shallow_size: u64,
         kind: ObjectKind,
     ) {
-        let (references, data) = self.open;
+        let references = self.open;
         self.class_objects.take();
         self.ids.vec().push(id);
         let class = self.class_number(class_id);
@@ -538,16 +555,7 @@ impl ObjectTable {
         self.reference_starts.vec().push(place(references));
         let added = count(self.references.len() - references);
         self.reference_counts.vec().push(added);
-        if !self.data.is_empty() {
-            // The rows before the first one with data have none.
-            let earlier = self.ids.len() - 1;
-            self.data_starts.vec().resize(earlier, 0);
-            self.data_counts.vec().resize(earlier, 0);
-            self.data_starts.vec().push(data as u64);
-            let added = count(self.data.len() - data);
-            self.data_counts.vec().push(added);
-        }
-        self.open = (self.references.len(), self.data.len());
+        self.open = self.references.len();
     }
 
     /// The place of a class in `class_ids`, which it is added to if need be.
@@ -656,10 +664,6 @@ impl ObjectTable {
         if !self.numbered {
             rows.apply(&mut self.reference_counts);
         }
-        if !self.data_starts.is_empty() {
-            rows.apply(&mut self.data_starts);
-            rows.apply(&mut self.data_counts);
-        }
     }
 
     /// Remove the objects at `ids`, which are ascending, and what they held.
@@ -688,8 +692,7 @@ impl ObjectTable {
                 &self.reference_counts,
             );
         }
-        compact(self.data.vec(), self.data_starts.vec(), &self.data_counts);
-        self.open = (self.references.len(), self.data.len());
+        self.open = self.references.len();
     }
 
     /// Drop the targets of the rows that go, and renumber those that stay,
@@ -758,7 +761,7 @@ impl ObjectTable {
         let held = count(references.len() - first);
         self.reference_starts.vec()[row] = place(first);
         self.reference_counts.vec()[row] = held;
-        self.open.0 = self.references.len();
+        self.open = self.references.len();
     }
 
     /// Add or replace one object, keeping the address order.
@@ -768,13 +771,18 @@ impl ObjectTable {
         if self.numbered {
             self.unnumber_references();
         }
+        self.values.forget_rows();
         let found = self.ids.binary_search(&id);
         // Not saved with the table, so a loaded one does not have it yet.
-        self.open = (self.references.len(), self.data.len());
+        self.open = self.references.len();
         for &target in &object.references {
             self.push_reference(target);
         }
-        self.push_data(&object.field_data);
+        if object.field_data.is_empty() {
+            self.held.remove(&id);
+        } else {
+            self.held.insert(id, object.field_data);
+        }
         self.push(id, object.class_id, object.shallow_size, object.kind);
         let last = self.len() - 1;
         let mut order: Vec<u32> = (0..last as u32).collect();
@@ -891,7 +899,7 @@ mod tests {
             assert_eq!(table.get(&id).unwrap().shallow_size, id);
         }
         assert_eq!(table.get(&105).unwrap().references, [7, 8]);
-        assert_eq!(table.get(&105).unwrap().field_data, [105]);
+        assert_eq!(table.get(&105).unwrap().field_data(), [105]);
         assert!(table.get(&5).unwrap().references.is_empty());
     }
 
@@ -916,7 +924,7 @@ mod tests {
         for &target in references {
             table.push_reference(target);
         }
-        table.push_data(&[id as u8]);
+        table.held.insert(id, vec![id as u8]);
         table.push(id, 1, id, ObjectKind::Instance);
     }
 
@@ -931,7 +939,7 @@ mod tests {
         assert_eq!(table.keys().copied().collect::<Vec<_>>(), [10, 20, 30]);
         assert_eq!(table.get(&30).unwrap().references, [4]);
         assert_eq!(table.get(&10).unwrap().references, [2, 3]);
-        assert_eq!(table.get(&10).unwrap().field_data, [10]);
+        assert_eq!(table.get(&10).unwrap().field_data(), [10]);
     }
 
     #[test]
@@ -982,19 +990,6 @@ mod tests {
     }
 
     #[test]
-    fn data_spans_are_held_only_once_an_object_has_data() {
-        let mut table = ObjectTable::default();
-        table.push(10, 1, 8, ObjectKind::Instance);
-        assert!(table.data_starts.is_empty() && table.is_consistent());
-        add(&mut table, 20, &[]);
-        table.push(30, 1, 8, ObjectKind::Instance);
-        assert!(table.is_consistent());
-        assert_eq!(table.get(&10).unwrap().field_data, [0u8; 0]);
-        assert_eq!(table.get(&20).unwrap().field_data, [20]);
-        assert_eq!(table.get(&30).unwrap().field_data, [0u8; 0]);
-    }
-
-    #[test]
     fn extended_and_removed_objects_keep_their_own_spans() {
         let mut table = ObjectTable::default();
         add(&mut table, 10, &[1]);
@@ -1004,7 +999,7 @@ mod tests {
         table.remove_all(&[20]);
         assert_eq!(table.get(&10).unwrap().references, [1, 4, 5]);
         assert_eq!(table.get(&30).unwrap().references, [3]);
-        assert_eq!(table.get(&30).unwrap().field_data, [30]);
+        assert_eq!(table.get(&30).unwrap().field_data(), [30]);
         assert!(table.get(&20).is_none());
         assert_eq!(table.references.len(), 4);
     }

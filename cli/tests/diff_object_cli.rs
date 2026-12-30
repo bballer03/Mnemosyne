@@ -584,7 +584,7 @@ fn cross_reference_leaks_flag_runs_without_error() {
 }
 
 #[test]
-fn full_fingerprint_without_retain_field_data_returns_code_7() {
+fn full_fingerprint_needs_no_flag() {
     let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
@@ -598,7 +598,7 @@ fn full_fingerprint_without_retain_field_data_returns_code_7() {
         "--identity-strategy",
         "full-fingerprint",
     ]);
-    cmd.assert().code(7);
+    cmd.assert().success();
 }
 
 #[test]

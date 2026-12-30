@@ -333,7 +333,7 @@ fn run_inspect_retention(state: &mut WorkflowState, input: &Value) -> CoreResult
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
     let inspection =
-        inspect_object(&graph, Some(&dominator), loader_object_id, false).ok_or_else(|| {
+        inspect_object(&graph, Some(&dominator), loader_object_id).ok_or_else(|| {
             workflow_step_input_mismatch(format!(
                 "loader object id {loader_object_id} was not found in heap dump '{}'",
                 state.heap_path

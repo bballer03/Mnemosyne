@@ -58,7 +58,12 @@ pub fn render_toon(inspection: &ObjectInspection) -> String {
     match &inspection.fields {
         Some(fields) if fields.is_empty() => push_kv(&mut doc, 2, "status", "empty"),
         Some(fields) => render_fields_section(&mut doc, fields),
-        None => push_kv(&mut doc, 2, "status", "absent"),
+        None => push_kv(
+            &mut doc,
+            2,
+            "status",
+            inspection.fields_unavailable.as_deref().unwrap_or("absent"),
+        ),
     }
 
     doc.trim_end_matches('\n').to_string()
@@ -108,6 +113,7 @@ mod tests {
                 type_name: "com.example.Key".into(),
                 value: "0x00002000".into(),
             }]),
+            fields_unavailable: None,
             references_out: vec![ObjectRef {
                 object_id: "0x00003000".into(),
                 class_name: "java.lang.String".into(),

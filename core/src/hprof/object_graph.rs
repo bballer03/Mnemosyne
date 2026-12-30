@@ -272,20 +272,21 @@ pub fn read_field(
     field_name: &str,
     id_size: u8,
 ) -> Option<FieldValue> {
-    if object.field_data.is_empty() {
+    let data = object.field_data();
+    if data.is_empty() {
         return None;
     }
 
     let mut offset = 0usize;
     for descriptor in class_field_layout(classes, object.class_id) {
         let width = usize::from(field_value_size(descriptor.field_type, id_size)?);
-        if offset + width > object.field_data.len() {
+        if offset + width > data.len() {
             return None;
         }
 
         if descriptor.name.as_deref() == Some(field_name) {
             return read_field_value(
-                &object.field_data[offset..offset + width],
+                &data[offset..offset + width],
                 descriptor.field_type,
                 id_size,
             );
@@ -303,7 +304,8 @@ pub fn read_all_fields(
     classes: &HashMap<ClassId, ClassInfo>,
     id_size: u8,
 ) -> Vec<(String, FieldValue)> {
-    if object.field_data.is_empty() {
+    let data = object.field_data();
+    if data.is_empty() {
         return Vec::new();
     }
 
@@ -317,12 +319,12 @@ pub fn read_all_fields(
         let Some(width) = field_value_size(descriptor.field_type, id_size).map(usize::from) else {
             break;
         };
-        if offset + width > object.field_data.len() {
+        if offset + width > data.len() {
             break;
         }
 
         if let Some(value) = read_field_value(
-            &object.field_data[offset..offset + width],
+            &data[offset..offset + width],
             descriptor.field_type,
             id_size,
         ) {
@@ -426,7 +428,7 @@ impl ObjectGraph {
             class_id: object.class_id,
             shallow_size: object.shallow_size,
             references: object.references().collect(),
-            field_data: object.field_data.to_vec(),
+            field_data: object.field_data().to_vec(),
             kind: object.kind,
         }
     }

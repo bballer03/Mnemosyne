@@ -5,15 +5,17 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-03, P1-04, P1-06
+**Next three rows:** P1-04, P1-06, P1-07 (split first)
 **Blocked:** none
 
 ## Last session
-- P1-01 verified: `analyze` on the 1 GB dump peaks at 1237-1249 MB (MAT 1253), was 1764; 23 to 16 s. 18 dumps equal in both modes, outputs unchanged, Rust 909, session 58, both clippy and fmt pass. UI not run.
-- The margin is small: measure the peak (target/p1-01/peak.py with HOME=$PWD/target/p1-01/home) after anything that touches the analyses or the object columns.
+- P1-03 verified: values come from the dump when asked (`core/src/hprof/values.rs`); `--retain-field-data` and the desktop's second parse are gone (Q52). 18 dumps equal in both modes, outputs unchanged, Rust 906, session 55, clippy (stable and 1.101), fmt pass. UI suite passed before the last core edits, which change no output.
+- A test that adds objects by hand keeps their values by address (`ObjectTable::held`); a graph with no dump at all counts as readable.
+- New row P1-36: the value analyses take 5.7 GB on the 1 GB dump. No phase 1 row depends on it.
+- The margin on plain `analyze` is small (1202 MB, MAT 1253): measure with target/p1-01/peak.py (HOME=$PWD/target/p1-01/home) after anything that touches the analyses or the object columns.
 - Do not call `objects()` or `row` to walk all objects where numbers will do: they read every spilled column back. Use `class_of`, `shallow_size`, `outgoing_numbers`.
-- `analyze --strings --collections ...` on big dumps still takes gigabytes: look at it in P1-03, which replaces field data retention.
-- Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh and `python3 -I ../canoncache.py` in cache-out; about 12 minutes.
+- Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh and `python3 -I ../canoncache.py` in cache-out; about 12 minutes. Put the binary of HEAD in target/p1-01/mnemosyne-before first (a worktree build takes a minute).
+- tauri/ type check: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, `cargo check`, then `git checkout tauri/gen`.
 - /tmp holds 3 GB of 4.9, some from old harness runs outside the repo.
 
 ## P1-32

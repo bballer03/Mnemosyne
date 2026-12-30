@@ -60,7 +60,7 @@ async fn full_run_across_three_hops_matches_direct_inspect_object_calls() {
     let graph = parse_hprof_file_with_options(&heap, ParseOptions::default()).unwrap();
     let dominator = build_dominator_tree(&graph);
     let direct = |id: u64| {
-        serde_json::to_value(inspect_object(&graph, Some(&dominator), id, false).unwrap()).unwrap()
+        serde_json::to_value(inspect_object(&graph, Some(&dominator), id).unwrap()).unwrap()
     };
 
     // Hop 1: inspect 0x2001 (start_workflow's object_id).

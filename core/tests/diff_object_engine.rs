@@ -209,7 +209,6 @@ fn default_request() -> DiffRequest {
         min_retained_bytes: 0,
         retained_change_threshold: 1,
         top_n: 50,
-        retain_field_data: false,
         cross_reference_leaks: false,
     }
 }
