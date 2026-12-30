@@ -3,9 +3,11 @@
  *
  * Source of truth for desktop IPC wiring (was previously dead code under
  * `tauri/src/bridge.ts`, which never entered the Vite `ui/dist` bundle).
- * No-ops in browser / Vitest so browser-first flows stay honest.
+ * A page served by the local server (`mnemosyne-web`) gets the same bridges over
+ * HTTP. No-ops in any other browser / Vitest so browser-first flows stay honest.
  */
 import { formatHostError } from "./format-host-error";
+import { localHostToken, localInvoke } from "./local-host";
 import type { PickHeapFileResult } from "../features/artifact-loader/desktop-heap-client";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import {
@@ -50,17 +52,18 @@ async function invokeOrThrow<T>(
   }
 }
 
+function applyOperationProgress(payload: unknown): void {
+  const progress = parseOperationProgress(payload);
+  if (progress) {
+    useInvestigationStore.getState().updateOperationProgress(progress);
+  }
+}
+
 async function subscribeToOperationProgress(): Promise<void> {
   if (!operationProgressSubscription) {
     operationProgressSubscription = import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen<unknown>(OPERATION_PROGRESS_EVENT, ({ payload }) => {
-          const progress = parseOperationProgress(payload);
-          if (!progress) {
-            return;
-          }
-          useInvestigationStore.getState().updateOperationProgress(progress);
-        }),
+        listen<unknown>(OPERATION_PROGRESS_EVENT, ({ payload }) => applyOperationProgress(payload)),
       )
       .catch((error) => {
         operationProgressSubscription = undefined;
@@ -119,16 +122,30 @@ async function cancelOperationWithInvoke(
   return result;
 }
 
+/** The one place that chooses how the UI reaches its host, if it has one. */
+async function hostInvoke(): Promise<InvokeFn | undefined> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke as InvokeFn;
+  }
+  const token = localHostToken();
+  if (token) {
+    return <T>(cmd: string, args?: Record<string, unknown>) =>
+      localInvoke<T>(token, cmd, args, applyOperationProgress);
+  }
+  return undefined;
+}
+
 export async function cancelOperation(operationId: string): Promise<CancelOperationResult> {
-  if (!isTauriRuntime()) {
+  const invoke = await hostInvoke();
+  if (!invoke) {
     throw new Error("Operation cancellation is unavailable in this environment.");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return cancelOperationWithInvoke(invoke as InvokeFn, operationId);
+  return cancelOperationWithInvoke(invoke, operationId);
 }
 
 export function getOperationCancellationHost(): OperationCancellationHost | undefined {
-  return isTauriRuntime() ? { cancelOperation } : undefined;
+  return isTauriRuntime() || localHostToken() ? { cancelOperation } : undefined;
 }
 
 /** Accept camelCase (current) or snake_case (v0.4.1 regression) pick payloads. */
@@ -164,16 +181,18 @@ export function normalizePickHeapFileResult(raw: unknown): PickHeapFileResult {
 
 export async function injectHostBridges(): Promise<boolean> {
   const hostWindow = globalThis.window;
-  if (!hostWindow || !isTauriRuntime()) {
+  const invoke = hostWindow ? await hostInvoke() : undefined;
+  if (!hostWindow || !invoke) {
     return false;
   }
-
-  const { invoke } = await import("@tauri-apps/api/core");
   const call = <T>(cmd: string, args?: Record<string, unknown>) =>
-    invokeOrThrow<T>(invoke as InvokeFn, cmd, args);
+    invokeOrThrow<T>(invoke, cmd, args);
   const callWithoutRawError = <T>(cmd: string, args?: Record<string, unknown>) =>
-    invokeOrThrow<T>(invoke as InvokeFn, cmd, args, { logRawError: false });
-  await subscribeToOperationProgress();
+    invokeOrThrow<T>(invoke, cmd, args, { logRawError: false });
+  // The local server sends progress inside each response instead.
+  if (isTauriRuntime()) {
+    await subscribeToOperationProgress();
+  }
 
   hostWindow.__MNEMOSYNE_DESKTOP_HEAP_BRIDGE__ = {
     pickHeapFile: async () => normalizePickHeapFileResult(await call("pick_heap_file")),
@@ -186,7 +205,7 @@ export async function injectHostBridges(): Promise<boolean> {
         call("run_desktop_analysis", { input: { ...input, context } }),
       ),
     unloadHeap: () => call("unload_heap"),
-    getDesktopLogPath: () => call("get_desktop_log_path"),
+    getDesktopLogPath: isTauriRuntime() ? () => call("get_desktop_log_path") : undefined,
     runCiCheck: (input) => call("run_ci_check", { input }),
     generateFlamegraph: (input) =>
       invokeOperation("flamegraph", (context) =>

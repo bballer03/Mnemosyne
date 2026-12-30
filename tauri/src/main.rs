@@ -2,9 +2,8 @@
 
 mod commands;
 mod logging;
-mod state;
 
-use state::HeapSession;
+use mnemosyne_desktop_session::HeapSession;
 use tauri::Emitter;
 
 #[cfg(target_os = "windows")]

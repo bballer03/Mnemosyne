@@ -8,12 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Local server mode, `mnemosyne-web <dump> [--port N] [--ui DIR]` (in
+  `tauri/session-ops`): the built UI in a browser, running the desktop app's
+  commands on that dump. Listens on 127.0.0.1 only and needs the token in the
+  printed URL.
 - Named query results can be sorted and filtered by column (`run --sort`,
   `--filter`; MCP `sort`, `filter`) and end with their totals.
 - MCP tools `run_histogram`, `run_list_objects` and `run_dominator_tree`, made
   from the query registry. Each query has a category.
 
 ### Changed
+- Fixed: the desktop query console, explain and fix actions refused the loaded
+  dump ("does not match requested heap"), because the UI names it by file name.
 - Field values and array contents are read from the dump file when asked, not
   held while parsing. `inspect` always shows an instance's fields, and
   `--retain-field-data` (also the MCP `retain_field_data` parameter) is ignored.

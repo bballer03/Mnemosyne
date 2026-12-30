@@ -1,13 +1,14 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Mutex, RwLock},
 };
 
+use crate::{default_snapshot_store_root, default_workflow_store_root, OperationRegistry};
 use mnemosyne_core::config::AppConfig;
 use mnemosyne_core::{hprof::ObjectGraph, AnalyzeResponse, DominatorTree};
-use mnemosyne_desktop_session::OperationRegistry;
 
-/// Shared heap session state managed by Tauri.
+/// Shared heap session state held by a host.
 ///
 /// The parsed `ObjectGraph` and its `DominatorTree` are retained behind
 /// `RwLock`s so frontend queries can reuse one analyzed pair while
@@ -26,6 +27,9 @@ pub struct HeapSession {
     /// Opaque source IDs → absolute paths retained only on the native side.
     pub selected_sources: Mutex<HashMap<String, String>>,
     pub operations: OperationRegistry,
+    /// Where saved snapshots and workflows are kept.
+    pub snapshot_root: PathBuf,
+    pub workflow_root: PathBuf,
 }
 
 impl HeapSession {
@@ -39,6 +43,14 @@ impl HeapSession {
             heap_path: RwLock::new(None),
             selected_sources: Mutex::new(HashMap::new()),
             operations: OperationRegistry::default(),
+            snapshot_root: default_snapshot_store_root(),
+            workflow_root: default_workflow_store_root(),
         }
+    }
+}
+
+impl Default for HeapSession {
+    fn default() -> Self {
+        Self::new()
     }
 }

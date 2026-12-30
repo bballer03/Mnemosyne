@@ -35,7 +35,15 @@ use mnemosyne_core::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod dispatch;
+pub mod host;
 mod operation;
+mod session;
+pub use dispatch::dispatch;
+pub use session::HeapSession;
+
+/// Where a host sends operation progress.
+pub type EventSink = std::sync::Arc<dyn Fn(OperationProgress) -> Result<(), ()> + Send + Sync>;
 pub use operation::{
     structured_operation_cancelled_error, CancelOperationResult, OperationContext,
     OperationEnvelope, OperationProgress, OperationProgressCoalescer, OperationRegistration,

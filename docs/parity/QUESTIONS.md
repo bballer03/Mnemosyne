@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q59 (2026-12-30) Local server is its own binary, `mnemosyne-web` (P1-10)
+**Choice:** not a `mnemosyne` subcommand: the CLI is published to crates.io and
+the session crate it would need is not. Build and run:
+`cargo build --manifest-path tauri/Cargo.toml -p mnemosyne-desktop-session --bin mnemosyne-web`,
+then `tauri/target/debug/mnemosyne-web <dump>` from the repo root (UI built in
+ui/dist). Limits in this mode: Open always opens the dump given at start; heap
+and project paths outside its directory are refused; snapshots and workflows are
+kept in a temporary directory for the run; there is no desktop log path. New UI
+dev dependency `playwright-core`; its test needs Google Chrome and is not in CI.
+**Reason:** an addition that changes no existing interface. To undo, revert the
+commit (the desktop commands moved into the session crate in the same commit).
+Answer:
+
 ## Q58 (2026-12-30) P1-09 split: sort, filter and totals now, histogram grouping later (P1-43)
 **Choice:** P1-09 is sort, filter and totals. Grouping the histogram by
 superclass, class loader or package is the new row P1-43: it needs rows of
