@@ -113,10 +113,8 @@ pub fn build_dominator_tree_controlled(
             ensure_not_cancelled(observer)?;
         }
         let node = node as usize;
-        retained_sizes[node] += graph
-            .object(ids[node - 1])
-            .expect("numbered above")
-            .shallow_size();
+        // By number: finding the object by address would read `ids` back.
+        retained_sizes[node] += graph.shallow_size(node as u32 - 1);
         let size = retained_sizes[node];
         retained_sizes[dominators[node] as usize] += size;
     }
@@ -240,19 +238,20 @@ fn immediate_dominators_of(
         linked: count as u32,
         path: Vec::new(),
     };
-    let mut dominator = vec![0u32; count];
-    // The vertices waiting under their semidominator, as linked lists in one
-    // array: `bucket[v]` is the first of the list of `v` until `v` is
-    // processed and empties it, and from then on the next one in the list that
-    // `v` itself is in.
-    let mut bucket = vec![NONE; count];
+    // One array for two things. It holds the vertices waiting under their
+    // semidominator, as linked lists: `dominator[v]` is the first of the list
+    // of `v` until `v` is processed and empties it, then the next one in the
+    // list that `v` itself is in, and once `v` is taken from that list, the
+    // dominator of `v`.
+    let mut dominator = vec![NONE; count];
 
     for vertex in (1..count).rev() {
         if vertex.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        let mut ready = std::mem::replace(&mut bucket[vertex], NONE);
+        let mut ready = std::mem::replace(&mut dominator[vertex], NONE);
         while ready != NONE {
+            let next = dominator[ready as usize];
             let best = forest.lowest(ready);
             dominator[ready as usize] = if forest.semi[best as usize] < forest.semi[ready as usize]
             {
@@ -260,20 +259,25 @@ fn immediate_dominators_of(
             } else {
                 vertex as u32
             };
-            ready = bucket[ready as usize];
+            ready = next;
         }
         for &source in &sources[starts[vertex] as usize..starts[vertex + 1] as usize] {
             let best = forest.lowest(source);
             forest.semi[vertex] = forest.semi[vertex].min(forest.semi[best as usize]);
         }
         let semi = forest.semi[vertex] as usize;
-        bucket[vertex] = bucket[semi];
-        bucket[semi] = vertex as u32;
+        dominator[vertex] = dominator[semi];
+        dominator[semi] = vertex as u32;
         forest.linked = vertex as u32;
     }
-    // What still waits under vertex 0 keeps it as its dominator, set above.
+    // Vertex 0 dominates what still waits under it.
+    let mut ready = dominator[0];
+    while ready != NONE {
+        ready = std::mem::replace(&mut dominator[ready as usize], 0);
+    }
+    dominator[0] = 0;
     let Forest { semi, .. } = forest;
-    drop((bucket, sources, starts));
+    drop((sources, starts));
     for vertex in 1..count {
         if dominator[vertex] != semi[vertex] {
             dominator[vertex] = dominator[dominator[vertex] as usize];
@@ -403,6 +407,11 @@ impl DominatorTree {
     /// in its dominated subtree, including itself).
     pub fn retained_size(&self, id: ObjectId) -> u64 {
         self.node(id).map_or(0, |node| self.retained_sizes[node])
+    }
+
+    /// [`Self::retained_size`] of every object, by object number.
+    pub(crate) fn retained_sizes_by_number(&self) -> &[u64] {
+        self.retained_sizes.get(1..).unwrap_or_default()
     }
 
     /// Returns the number of objects in the dominator tree

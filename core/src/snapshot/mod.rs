@@ -198,7 +198,8 @@ impl SnapshotStore {
             created_at: timestamp_now(),
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
             object_count: dominator.node_count(),
-            has_field_data: graph.objects().any(|obj| !obj.field_data().is_empty()),
+            // Not by walking the objects: that reads every column back.
+            has_field_data: graph.objects.has_field_data(),
             engine_fingerprint: ENGINE_FINGERPRINT.to_string(),
         };
 

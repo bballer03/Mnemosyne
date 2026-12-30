@@ -45,6 +45,10 @@ pub trait Snapshot {
     /// without a copy of the references. Places without an object count:
     /// `None` is past the last one, `Some(None)` one to pass over.
     fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>>;
+
+    /// The shallow size of the object with this number, without looking it up
+    /// by address. `number` is below [`Self::object_ids`]' length.
+    fn shallow_size(&self, number: u32) -> u64;
     /// Every object's address, ascending. Shares the snapshot's array if it can.
     fn object_ids(&self) -> ObjectIds;
     /// The objects whose fields or elements hold `id`. Scans every object.
@@ -127,6 +131,10 @@ impl Snapshot for ObjectGraph {
 
     fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {
         ObjectGraph::outgoing_slot(self, number, at)
+    }
+
+    fn shallow_size(&self, number: u32) -> u64 {
+        ObjectGraph::shallow_size(self, number)
     }
 
     fn object_ids(&self) -> ObjectIds {

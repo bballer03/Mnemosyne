@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q50 (2026-12-30) `leaks` peak split from P1-01 (P1-35)
+**Choice:** P1-35 brings `leaks` under MAT's peak (done). P1-01 keeps `analyze`
+(1760 MB, MAT 1253) and the inbound arrays. `Snapshot` gained `shallow_size`.
+No output change.
+**Reason:** the analyses of `analyze` are a separate piece of work.
+Answer:
+
 ## Q49 (2026-12-30) Column copies split from P1-01 (P1-34)
 **Choice:** P1-34 sorts and removes objects without a second copy of each
 column (done). P1-01 keeps the dominator step, the arrays on disk, the inbound

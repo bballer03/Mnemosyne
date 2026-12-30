@@ -1114,14 +1114,18 @@ fn build_leak_suspects(
 ) -> (Vec<LeakSuspect>, u64) {
     let mut suspects = Vec::new();
 
-    for obj in graph.objects() {
-        let obj_id = obj.id();
-        // Severity first: it rules out most objects, and needs no name.
-        let retained_size = dom.retained_size(obj_id);
+    let ids = graph.object_ids().0;
+    for (number, &retained_size) in dom.retained_sizes_by_number().iter().enumerate() {
+        // Severity first, by number: it rules out most objects, and building
+        // one reads its columns back into memory.
         let severity = severity_from_size(retained_size);
         if severity < options.min_severity {
             continue;
         }
+        let obj_id = ids[number];
+        let obj = graph
+            .object(obj_id)
+            .expect("the tree numbers these objects");
 
         let class_name = graph.class_name(obj.class_id()).unwrap_or("<unknown>");
         if !matches_package_filters(class_name, &options.package_filters) {

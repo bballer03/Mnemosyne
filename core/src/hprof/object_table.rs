@@ -415,6 +415,11 @@ impl ObjectTable {
         )
     }
 
+    /// Whether any object has its field data.
+    pub(crate) fn has_field_data(&self) -> bool {
+        !self.data.is_empty()
+    }
+
     /// The address a numbered reference stands for.
     fn address(&self, target: u32) -> ObjectId {
         if target & MISSING == 0 {
@@ -550,7 +555,7 @@ impl ObjectTable {
         }
     }
 
-    fn shallow_size(&self, row: usize) -> u64 {
+    pub(crate) fn shallow_size(&self, row: usize) -> u64 {
         let size = self.shallow_sizes[row];
         if size < LARGE {
             u64::from(size)

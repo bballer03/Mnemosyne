@@ -74,6 +74,10 @@ impl<T: Pod> Column<T> {
 pub(crate) trait Stored {
     fn bytes(&self) -> &[u8];
 
+    /// Take the pages of a mapped column out of memory. They come back from
+    /// the file when next read. Nothing happens to a column held in memory.
+    fn release(&self);
+
     /// Take the `bytes` bytes at `start` of `map` as this column. False if
     /// they are not in the file or are not a whole, aligned array.
     fn map(&mut self, map: &Arc<Mmap>, start: usize, bytes: usize) -> bool;
@@ -82,6 +86,23 @@ pub(crate) trait Stored {
 impl<T: Pod> Stored for Column<T> {
     fn bytes(&self) -> &[u8] {
         bytemuck::cast_slice(self)
+    }
+
+    fn release(&self) {
+        #[cfg(unix)]
+        if let Self::Mapped { map, start, length } = self {
+            // SAFETY: the map is read-only and backed by a file that nothing
+            // changes, so a page read again holds the same bytes.
+            let dropped = unsafe {
+                map.unchecked_advise_range(
+                    memmap2::UncheckedAdvice::DontNeed,
+                    *start,
+                    *length * size_of::<T>(),
+                )
+            };
+            // A refusal only leaves the pages in memory.
+            dropped.ok();
+        }
     }
 
     fn map(&mut self, map: &Arc<Mmap>, start: usize, bytes: usize) -> bool {
@@ -148,6 +169,9 @@ mod tests {
         assert!(matches!(short, Column::Mapped { .. }));
         assert_eq!(*short, [1, 2, 3]);
         assert!(empty.is_empty());
+        assert_eq!(*long, [u64::MAX, 7]);
+        // Released pages come back from the file.
+        long.release();
         assert_eq!(*long, [u64::MAX, 7]);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }

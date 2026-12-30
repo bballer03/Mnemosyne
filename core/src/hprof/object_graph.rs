@@ -481,6 +481,10 @@ impl ObjectGraph {
             .chain(self.objects.target_numbers(number as usize))
     }
 
+    pub(crate) fn shallow_size(&self, number: u32) -> u64 {
+        self.objects.shallow_size(number as usize)
+    }
+
     /// The `at`-th place of [`Self::outgoing_numbers`], counting those that
     /// have no object: `None` past the last one. The first is the class.
     pub(crate) fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {

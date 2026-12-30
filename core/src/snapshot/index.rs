@@ -60,16 +60,18 @@ pub(super) fn write(
     // An array equal to the object addresses is held once: the dominator tree
     // lists the same objects.
     let ids: &[u8] = bytemuck::cast_slice(graph.objects.ids());
-    let mut arrays: Vec<&[u8]> = Vec::new();
+    let mut arrays: Vec<&dyn Stored> = Vec::new();
     let mut sections = Vec::new();
     let mut end = 0;
-    for bytes in columns.map(Stored::bytes) {
-        if !sections.is_empty() && bytes == ids {
+    for column in columns {
+        let bytes = column.bytes();
+        // The same array is seen without reading it.
+        if !sections.is_empty() && (std::ptr::eq(bytes, ids) || bytes == ids) {
             sections.push((0, ids.len()));
             continue;
         }
         sections.push((end, bytes.len()));
-        arrays.push(bytes);
+        arrays.push(column);
         end += bytes.len().next_multiple_of(8);
     }
 
@@ -83,9 +85,16 @@ pub(super) fn write(
     writer.write_all(&(header.len() as u64).to_le_bytes())?;
     writer.write_all(&header)?;
     pad(&mut writer, header.len())?;
-    for bytes in arrays {
+    // Mapped columns are read back to be written, and are most of the dump's
+    // objects: each leaves memory again before the next one comes in.
+    for column in &arrays {
+        column.release();
+    }
+    for column in arrays {
+        let bytes = column.bytes();
         writer.write_all(bytes)?;
         pad(&mut writer, bytes.len())?;
+        column.release();
     }
     writer.flush()
 }
