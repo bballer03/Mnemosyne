@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q56 (2026-12-30) One MCP tool per named query (P1-07)
+**Choice:** MCP gained `run_histogram`, `run_list_objects` and
+`run_dominator_tree`, made from the query registry, with a category and typed
+parameters in `list_tools`. That is the machine-readable schema; no new CLI
+flag. They return at most `limit` rows (default 100) and always `total_rows`.
+Preset menu entries are a new row (P1-41): no query has one yet and there is no
+menu to show them. `query_heap` and the other tools are unchanged.
+**Reason:** separate tools keep every parameter typed, and a heap can have
+millions of rows. To undo, revert the commit.
+Answer:
+
 ## Q55 (2026-12-30) `run dominator_tree` lists the top level only (P1-40)
 **Choice:** P1-40 is split from P1-07. `run <dump> dominator_tree` lists every
 object no other object dominates, with shallow and retained size, largest

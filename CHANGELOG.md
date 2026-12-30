@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- MCP tools `run_histogram`, `run_list_objects` and `run_dominator_tree`, made
+  from the query registry. Each query has a category.
+
 ### Changed
 - Field values and array contents are read from the dump file when asked, not
   held while parsing. `inspect` always shows an instance's fields, and

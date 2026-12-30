@@ -73,7 +73,7 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        execute_query, list_set, parse_query, run_query, CellValue, Objects, QueryError, QUERIES,
+        execute_query, open_row, parse_query, run_query, CellValue, Objects, QueryError, QUERIES,
     },
     report::{
         cut_note,
@@ -1776,8 +1776,8 @@ fn run_help() -> String {
             Objects::Required => " <objects>",
         };
         help.push_str(&format!(
-            "\n  {}{objects}\n      {}",
-            query.name, query.help
+            "\n  {}{objects}  ({})\n      {}",
+            query.name, query.category, query.help
         ));
         for flag in query.flags {
             help.push_str(&format!("\n      -{}: {}", flag.name, flag.help));
@@ -1810,11 +1810,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
     let mut table =
         run_query(&args.command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     if let Some(number) = args.row {
-        let row = number
-            .checked_sub(1)
-            .and_then(|at| table.rows.get(at))
-            .with_context(|| format!("no row {number}: there are {}", table.rows.len()))?;
-        table = list_set(table.objects(&graph, row), &graph, &dominator);
+        table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     }
     finish_spinner(&pb, "Query complete.");
 

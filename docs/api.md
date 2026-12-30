@@ -62,6 +62,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
+- `run_histogram`, `run_list_objects`, `run_dominator_tree`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -519,6 +520,25 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
 - `SELECT @gcRootPath` returns a joined `GcRoot/... -> ... -> target` string, or `Null` when the matched object is unreachable from any GC root
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
+
+## `run_histogram`, `run_list_objects`, `run_dominator_tree`
+
+One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
+each tool's category, columns and parameters.
+
+```json
+{ "id": 7, "method": "run_histogram",
+  "params": { "heap_path": "heap.hprof", "objects": ["java.lang.String"], "limit": 20 } }
+```
+
+Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
+selects ending in `;`; not for `run_dominator_tree`, required for
+`run_list_objects`); the query's flags as booleans; `row` (list the objects that
+row N of the result stands for); `limit` (default 100); `snapshot`;
+`keep_unreachable`. An unknown parameter is an error.
+
+The result is `{ "columns": [...], "total_rows": N, "rows": [[...]] }`, with
+cells as in `query_heap`. `total_rows` counts all rows, also those past `limit`.
 
 ## `map_to_code`
 

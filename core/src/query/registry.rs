@@ -15,6 +15,8 @@ use crate::snapshot::Snapshot;
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
     pub name: &'static str,
+    /// The menu the query is listed under.
+    pub category: &'static str,
     pub help: &'static str,
     pub flags: &'static [FlagSpec],
     pub objects: Objects,
@@ -62,6 +64,7 @@ const SET_FLAGS: &[FlagSpec] = &[
 pub const QUERIES: &[QuerySpec] = &[
     QuerySpec {
         name: "histogram",
+        category: "Overview",
         help: "Count objects and their shallow size by class, for the whole heap or a set",
         flags: SET_FLAGS,
         objects: Objects::Optional,
@@ -70,6 +73,7 @@ pub const QUERIES: &[QuerySpec] = &[
     },
     QuerySpec {
         name: "list_objects",
+        category: "Objects",
         help: "List the objects of a set with their shallow and retained sizes",
         flags: SET_FLAGS,
         objects: Objects::Required,
@@ -78,6 +82,7 @@ pub const QUERIES: &[QuerySpec] = &[
     },
     QuerySpec {
         name: "dominator_tree",
+        category: "Dominators",
         help: "List the objects no other object dominates, largest retained first",
         flags: &[],
         objects: Objects::None,
@@ -146,7 +151,7 @@ impl QueryTable {
 }
 
 /// `list_objects` of a set already at hand, such as the one a row stands for.
-pub fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree) -> QueryTable {
+fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree) -> QueryTable {
     let source = Source {
         snapshot,
         dominator,
@@ -156,6 +161,20 @@ pub fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorT
         rows: source.list_objects(&set),
         input: Some(set),
     }
+}
+
+/// `list_objects` of what row `number` (from 1) of `table` stands for.
+pub fn open_row(
+    table: &QueryTable,
+    number: usize,
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+) -> Result<QueryTable, String> {
+    let row = number
+        .checked_sub(1)
+        .and_then(|at| table.rows.get(at))
+        .ok_or_else(|| format!("no row {number}: there are {}", table.rows.len()))?;
+    Ok(list_set(table.objects(snapshot, row), snapshot, dominator))
 }
 
 /// Run `command`: a query name, then values and `-flag`s in any order. A value
@@ -442,6 +461,7 @@ mod tests {
         for query in QUERIES {
             assert!(seen.insert(query.name), "two queries named {}", query.name);
             assert!(!query.help.is_empty(), "{} has no help", query.name);
+            assert!(!query.category.is_empty(), "{} has no category", query.name);
             assert!(!query.columns.is_empty(), "{} has no columns", query.name);
             for flag in query.flags {
                 assert!(!flag.help.is_empty(), "-{} has no help", flag.name);

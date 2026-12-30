@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-07, P1-08, P1-09
+**Next three rows:** P1-08, P1-09, P1-10
 **Blocked:** none
 
 ## Last session
+- P1-07 verified: every query has a category and an MCP tool `run_<name>` made from `QUERIES` (Q56); presets are P1-41. diff.py `our_rows` runs `run` and the MCP tool and requires equal rows. 18 dumps equal in both modes, Rust, clippy (stable and 1.101), fmt pass. No UI or output-format change, so no UI suite.
+- A new query goes in `QUERIES` and the `Rows` trait; its CLI help and MCP tool follow by themselves. Read it in diff.py through `our_rows`.
+- P1-08 is next: it adds the tree and column types (dominator children, percentage, paging; MCP has only `limit` now).
+
+## Before that
 - P1-40 verified: `run <dump> dominator_tree` (top level) equals MAT on 18 dumps in both modes; `run --help` lists the queries from `QUERIES`. Rust 909, clippy (stable and 1.101), fmt, harness tests pass.
 - P1-07 now means: categories and presets, MCP tools, --json schema. A row's children and the percentage column wait for P1-08.
 - Full proof for a query: both diff.py modes side by side with `--jobs 3` on the list in target/p1-05/dumps.txt, about 10 minutes.

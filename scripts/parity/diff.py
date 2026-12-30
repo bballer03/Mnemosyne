@@ -836,6 +836,38 @@ def mat_tables(dump, commands):
     return [parse_histogram(pages[i]) for i in range(len(commands))]
 
 
+def our_rows(dump, arguments, row=None):
+    """The rows of `run`, after checking that the query's MCP tool gives the same."""
+    out = dump.parent / "query.txt"
+    options = ["--row", str(row)] if row else []
+    run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
+    lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
+    name, *values = arguments
+    params = {"heap_path": str(dump), "limit": 10 ** 9}
+    objects = [v for v in values if not v.startswith("-")]
+    if objects:
+        params["objects"] = objects
+    params.update({v[1:]: True for v in values if v.startswith("-")})
+    if KEEP_OURS:
+        params["keep_unreachable"] = True
+    if row:
+        params["row"] = row
+    reply = subprocess.run(
+        [str(BIN), "serve"], capture_output=True, text=True, check=True,
+        input=json.dumps({"id": 1, "method": "run_" + name, "params": params}) + "\n")
+    answer = json.loads(reply.stdout.splitlines()[-1])
+    if not answer.get("success"):
+        raise ToolError(f"run_{name} failed: {answer}")
+    result = answer["result"]
+    tool = [" | ".join(f"0x{v:08X}" if kind == "Id" else str(v)
+                       for cell in cells for kind, v in cell.items())
+            for cells in result["rows"]]
+    # A line of `run` can hold line breaks from a name, so compare the text.
+    if result["total_rows"] != len(tool) or "\n".join(tool).splitlines() != lines:
+        raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row}")
+    return lines
+
+
 def diff_dominator_tree(dump):
     """[(address, MAT, ours)]: `run dominator_tree` lists the top level of MAT's
     tree, with the same classes and sizes, largest retained first."""
@@ -844,10 +876,7 @@ def diff_dominator_tree(dump):
         name, address = re.match(r"([\s\S]+?) @ (0x[0-9a-f]+)", row[0]).groups()
         # MAT labels an array with its length.
         expected[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(row[1]), int(row[2]))
-    out = dump.parent / "tree.txt"
-    run([str(BIN), "run", str(dump), *KEEP_OURS, "dominator_tree"], out)
-    ours = [line.split(" | ")
-            for line in out.read_text().partition("Matched:")[2].splitlines()[1:]]
+    ours = [line.split(" | ") for line in our_rows(dump, ["dominator_tree"])]
     actual = {int(a, 16): (name, int(shallow), int(retained))
               for a, name, shallow, retained in ours}
     rows = [(hex(a), expected.get(a), actual.get(a))
@@ -886,15 +915,12 @@ def diff_object_sets(dump, top_level):
         "list_objects java.lang.ClassLoader -include_subclasses -include_loaded_instances",
         "list_objects no.such.Class",
     ]
-    out = dump.parent / "set.txt"
     # Each row of a result stands for its objects: MAT lists the same ones for
     # the class that the row names.
     picked = []
     for command, wanted in (("histogram java.lang.Thread -include_subclasses", None),
                             ("histogram", "java.lang.Thread")):
-        run([str(BIN), "run", str(dump), *KEEP_OURS, *shlex.split(command)], out)
-        names = [line.split(" | ")[0]
-                 for line in out.read_text().partition("Matched:")[2].splitlines()[1:]]
+        names = [line.split(" | ")[0] for line in our_rows(dump, shlex.split(command))]
         picked += [(command, row, f"list_objects {name}")
                    for row, name in enumerate(names, 1)
                    if (name == wanted if wanted else row <= 3)]
@@ -903,10 +929,7 @@ def diff_object_sets(dump, top_level):
         # MAT takes the OQL bare; our language wants the class name quoted.
         arguments = shlex.split(command.replace(threads, shlex.quote(
             'SELECT * FROM "java.lang.Thread";')))
-        options = ["--row", str(row)] if row else []
-        run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
-        lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
-        ours = [line.split(" | ") for line in lines]
+        ours = [line.split(" | ") for line in our_rows(dump, arguments, row)]
         # MAT counts an object twice if two values give it; its list, read by
         # address, holds the set once.
         text = mat_query(dump, same.replace(threads, threads[1:-1]))

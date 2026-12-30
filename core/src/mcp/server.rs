@@ -21,7 +21,7 @@ use crate::{
         new_session_id, timestamp_now, top_leak_ids, McpSessionStore, PersistedAiSession,
         SessionAnalysisSnapshot, SessionConversationSnapshot, MCP_SESSION_VERSION,
     },
-    query::{execute_query, parse_query},
+    query::{execute_query, open_row, parse_query, run_query, Objects, QuerySpec, QUERIES},
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     snapshot::{SnapshotPayload, SnapshotStore},
     workflow::{WorkflowKind, WorkflowState, WorkflowStore},
@@ -1505,7 +1505,7 @@ fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
 }
 
 fn tool_catalog() -> Value {
-    json!({
+    let mut catalog = json!({
         "tools": [
             {
                 "name": "list_tools",
@@ -1814,10 +1814,117 @@ fn tool_catalog() -> Value {
                 "output_schema": "{ closed: true }"
             }
         ]
+    });
+    if let Some(tools) = catalog["tools"].as_array_mut() {
+        tools.extend(query_tools());
+    }
+    catalog
+}
+
+/// How many rows a query tool returns when `limit` is not given.
+const QUERY_ROW_LIMIT: u64 = 100;
+
+/// The tool that runs `query` is `run_<name>`.
+const QUERY_TOOL_PREFIX: &str = "run_";
+
+/// One tool per registered query, from the registry's declarations.
+fn query_tools() -> impl Iterator<Item = Value> {
+    QUERIES.iter().map(|query| {
+        let mut params = vec![json!({ "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." })];
+        if query.objects != Objects::None {
+            params.push(json!({ "name": "objects", "type": "array<string>", "required": query.objects == Objects::Required, "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
+        }
+        params.extend(query.flags.iter().map(|flag| {
+            json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
+        }));
+        params.extend([
+            json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for." }),
+            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_rows counts them all." }),
+            snapshot_param(),
+            keep_unreachable_param(),
+        ]);
+        json!({
+            "name": format!("{QUERY_TOOL_PREFIX}{}", query.name),
+            "category": query.category,
+            "description": query.help,
+            "columns": query.columns,
+            "params": params,
+        })
     })
 }
 
+fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
+    let invalid = |detail: String| CoreError::InvalidInput(detail);
+    let params = match params {
+        Value::Object(map) => map,
+        _ => return Err(invalid("params must be an object".into())),
+    };
+    let mut heap_path = None;
+    let mut snapshot = None;
+    let mut keep_unreachable = false;
+    let mut row = None;
+    let mut limit = QUERY_ROW_LIMIT;
+    let mut command = vec![query.name.to_string()];
+    for (name, value) in params {
+        match name.as_str() {
+            "heap_path" => heap_path = Some(serde_json::from_value::<String>(value)?),
+            "snapshot" => snapshot = serde_json::from_value::<Option<String>>(value)?,
+            "keep_unreachable" => keep_unreachable = serde_json::from_value(value)?,
+            "row" => row = serde_json::from_value::<Option<usize>>(value)?,
+            "limit" => limit = serde_json::from_value(value)?,
+            "objects" if query.objects != Objects::None => {
+                let objects: Vec<String> = serde_json::from_value(value)?;
+                if let Some(flag) = objects.iter().find(|object| object.starts_with('-')) {
+                    return Err(invalid(format!(
+                        "'{flag}' is not an object; flags are parameters of their own"
+                    )));
+                }
+                command.extend(objects);
+            }
+            flag if query.flags.iter().any(|spec| spec.name == flag) => {
+                if serde_json::from_value(value)? {
+                    command.push(format!("-{flag}"));
+                }
+            }
+            other => {
+                return Err(invalid(format!(
+                    "query '{}' has no argument '{other}'",
+                    query.name
+                )))
+            }
+        }
+    }
+    let heap_path = heap_path.ok_or_else(|| invalid("heap_path is required".into()))?;
+    reject_kept_snapshot(keep_unreachable, &snapshot)?;
+    let (graph, dominator) = if let Some(key) = &snapshot {
+        let payload = snapshot_store().load_checked(key, &heap_path)?;
+        (payload.object_graph, payload.dominator_tree)
+    } else {
+        let graph = crate::hprof::parse_hprof_file_with_options(
+            &heap_path,
+            ParseOptions { keep_unreachable },
+        )?;
+        let dominator = crate::graph::build_dominator_tree(&graph);
+        (graph, dominator)
+    };
+    let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
+    if let Some(number) = row {
+        table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
+    }
+    let rows: Vec<_> = table
+        .rows
+        .iter()
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .map(|row| &row.cells)
+        .collect();
+    Ok(json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows }))
+}
+
 async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Value> {
+    let tool = packet.method.strip_prefix(QUERY_TOOL_PREFIX);
+    if let Some(query) = QUERIES.iter().find(|query| Some(query.name) == tool) {
+        return run_query_tool(query, packet.params);
+    }
     match packet.method.as_str() {
         "list_tools" => Ok(tool_catalog()),
         "open_snapshot" => {
