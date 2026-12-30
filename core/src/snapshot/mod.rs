@@ -691,7 +691,7 @@ mod tests {
         let store = SnapshotStore::new(store_dir.path().to_path_buf());
         let heap_file = write_temp_heap(b"pretend hprof bytes");
         let mut graph = make_graph();
-        graph.objects.number_references();
+        graph.objects.number_references(|| false);
         let dominator = build_dominator_tree(&graph);
         let manifest = store
             .save(heap_file.path().to_str().unwrap(), &graph, &dominator)

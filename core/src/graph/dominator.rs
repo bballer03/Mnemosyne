@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::ObjectId;
-use crate::operation::{self, NoopOperationObserver, OperationObserver, OperationPhase};
+use crate::operation::{self, OperationObserver, OperationPhase};
 
 /// Virtual super-root ID that doesn't collide with real HPROF object IDs.
 pub const VIRTUAL_ROOT_ID: ObjectId = u64::MAX;
@@ -52,8 +52,9 @@ pub struct DominatorTree {
 /// 3. Runs Lengauer-Tarjan from the virtual root.
 /// 4. Computes retained sizes via post-order traversal.
 pub fn build_dominator_tree(graph: &impl Snapshot) -> DominatorTree {
-    build_dominator_tree_controlled(graph, &NoopOperationObserver)
-        .expect("the no-op observer cannot cancel dominator construction")
+    // Also under `cancellable`: the callers have no way to take "cancelled".
+    build_dominator_tree_controlled(graph, &operation::Unstoppable)
+        .expect("this observer cannot cancel dominator construction")
 }
 
 /// Build a dominator tree with bounded cooperative cancellation checkpoints.
@@ -463,6 +464,9 @@ impl DominatorTree {
         // the tree can be as deep as the heap.
         let mut path = vec![(0, children(0))];
         while let Some((node, rest)) = path.last_mut() {
+            if operation::stop_asked() {
+                break;
+            }
             let node = *node;
             if let Some(at) = rest.next() {
                 let child = self.children[at as usize] as usize;
@@ -523,6 +527,7 @@ mod tests {
     use super::*;
     use crate::hprof::ObjectGraph;
     use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectKind};
+    use crate::operation::NoopOperationObserver;
     use crate::{OperationObserver, OperationProgressSnapshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
 

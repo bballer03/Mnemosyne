@@ -13,6 +13,7 @@ use serde::Serialize;
 use super::{execute_query_statement, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
+use crate::operation::stop_asked;
 use crate::snapshot::Snapshot;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -589,7 +590,7 @@ impl QueryTable {
         };
 
         self.rows
-            .retain(|row| filters.iter().all(|(at, f)| f.keeps(&row.cells[*at])));
+            .retain(|row| !stop_asked() && filters.iter().all(|(at, f)| f.keeps(&row.cells[*at])));
         // Both sorts are stable, so equal rows stay in the query's order.
         match sort {
             Some((at, true, descending)) => {
@@ -968,7 +969,11 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
         return;
     }
     let count = snapshot.object_ids().0.len() as u32;
-    numbers.extend((0..count).filter(|&n| classes.contains(&snapshot.class_of(n))));
+    numbers.extend(
+        (0..count)
+            .take_while(|_| !stop_asked())
+            .filter(|&n| classes.contains(&snapshot.class_of(n))),
+    );
 }
 
 /// What a query's rows are made from. `Snapshot` cannot be a trait object, so
@@ -1169,6 +1174,7 @@ impl<S: Snapshot> Source<'_, S> {
             .sum();
         self.dominator
             .dominated_by(parent)
+            .take_while(|_| !stop_asked())
             .filter_map(|id| {
                 let mut row = self.object_row(self.snapshot.number_of(id)?, id);
                 let retained = self.dominator.retained_size(id);
@@ -1189,9 +1195,16 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             *bytes += snapshot.shallow_size(number);
         };
         match input {
-            Some(set) => set.0.iter().copied().for_each(&mut add),
+            Some(set) => set
+                .0
+                .iter()
+                .copied()
+                .take_while(|_| !stop_asked())
+                .for_each(&mut add),
             None => {
-                (0..snapshot.object_ids().0.len() as u32).for_each(&mut add);
+                (0..snapshot.object_ids().0.len() as u32)
+                    .take_while(|_| !stop_asked())
+                    .for_each(&mut add);
                 // A class still in the heap has a row even with no instances.
                 for class in snapshot.classes() {
                     if snapshot.number_of(class.class_obj_id).is_some() {
@@ -1226,6 +1239,7 @@ impl<S: Snapshot> Rows for Source<'_, S> {
         let ids = self.snapshot.object_ids().0;
         set.0
             .iter()
+            .take_while(|_| !stop_asked())
             .map(|&number| self.object_row(number, ids[number as usize]))
             .collect()
     }

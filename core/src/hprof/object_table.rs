@@ -548,13 +548,19 @@ impl ObjectTable {
 
     /// Hold each reference as an object number, half the size of an address.
     /// Call when every object and reference is in.
-    pub(crate) fn number_references(&mut self) {
+    ///
+    /// Takes seconds on a large heap, so it asks `stop` now and then. After a
+    /// yes the table is of no more use: drop it.
+    pub(crate) fn number_references(&mut self, stop: impl Fn() -> bool) {
         assert!(!self.numbered, "references are numbered once");
         assert!(self.len() < MISSING as usize, "fewer than 2^31 objects");
         let mut targets = Vec::with_capacity(self.references.len());
         let mut missing = Vec::new();
         let mut missing_places = HashMap::new();
         for row in 0..self.len() {
+            if row % 65_536 == 0 && stop() {
+                return;
+            }
             let start = targets.len();
             for &id in self.span_of(&self.references, row) {
                 targets.push(match self.number_of(id) {
@@ -975,7 +981,7 @@ mod tests {
         add(&mut table, 20, &[10, 30]);
         add(&mut table, 30, &[40]);
         add(&mut table, 40, &[10]);
-        table.number_references();
+        table.number_references(|| false);
         table.remove_all(&[20]);
 
         assert_eq!(table.keys().copied().collect::<Vec<_>>(), [10, 30, 40]);
@@ -994,7 +1000,7 @@ mod tests {
         // 40 is an instance of the class object 10; the class of the others
         // has no object.
         table.push(40, 10, 0, ObjectKind::Instance);
-        table.number_references();
+        table.number_references(|| false);
         assert_eq!(table.outbound(0), [1, 2]);
         assert_eq!(table.outbound(3), [0]);
         assert_eq!(table.inbound(0), [3]);
@@ -1030,7 +1036,7 @@ mod tests {
         add(&mut table, 10, &[30, 99, 30]);
         add(&mut table, 20, &[10]);
         add(&mut table, 30, &[10]);
-        table.number_references();
+        table.number_references(|| false);
         table.remove_all(&[20]);
         let first = table.get(&10).unwrap();
         assert_eq!(first.references().collect::<Vec<_>>(), [30, 99, 30]);

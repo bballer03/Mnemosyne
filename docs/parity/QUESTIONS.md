@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q68 (2026-12-30) Progress and cancel over our line protocol (P1-46)
+**Choice:** the server speaks its own one-line JSON, not full JSON-RPC, so it
+takes MCP's names inside that: `params._meta.progressToken`,
+`notifications/progress` and `notifications/cancelled` with `requestId`.
+`progress` only numbers the notifications (no `total`), because each stage
+counts from zero; the stage's `phase`, `completed`, `total` and `unit` are
+beside it. A cancelled request still gets a response, with code
+`operation_cancelled`, where MCP would send none. Requests are still answered
+one at a time.
+**Reason:** an addition only; a client that sends neither sees no change. A
+response tells the client that the work has really stopped. To undo, revert the
+commit.
+Answer:
+
 ## Q67 (2026-12-30) P1-45 split again; the cancel handle belongs to the running thread
 **Choice:** P1-45 is now cancel of a query on the desktop and local server
 (the only hosts that can cancel one today). Named queries are P1-51, long

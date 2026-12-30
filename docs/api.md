@@ -53,6 +53,37 @@ Failed responses:
 }
 ```
 
+### Progress And Cancel
+
+Requests are answered one at a time, in the order sent.
+
+For progress, give a `progressToken` in `params._meta`:
+
+```json
+{"id":2,"method":"run_histogram","params":{"heap_path":"heap.hprof","_meta":{"progressToken":"a"}}}
+```
+
+Before the response, the server then writes `notifications/progress` lines:
+
+```json
+{"method":"notifications/progress","params":{"progressToken":"a","progress":3,"phase":"parsing","completed":1048576,"total":8388608,"unit":"bytes","indeterminate":false,"elapsedMs":12}}
+```
+
+`progress` numbers the notifications and only rises. `completed` and `total` are
+those of the stage named by `phase`, and start again with each stage. Not every
+stage of every method reports progress.
+
+To cancel a request that is running or waiting, name its `id`:
+
+```json
+{"method":"notifications/cancelled","params":{"requestId":2}}
+```
+
+The notification gets no response. The cancelled request answers with
+`error_details.code` = `operation_cancelled` and no result. Parsing, the
+dominator tree, `query_heap` and the `run_*` queries stop within about a second;
+other long work finishes its current step first, and its result is dropped.
+
 ## Method List
 
 The current server supports these methods:

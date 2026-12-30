@@ -5,13 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-46 (with P1-51), P1-47, P1-52
+**Next three rows:** P1-47, P1-52, P1-53
 **Blocked:** none
 
 ## Last session
-- P1-45 verified, narrowed to cancel of an OQL query on desktop and local server (Q67). `operation::cancellable(observer, work)` around the work; long loops ask `stop_asked()` and break. Proof: `scripts/parity/cancel.py DUMP` (release mnemosyne-web: `cargo build --release --manifest-path tauri/Cargo.toml -p mnemosyne-desktop-session --bin mnemosyne-web`).
-- P1-46 and P1-51 go together: MCP cancel wraps the tool in `cancellable`; named queries need `stop_asked()` in registry.rs loops and `retained_set`.
-- New: P1-52 (analyses, query progress), P1-53 (.tmp files), P1-54 (OQL speed on the 1 GB dump).
+- P1-46 and P1-51 verified: MCP takes `_meta.progressToken` and `notifications/cancelled` (Q68, docs/api.md). stdin is read on its own thread; each tool runs in `cancellable` on a blocking thread. `NoopOperationObserver` now follows the thread's observer, so unobserved parses report and stop. `build_dominator_tree` never cancels (callers cannot take it): use the controlled one to stop. Proof: `scripts/parity/cancel.py` on the 1 GB dump (server and MCP, about 4 minutes; build both release binaries first).
+- A new long loop needs `stop_asked()` or `observer.is_cancelled()`, at most 1 s apart. Something saved to disk after such a loop must check too (`persist_session`).
+- P1-47 is next (ui, needs the browser test). P1-55 is new (parse speed). P1-52 covers analyses.
+- Full proof: target/p1-46/full.sh.
 
 ## Before that
 - P1-43 verified: `run histogram -by_superclass|-by_class_loader|-by_package` (Q66), tree rows in `RowOf::Group` (registry.rs). diff.py "grouped histograms". 20 dumps equal in both modes (target/p1-43/full.sh), Rust 921, clippy (stable), fmt, harness tests. No UI or existing output changed, so no UI suite.

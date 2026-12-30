@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::operation::stop_asked;
 use crate::snapshot::{Object, Snapshot};
 
 /// The group, or set, of an object that has none. Four bytes each: a heap has
@@ -110,6 +111,9 @@ pub(crate) fn retained_set(graph: &impl Snapshot, members: &[u32]) -> Vec<u32> {
         visit(number, &mut stack);
     }
     while let Some(number) = stack.pop() {
+        if stop_asked() {
+            break;
+        }
         for next in graph.outgoing_numbers(number) {
             visit(next, &mut stack);
         }

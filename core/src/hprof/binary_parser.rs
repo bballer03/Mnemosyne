@@ -317,11 +317,15 @@ fn parse_hprof_reader<R: Read>(
     step(1);
     classify_primitive_arrays(&mut state.graph);
     add_class_objects(&mut state.graph);
-    set_shallow_sizes(&mut state);
+    set_shallow_sizes(&mut state, observer);
+    ensure_not_cancelled(observer)?;
     link_thread_locals(&mut state.graph);
     step(2);
     // No object or reference is added from here on.
-    state.graph.objects.number_references();
+    state
+        .graph
+        .objects
+        .number_references(|| observer.is_cancelled());
     ensure_not_cancelled(observer)?;
     step(3);
     // Needs every edge and shallow size, so it comes last.
@@ -1021,7 +1025,7 @@ fn add_class_objects(graph: &mut ObjectGraph) {
 /// Sizes as the JVM laid objects out: a header of one pointer and one
 /// reference, references of 4 bytes under compressed oops, and every object
 /// rounded up to the alignment the addresses show.
-fn set_shallow_sizes(state: &mut ParserState) {
+fn set_shallow_sizes(state: &mut ParserState, observer: &dyn OperationObserver) {
     let id_size = state.graph.identifier_size;
     let pointer = u64::from(id_size);
     let reference = if state.compressed_oops { 4 } else { pointer };
@@ -1058,6 +1062,11 @@ fn set_shallow_sizes(state: &mut ParserState) {
     }
 
     for row in 0..state.graph.objects.len() {
+        // Tens of millions of objects take seconds. The caller tells why the
+        // sizes are not all there.
+        if row % 65_536 == 0 && observer.is_cancelled() {
+            return;
+        }
         let id = state.graph.objects.id(row);
         // A class object's size is that of its static fields.
         if let Some(raw) = state.raw_classes.get(&id) {

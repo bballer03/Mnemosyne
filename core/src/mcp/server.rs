@@ -22,6 +22,10 @@ use crate::{
         new_session_id, timestamp_now, top_leak_ids, McpSessionStore, PersistedAiSession,
         SessionAnalysisSnapshot, SessionConversationSnapshot, MCP_SESSION_VERSION,
     },
+    operation::{
+        cancellable, stop_asked, CancellationToken, NoopOperationObserver, OperationObserver,
+        OperationProgressSnapshot,
+    },
     query::{
         execute_query, expand, open_row, parse_query, run_query, Arrange, Objects, QuerySpec,
         QUERIES,
@@ -34,8 +38,13 @@ use crate::{
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError,
+};
+use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{error, info};
 
 /// Configuration for the MCP server (currently informational).
@@ -51,20 +60,15 @@ pub async fn serve(options: McpServerOptions, config: AppConfig) -> CoreResult<(
     info!(host = %options.host, port = options.port, "starting MCP server over stdio");
     ArtifactStore::new(default_artifact_dir()).cleanup_expired();
 
-    let stdin = io::stdin();
-    let reader = BufReader::new(stdin);
-    let mut lines = reader.lines();
-    let mut stdout = io::stdout();
-
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let response = match serde_json::from_str::<RpcRequest>(&line) {
+    let running: Running = Arc::default();
+    let mut requests = read_requests(running.clone());
+    while let Some((request, token)) = requests.recv().await {
+        let response = match request {
             Ok(packet) => {
                 let id = packet.id.clone();
-                match handle_request(packet, &config).await {
+                let response = run_request(packet, token.clone(), config.clone()).await;
+                lock(&running).retain(|(_, other)| !other.is(&token));
+                match response {
                     Ok(value) => RpcResponse::success(id, value),
                     Err(err) => RpcResponse::from_core_error(id, &err),
                 }
@@ -72,14 +76,125 @@ pub async fn serve(options: McpServerOptions, config: AppConfig) -> CoreResult<(
             Err(err) => RpcResponse::invalid_json(Value::Null, format!("invalid JSON: {err}")),
         };
 
-        let serialized = serde_json::to_string(&response)?;
-        stdout.write_all(serialized.as_bytes()).await?;
-        stdout.write_all(b"\n").await?;
-        stdout.flush().await?;
+        write_line(&serde_json::to_string(&response)?)?;
     }
 
     info!("stdin closed; shutting down MCP server");
     Ok(())
+}
+
+/// The requests read and not yet answered: what a cancel can name.
+type Running = Arc<Mutex<Vec<(Value, CancellationToken)>>>;
+
+type Incoming = (serde_json::Result<RpcRequest>, CancellationToken);
+
+fn lock(running: &Running) -> MutexGuard<'_, Vec<(Value, CancellationToken)>> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read stdin on a thread of its own, so that a cancel is seen while a tool
+/// runs. The requests themselves are answered one at a time, in order.
+fn read_requests(running: Running) -> mpsc::UnboundedReceiver<Incoming> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(err) => {
+                    error!(%err, "cannot read stdin");
+                    break;
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let request = serde_json::from_str::<RpcRequest>(&line);
+            let token = CancellationToken::new();
+            if let Ok(packet) = &request {
+                if packet.method == "notifications/cancelled" {
+                    for (id, running) in lock(&running).iter() {
+                        if Some(id) == packet.params.get("requestId") {
+                            running.cancel();
+                        }
+                    }
+                    continue;
+                }
+                lock(&running).push((packet.id.clone(), token.clone()));
+            }
+            if sender.send((request, token)).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+/// Answer one request, stopping if it is cancelled, and send its progress if it
+/// gave a `progressToken`.
+async fn run_request(
+    mut packet: RpcRequest,
+    token: CancellationToken,
+    config: AppConfig,
+) -> CoreResult<Value> {
+    if token.is_cancelled() {
+        return Err(CoreError::OperationCancelled);
+    }
+    // `_meta` is the protocol's, not an argument of the tool.
+    let progress_token = packet
+        .params
+        .as_object_mut()
+        .and_then(|params| params.remove("_meta"))
+        .and_then(|mut meta| meta.get_mut("progressToken").map(Value::take));
+    let observer = Arc::new(McpObserver {
+        token,
+        progress_token,
+        sent: AtomicU64::new(0),
+    });
+    let runtime = Handle::current();
+    // `cancellable` holds for one thread, so the whole tool runs on it.
+    let work = tokio::task::spawn_blocking(move || {
+        cancellable(observer, || {
+            runtime.block_on(handle_request(packet, &config))
+        })
+    });
+    match work.await {
+        Ok(result) => result?,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
+}
+
+struct McpObserver {
+    token: CancellationToken,
+    progress_token: Option<Value>,
+    sent: AtomicU64,
+}
+
+impl OperationObserver for McpObserver {
+    fn progress(&self, event: OperationProgressSnapshot) {
+        let Some(progress_token) = &self.progress_token else {
+            return;
+        };
+        // MCP wants `progress` to rise with every notification, and each stage
+        // counts from zero: so it numbers the notifications, and the stage's
+        // own counts are beside it.
+        let mut params = serde_json::to_value(&event).unwrap_or_default();
+        params["progressToken"] = progress_token.clone();
+        params["progress"] = (self.sent.fetch_add(1, Ordering::Relaxed) + 1).into();
+        let notification = json!({ "method": "notifications/progress", "params": params });
+        if let Err(err) = write_line(&notification.to_string()) {
+            error!(%err, "cannot write progress");
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+}
+
+fn write_line(line: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1115,6 +1230,10 @@ fn workflow_step_response(state: &WorkflowState) -> CoreResult<Value> {
 }
 
 fn persist_session(store: &McpSessionStore, session: &PersistedAiSession) -> CoreResult<()> {
+    // What was made under a cancel may be partial.
+    if stop_asked() {
+        return Err(CoreError::OperationCancelled);
+    }
     store
         .save(session)
         .map_err(|err| CoreError::Other(anyhow!("session persist failed: {err}")))
@@ -1936,7 +2055,8 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                 ..Default::default()
             },
         )?;
-        let dominator = crate::graph::build_dominator_tree(&graph);
+        let dominator =
+            crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
         (graph, dominator)
     };
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
@@ -2005,7 +2125,8 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 &params.heap_path,
                 ParseOptions::default(),
             )?;
-            let dominator = crate::graph::build_dominator_tree(&graph);
+            let dominator =
+                crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
             let store = snapshot_store();
             let manifest = store.save(&params.heap_path, &graph, &dominator)?;
             Ok(serde_json::to_value(manifest)?)
@@ -2342,7 +2463,8 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         ..Default::default()
                     },
                 )?;
-                let dominator = crate::graph::build_dominator_tree(&graph);
+                let dominator =
+                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
                 (graph, dominator)
             };
             let query = parse_query(&params.query)
@@ -2450,7 +2572,8 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         ..Default::default()
                     },
                 )?;
-                let dominator = crate::graph::build_dominator_tree(&graph);
+                let dominator =
+                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
                 (graph, dominator)
             };
             let target_id = parse_inspect_object_id(&params.object_id)

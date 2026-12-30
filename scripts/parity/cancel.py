@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Cancel of a running query in the local server (ledger P1-45). MAT headless
+"""Cancel of a running query in the local server (ledger P1-45), and progress and
+cancel over MCP, named queries included (P1-46, P1-51). MAT headless
 cannot cancel, so there is nothing to compare: this checks Mnemosyne by itself.
 
     python3 scripts/parity/cancel.py DUMP
 
-DUMP should be large, so that each query below runs for seconds. Each one is
+DUMP should be large (1 GB), so that each query below runs for seconds. Each one is
 cancelled after a while and must answer "cancelled" within a second; then a
-short query must still give its rows. The release server is used
-($MNEMOSYNE_WEB overrides it).
+short query must still give its rows. The release server and CLI are used
+($MNEMOSYNE_WEB and $MNEMOSYNE override them).
 """
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -30,6 +32,143 @@ CASES = [
     ('SELECT @objectId FROM "*"', 3.0),
 ]
 LIMIT_SECONDS = 1.0
+
+CLI = Path(os.environ.get("MNEMOSYNE", REPO / "target/release/mnemosyne-cli"))
+
+# One named query over MCP, cancelled in each stage: seconds after the call, or
+# seconds after the dominators are done, when the query itself runs.
+RETAINED_SET = ("run_show_retained_set",
+                {"objects": ["java.lang.Object"], "include_subclasses": True})
+MCP_CASES = [("parsing", 1.0), ("reading done, building the graph", 4.0),
+             ("building the graph", 6.0), ("dominators", 9.5),
+             ("the query", None)]
+
+
+class Mcp:
+    def __init__(self, dump):
+        self.dump = str(dump)
+        self.server = subprocess.Popen(
+            [str(CLI), "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True)
+        self.lines = queue.Queue()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.server.stdout:
+            self.lines.put(json.loads(line))
+        self.lines.put(None)
+
+    def send(self, message):
+        self.server.stdin.write(json.dumps(message) + "\n")
+        self.server.stdin.flush()
+
+    def call(self, number, tool, args):
+        self.send({"id": number, "method": tool, "params": {
+            "heap_path": self.dump, "_meta": {"progressToken": number}, **args}})
+
+    def cancel(self, number):
+        self.send({"method": "notifications/cancelled", "params": {"requestId": number}})
+
+    def next(self, timeout=900):
+        message = self.lines.get(timeout=timeout)
+        if message is None:
+            sys.exit(f"FAIL MCP the server ended with {self.server.wait()}")
+        return message
+
+
+def answer_of(mcp):
+    """The next answer and the progress sent before it."""
+    events = []
+    while True:
+        message = mcp.next()
+        if message.get("method") != "notifications/progress":
+            return message, events
+        events.append(message["params"])
+
+
+def is_cancelled(answer):
+    return (answer.get("error_details") or {}).get("code") == "operation_cancelled"
+
+
+def progress_fault(events, number):
+    if not events:
+        return "no progress"
+    if any(e["progressToken"] != number for e in events):
+        return "another request's token"
+    steps = [e["progress"] for e in events]
+    if any(b <= a for a, b in zip(steps, steps[1:])):
+        return "progress does not rise"
+    for phase in {e["phase"] for e in events}:
+        done = [e["completed"] for e in events if e["phase"] == phase]
+        total = [e["total"] for e in events if e["phase"] == phase][-1]
+        if done != sorted(done) or done[-1] != total:
+            return f"{phase} does not rise to its total"
+    return None
+
+
+def check_mcp(dump):
+    faults = 0
+
+    def say(ok, text):
+        nonlocal faults
+        faults += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} MCP {text}")
+
+    mcp = Mcp(dump)
+    try:
+        tool, args = RETAINED_SET
+        mcp.call(1, tool, {**args, "limit": 1})
+        answer, events = answer_of(mcp)
+        fault = None if answer["success"] else answer["error"]
+        fault = fault or progress_fault(events, 1)
+        say(not fault, f"progress of a whole run: {len(events)} events" +
+            (f", {fault}" if fault else ""))
+
+        for number, (stage, after) in enumerate(MCP_CASES, 2):
+            mcp.call(number, tool, args)
+            sent = time.monotonic()
+            early = None
+            while early is None:
+                wait = 900 if after is None else sent + after - time.monotonic()
+                try:
+                    message = mcp.next(max(wait, 0))
+                except queue.Empty:
+                    break
+                if message.get("method") != "notifications/progress":
+                    early = message
+                    continue
+                params = message["params"]
+                if after is None and params["phase"] == "computing-dominators" \
+                        and params["completed"] == params["total"]:
+                    time.sleep(0.2)
+                    break
+            if early is not None:
+                say(False, f"cancel during {stage}: the call ended first")
+                continue
+            asked = time.monotonic()
+            mcp.cancel(number)
+            answer, _ = answer_of(mcp)
+            took = time.monotonic() - asked
+            say(is_cancelled(answer) and took <= LIMIT_SECONDS,
+                f"cancel during {stage}: answered {took:.2f} s later: "
+                f"{'cancelled' if is_cancelled(answer) else str(answer)[:200]}")
+
+        # A request still waiting for its turn is cancelled too.
+        mcp.call(20, "run_histogram", {"limit": 3})
+        mcp.call(21, "run_histogram", {"limit": 3})
+        mcp.cancel(21)
+        first, _ = answer_of(mcp)
+        asked = time.monotonic()
+        second, events = answer_of(mcp)
+        say(first["success"] and len(first["result"]["rows"]) == 3,
+            "a query after the cancels gives its rows")
+        say(second["id"] == 21 and is_cancelled(second) and not events
+            and time.monotonic() - asked <= LIMIT_SECONDS,
+            "a waiting request is cancelled without running")
+    finally:
+        mcp.server.stdin.close()
+        mcp.server.wait()
+    return faults
 
 
 def invoke(url, token, command, args):
@@ -100,6 +239,7 @@ def main():
     finally:
         server.terminate()
         server.wait()
+    faults += check_mcp(dump)
     sys.exit(1 if faults else 0)
 
 

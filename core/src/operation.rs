@@ -57,6 +57,11 @@ impl CancellationToken {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
+
+    /// Whether `other` is this signal, not one like it.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
 }
 
 /// Receives bounded progress updates and exposes cooperative cancellation.
@@ -65,12 +70,32 @@ pub trait OperationObserver: Send + Sync {
     fn is_cancelled(&self) -> bool;
 }
 
-/// Observer used by unchanged CLI and MCP call sites.
+/// The observer of a caller that has none of its own: it is the one the thread
+/// is [`cancellable`] under, and nothing outside that. So never pass it to
+/// [`cancellable`] itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoopOperationObserver;
 
 impl OperationObserver for NoopOperationObserver {
-    fn progress(&self, _event: OperationProgressSnapshot) {}
+    fn progress(&self, event: OperationProgressSnapshot) {
+        if let Some(observer) = CANCEL.with(|cancel| cancel.borrow().clone()) {
+            observer.progress(event);
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        stop_asked()
+    }
+}
+
+/// The observer of work that cannot give up half way: it passes progress on as
+/// [`NoopOperationObserver`] does, and never cancels.
+pub(crate) struct Unstoppable;
+
+impl OperationObserver for Unstoppable {
+    fn progress(&self, event: OperationProgressSnapshot) {
+        NoopOperationObserver.progress(event);
+    }
 
     fn is_cancelled(&self) -> bool {
         false
