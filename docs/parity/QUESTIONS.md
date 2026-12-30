@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q66 (2026-12-30) Histogram grouping is three flags (P1-43)
+**Choice:** `-by_superclass`, `-by_class_loader` and `-by_package` (MCP
+booleans), at most one, where MAT has `-groupBy`. The columns stay `class`,
+`objects`, `shallow_size`, so a group's name is in `class`. A package row is
+named in full (`java.util`), MAT's bootstrap row is `<bootstrap>` here. A
+superclass's own objects get no row of their own under it. `min_retained_size`
+is "not available" with grouping, and a group row gives no OQL text.
+**Reason:** named queries take on/off flags only; an addition. To undo, revert
+the commit.
+Answer:
+
 ## Q65 (2026-12-30) The triage workflow's fix step now says "not available" (P1-18)
 **Choice:** `fix` and `propose_fix` give a patch only for a source file found
 under the project root. The `triage_memory_leak` workflow has no project root

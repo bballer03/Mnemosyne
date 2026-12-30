@@ -1,14 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-41, P1-42, P1-43
+**Next three rows:** P1-45, P1-46, P1-47
 **Blocked:** none
 
 ## Last session
+- P1-43 verified: `run histogram -by_superclass|-by_class_loader|-by_package` (Q66), tree rows in `RowOf::Group` (registry.rs). diff.py "grouped histograms". 20 dumps equal in both modes (target/p1-43/full.sh), Rust 921, clippy (stable), fmt, harness tests. No UI or existing output changed, so no UI suite.
+- P1-45 is next and is large (cancel inside every query): split it first, HARD. P1-41 and P1-42 still wait for a query that needs them.
+- diff.py runs dumps in threads: keep per-dump state out of module globals (`LAST`).
+
+## Before that
 - P1-39 verified: `QueryTable::selection` (count, description, OQL) behind `run --row` and MCP `row`. diff.py `selection_faults`. 20 dumps equal in both modes, Rust 921, session 62, clippy (stable), fmt, harness, UI pass. Proof: target/p1-39/.
 - In our OQL `@objectAddress` is a string ("0x…"), so `= <number>` matches nothing; `@objectId = <number>` works. Belongs to P5-02.
 - P1-41 and P1-42 say "build with the first query that needs it": if none does yet, P1-43 is the next row with something to compare.

@@ -5,6 +5,7 @@
 //! P1-08-result-types.md.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use regex::Regex;
 use serde::Serialize;
@@ -26,6 +27,13 @@ pub struct QuerySpec {
     /// A row can be opened into the rows under it.
     pub tree: bool,
     rows: fn(&dyn Rows, Option<&ObjectSet>) -> Vec<Row>,
+}
+
+impl QuerySpec {
+    /// Whether a result of this query can be a tree, with rows to open.
+    pub fn has_levels(&self) -> bool {
+        self.tree || self.flags.iter().any(|flag| flag.name == BY_PACKAGE)
+    }
 }
 
 /// Whether a query works on objects given to it.
@@ -74,6 +82,15 @@ const INCLUDE_CLASS_INSTANCE: &str = "include_class_instance";
 const INCLUDE_LOADED_INSTANCES: &str = "include_loaded_instances";
 const RETAINED: &str = "retained";
 const MIN_RETAINED_SIZE: &str = "min_retained_size";
+const BY_SUPERCLASS: &str = "by_superclass";
+const BY_CLASS_LOADER: &str = "by_class_loader";
+const BY_PACKAGE: &str = "by_package";
+
+/// The flags that make a histogram a tree of groups and classes.
+const GROUPINGS: [&str; 3] = [BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
+
+/// What the bootstrap loader, which is no object, is called.
+const BOOTSTRAP: &str = "<bootstrap>";
 
 const INCLUDE_SUBCLASSES_FLAG: FlagSpec = FlagSpec {
     name: INCLUDE_SUBCLASSES,
@@ -108,6 +125,18 @@ const HISTOGRAM_FLAGS: &[FlagSpec] = &[
     FlagSpec {
         name: MIN_RETAINED_SIZE,
         help: "add the size each row retains at least",
+    },
+    FlagSpec {
+        name: BY_SUPERCLASS,
+        help: "a tree by inheritance: a class counts its subclasses' objects too",
+    },
+    FlagSpec {
+        name: BY_CLASS_LOADER,
+        help: "a tree of class loaders and the classes each defined",
+    },
+    FlagSpec {
+        name: BY_PACKAGE,
+        help: "a tree of packages and their classes",
     },
 ];
 
@@ -207,10 +236,96 @@ impl ObjectSet {
 }
 
 /// What a row stands for. A group's members are found only when asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum RowOf {
     Object(u32),
     Class(ClassId),
+    Group(Arc<Group>),
+}
+
+/// A row of a grouped histogram with rows under it.
+#[derive(Debug)]
+struct Group {
+    /// What the row stands for, as [`Selection::description`] says it.
+    what: String,
+    /// The class whose own objects the row counts besides its rows'.
+    own: Option<ClassId>,
+    rows: Vec<Row>,
+}
+
+/// The classes counted by a row of a histogram.
+fn classes_under(row: &Row) -> HashSet<ClassId> {
+    let (mut classes, mut rows) = (HashSet::new(), vec![row]);
+    while let Some(row) = rows.pop() {
+        match &row.of {
+            RowOf::Class(class) => {
+                classes.insert(*class);
+            }
+            RowOf::Group(group) => {
+                classes.extend(group.own);
+                rows.extend(&group.rows);
+            }
+            RowOf::Object(_) => {}
+        }
+    }
+    classes
+}
+
+/// Histogram rows in their order: largest shallow size first, then by name.
+fn largest_first(rows: &mut [Row]) {
+    rows.sort_by(|a, b| {
+        number(&b.cells[2])
+            .partial_cmp(&number(&a.cells[2]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| text(&a.cells[0]).cmp(&text(&b.cells[0])))
+    });
+}
+
+/// The row over `rows`, counting `own`'s objects too.
+fn group_row(name: String, what: String, own: Option<Row>, mut rows: Vec<Row>) -> Row {
+    let (mut objects, mut bytes) = (0, 0);
+    for row in rows.iter().chain(&own) {
+        if let [_, CellValue::Int(n), CellValue::Int(size)] = row.cells[..] {
+            objects += n;
+            bytes += size;
+        }
+    }
+    largest_first(&mut rows);
+    let own = own.and_then(|row| match row.of {
+        RowOf::Class(class) => Some(class),
+        _ => None,
+    });
+    Row {
+        cells: vec![
+            CellValue::Str(name),
+            CellValue::Int(objects),
+            CellValue::Int(bytes),
+        ],
+        of: RowOf::Group(Arc::new(Group { what, own, rows })),
+    }
+}
+
+/// Class rows as a tree of packages. The names share their first `from` bytes.
+fn by_package(classes: Vec<Row>, from: usize) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut packages: HashMap<String, Vec<Row>> = HashMap::new();
+    for row in classes {
+        let name = text(&row.cells[0]);
+        match name[from..].find('.') {
+            Some(dot) => packages
+                .entry(name[..from + dot].to_string())
+                .or_default()
+                .push(row),
+            None => rows.push(row),
+        }
+    }
+    for (package, classes) in packages {
+        let below = by_package(classes, package.len() + 1);
+        let what = format!("instances of the classes in package {package}");
+        rows.push(group_row(package, what, None, below));
+    }
+    largest_first(&mut rows);
+    rows
 }
 
 #[derive(Debug, Clone)]
@@ -506,11 +621,12 @@ impl QueryTable {
         dominator: &DominatorTree,
         row: &Row,
     ) -> bool {
-        match row.of {
+        match &row.of {
             RowOf::Object(number) if self.tree => {
-                let id = snapshot.object_ids().0[number as usize];
+                let id = snapshot.object_ids().0[*number as usize];
                 dominator.dominated_by(id).len() > 0
             }
+            RowOf::Group(group) => !group.rows.is_empty(),
             _ => false,
         }
     }
@@ -519,8 +635,9 @@ impl QueryTable {
     pub fn selection(&self, snapshot: &impl Snapshot, number: usize) -> Result<Selection, String> {
         let row = row_at(self, number)?;
         let objects = self.objects(snapshot, row).0.len();
-        let (description, oql) = match row.of {
-            RowOf::Object(at) => {
+        let (description, oql) = match &row.of {
+            RowOf::Group(group) => (group.what.clone(), None),
+            &RowOf::Object(at) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -533,7 +650,7 @@ impl QueryTable {
                     .map(|select| format!("{select} WHERE @objectId = {id};"));
                 (format!("{kind}{name} @ 0x{id:08X}"), oql)
             }
-            RowOf::Class(class) => {
+            &RowOf::Class(class) => {
                 let name = snapshot.class_name(class);
                 // A select by name takes every instance of every class of that
                 // name, so it is this set only if the row holds them all.
@@ -571,20 +688,17 @@ impl QueryTable {
 
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
-        match row.of {
-            RowOf::Object(number) => ObjectSet(vec![number]),
-            RowOf::Class(class_id) => ObjectSet(match &self.input {
-                Some(set) => set
-                    .0
-                    .iter()
-                    .copied()
-                    .filter(|&number| snapshot.class_of(number) == class_id)
-                    .collect(),
-                None => (0..snapshot.object_ids().0.len() as u32)
-                    .filter(|&number| snapshot.class_of(number) == class_id)
-                    .collect(),
-            }),
+        if let RowOf::Object(number) = row.of {
+            return ObjectSet(vec![number]);
         }
+        let classes = classes_under(row);
+        let member = |&number: &u32| classes.contains(&snapshot.class_of(number));
+        ObjectSet(match &self.input {
+            Some(set) => set.0.iter().copied().filter(member).collect(),
+            None => (0..snapshot.object_ids().0.len() as u32)
+                .filter(member)
+                .collect(),
+        })
     }
 }
 
@@ -631,7 +745,7 @@ pub fn expand(
         return Err("this result is not a tree".to_string());
     }
     for &number in path {
-        let of = row_at(&table, number)?.of;
+        let of = row_at(&table, number)?.of.clone();
         let source = Source {
             snapshot,
             dominator,
@@ -640,6 +754,7 @@ pub fn expand(
             RowOf::Object(parent) => {
                 source.dominator_level(snapshot.object_ids().0[parent as usize])
             }
+            RowOf::Group(group) => group.rows.clone(),
             RowOf::Class(_) => Vec::new(),
         };
         table.arrange(arrange)?;
@@ -704,6 +819,18 @@ pub fn run_query(
         ));
     }
 
+    let groupings: Vec<&str> = GROUPINGS
+        .into_iter()
+        .filter(|&grouping| flags.contains(grouping))
+        .collect();
+    if groupings.len() > 1 {
+        return Err("group the rows one way at a time".to_string());
+    }
+    if !groupings.is_empty() && flags.contains(MIN_RETAINED_SIZE) {
+        return Err(format!(
+            "-{MIN_RETAINED_SIZE} is not available for grouped rows"
+        ));
+    }
     if query.name == SHOW_RETAINED_SET {
         flags.insert(RETAINED);
     }
@@ -722,10 +849,13 @@ pub fn run_query(
         columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
         source.add_min_retained_sizes(&mut rows, input.as_ref());
     }
+    if let Some(&grouping) = groupings.first() {
+        rows = source.group(rows, grouping);
+    }
     Ok(QueryTable {
         query: query.name,
         columns,
-        tree: query.tree,
+        tree: query.tree || !groupings.is_empty(),
         rows,
         input,
     })
@@ -899,7 +1029,7 @@ impl<S: Snapshot> Source<'_, S> {
             .enumerate()
             .filter_map(|(at, row)| match row.of {
                 RowOf::Class(class) => Some((class, at)),
-                RowOf::Object(_) => None,
+                RowOf::Object(_) | RowOf::Group(_) => None,
             })
             .collect();
         let ids = self.snapshot.object_ids().0;
@@ -918,6 +1048,115 @@ impl<S: Snapshot> Source<'_, S> {
         for (row, size) in rows.iter_mut().zip(sizes) {
             row.cells.push(CellValue::Int(size as i64));
         }
+    }
+
+    /// Turn the class rows of a histogram into the tree `grouping` names.
+    fn group(&self, classes: Vec<Row>, grouping: &str) -> Vec<Row> {
+        match grouping {
+            BY_PACKAGE => by_package(classes, 0),
+            BY_CLASS_LOADER => self.by_class_loader(classes),
+            _ => self.by_superclass(classes),
+        }
+    }
+
+    fn by_class_loader(&self, classes: Vec<Row>) -> Vec<Row> {
+        let mut loaders: HashMap<u64, Vec<Row>> = HashMap::new();
+        for row in classes {
+            let loader = match row.of {
+                RowOf::Class(class) => self.snapshot.class(class).map(|c| c.class_loader_id),
+                _ => None,
+            };
+            loaders.entry(loader.unwrap_or(0)).or_default().push(row);
+        }
+        let mut rows: Vec<Row> = loaders
+            .into_iter()
+            .map(|(id, classes)| {
+                let name = match self.snapshot.number_of(id).filter(|_| id != 0) {
+                    Some(number) => {
+                        let class = self.snapshot.class_name(self.snapshot.class_of(number));
+                        format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
+                    }
+                    None if id == 0 => BOOTSTRAP.to_string(),
+                    None => format!("<unknown> @ 0x{id:08X}"),
+                };
+                let what = format!("instances of the classes defined by {name}");
+                group_row(name, what, None, classes)
+            })
+            .collect();
+        largest_first(&mut rows);
+        rows
+    }
+
+    /// Each class under its superclass, which is there even if none of the
+    /// objects are its own.
+    fn by_superclass(&self, classes: Vec<Row>) -> Vec<Row> {
+        let snapshot = self.snapshot;
+        let superclass = |class: ClassId| {
+            let above = snapshot.class(class)?.super_class_id;
+            snapshot.class(above).map(|_| above)
+        };
+        let mut own: HashMap<ClassId, Row> = classes
+            .into_iter()
+            .filter_map(|row| match row.of {
+                RowOf::Class(class) => Some((class, row)),
+                _ => None,
+            })
+            .collect();
+
+        let mut parents: HashMap<ClassId, Option<ClassId>> = HashMap::new();
+        for &class in own.keys() {
+            let (mut current, mut chain) = (class, HashSet::new());
+            while !parents.contains_key(&current) {
+                chain.insert(current);
+                // A damaged dump can name a class as its own superclass.
+                let above = superclass(current).filter(|above| !chain.contains(above));
+                parents.insert(current, above);
+                match above {
+                    Some(above) => current = above,
+                    None => break,
+                }
+            }
+        }
+
+        // Rows are made from the bottom up: a class after all its subclasses.
+        let mut waiting: HashMap<ClassId, usize> = HashMap::new();
+        for &above in parents.values().flatten() {
+            *waiting.entry(above).or_default() += 1;
+        }
+        let mut ready: Vec<ClassId> = parents
+            .keys()
+            .copied()
+            .filter(|class| !waiting.contains_key(class))
+            .collect();
+        ready.sort_unstable();
+        let mut below: HashMap<ClassId, Vec<Row>> = HashMap::new();
+        let mut top = Vec::new();
+        while let Some(class) = ready.pop() {
+            let name = snapshot.class_name(class).unwrap_or("<unknown>");
+            let row = match below.remove(&class) {
+                Some(rows) => {
+                    let what = format!("instances of {name} and its subclasses");
+                    group_row(name.to_string(), what, own.remove(&class), rows)
+                }
+                None => match own.remove(&class) {
+                    Some(row) => row,
+                    None => continue,
+                },
+            };
+            match parents[&class] {
+                Some(above) => {
+                    below.entry(above).or_default().push(row);
+                    let left = waiting.entry(above).or_default();
+                    *left -= 1;
+                    if *left == 0 {
+                        ready.push(above);
+                    }
+                }
+                None => top.push(row),
+            }
+        }
+        largest_first(&mut top);
+        top
     }
 
     /// The objects `parent` immediately dominates, as tree rows.

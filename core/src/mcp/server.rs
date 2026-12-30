@@ -1862,7 +1862,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
             snapshot_param(),
             keep_unreachable_param(),
         ]);
-        if query.tree {
+        if query.has_levels() {
             params.push(json!({ "name": "expand", "type": "array<number>", "required": false, "description": "Show the level under a row of the tree: one row number (from 1) per level." }));
         }
         json!({
@@ -1900,7 +1900,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             "offset" => offset = serde_json::from_value(value)?,
             "sort" => arrange.sort = serde_json::from_value(value)?,
             "filter" => arrange.filters = serde_json::from_value(value)?,
-            "expand" if query.tree => path = serde_json::from_value(value)?,
+            "expand" if query.has_levels() => path = serde_json::from_value(value)?,
             "objects" if query.objects != Objects::None => {
                 let objects: Vec<String> = serde_json::from_value(value)?;
                 if let Some(flag) = objects.iter().find(|object| object.starts_with('-')) {

@@ -538,7 +538,7 @@ selects ending in `;`; not for `run_dominator_tree`, required for
 (`retained` takes the objects' retained set; `min_retained_size` adds that
 column to a histogram: the size each row retains at least); `row` (list the objects that
 row N of the result stands for); `sort` and `filter` (below); `offset`
-(default 0) and `limit` (default 100); `expand` (`run_dominator_tree` only: show the level under a row, one row
+(default 0) and `limit` (default 100); `expand` (trees only, that is `run_dominator_tree` and a grouped histogram: show the level under a row, one row
 number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
 parameter is an error.
 
@@ -563,6 +563,14 @@ filtering happen before `offset` and `limit`, and apply to every level of a
 tree, so `expand` counts rows as shown. `row` picks from the sorted and
 filtered result; the list it opens is in its own order.
 
+`run_histogram` takes at most one of `by_superclass`, `by_class_loader` and
+`by_package`, which make the result a tree with the same columns; a group's
+name is in the `class` column. By superclass, a class's row counts the objects
+of its subclasses too, and the rows under it are its direct subclasses. By class
+loader, the loader without an object is `<bootstrap>`. By package, a package's
+rows are its packages and classes, and a class without a package is at the top.
+`min_retained_size` is not available with them.
+
 With `row`, `selection` says what was opened: `objects` (how many), `description`
 (such as `instances of java.lang.String`), `query` and `row` it came from, and
 `oql`, a select of exactly those objects ending in `;` that `objects` accepts.
@@ -576,6 +584,7 @@ as `Selection:` and `OQL:` lines.
 
 ```bash
 mnemosyne run heap.hprof --filter 'objects=>1000' --sort class histogram
+mnemosyne run heap.hprof --expand 1 histogram -by_package
 ```
 
 ## `map_to_code`

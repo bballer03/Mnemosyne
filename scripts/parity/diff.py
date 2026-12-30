@@ -33,6 +33,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -904,10 +905,14 @@ def mat_tables(dump, commands):
     return [parse_histogram(page) for page in mat_reports(dump, commands)]
 
 
+# What the last row asked of `our_rows` stands for; each job has its own.
+LAST = threading.local()
+
+
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
     """The rows of `run`, after checking that the query's MCP tool gives the same
     and that the totals are the sums of all rows. A cut list ends with its "Not
-    shown" line. With `row`, `our_rows.selection` is what that row stands for,
+    shown" line. With `row`, `LAST.selection` is what that row stands for,
     the same from both."""
     out = dump.parent / "query.txt"
     options = ["--row", str(row)] if row else []
@@ -950,7 +955,7 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
     if not answer.get("success"):
         raise ToolError(f"run_{name} failed: {answer}")
     result = answer["result"]
-    our_rows.selection = selection = result.get("selection")
+    LAST.selection = selection = result.get("selection")
     if row and told != {
             "Selection": f"{selection['objects']} objects, {selection['description']} "
                          f"(row {selection['row']} of {selection['query']})",
@@ -1204,11 +1209,143 @@ def diff_object_sets(dump, top_level):
     return rows
 
 
+GROUPINGS = {"by_superclass": "BY_SUPERCLASS", "by_class_loader": "BY_CLASSLOADER",
+             "by_package": "BY_PACKAGE"}
+GROUPED_SETS = ["", "java.util.HashMap.*", "java.util.AbstractMap -include_subclasses",
+                "no.such.Class"]
+GROUPS_OPENED = 8
+
+
+def mat_classes(dump):
+    """[{name, loader, address, objects, shallow, super}]: each class MAT knows.
+    MAT's query language gives no size for a class, so it is taken from the
+    histogram, shared by the objects of classes with the same name."""
+    sizes, named = {}, {}
+    for name, objects, shallow, *_ in csv_rows(mat_query(dump, "histogram")):
+        before = sizes.get(name, (0, 0))
+        sizes[name] = (before[0] + int(objects), before[1] + int(shallow))
+    query = ("SELECT c.@objectAddress, c.getName(), c.getClassLoaderAddress(), "
+             "c.getNumberOfObjects(), c.getSuperClass() FROM java.lang.Class c "
+             "WHERE (c implements org.eclipse.mat.snapshot.model.IClass)")
+    classes = []
+    for address, name, loader, objects, above, *_ in csv_rows(mat_query(dump, f'oql "{query}"')):
+        above = re.search(r"\[id=(0x[0-9a-f]+)", above)
+        classes.append({"name": name, "loader": int(loader), "address": int(address),
+                        "objects": int(objects), "super": int(above[1], 16) if above else None})
+        named[name] = named.get(name, 0) + int(objects)
+    for c in classes:
+        objects, shallow = sizes.get(c["name"], (0, 0))
+        c["shallow"] = shallow * c["objects"] // max(named[c["name"]], 1) if objects else 0
+    return classes
+
+
+def mat_group_tree(classes, grouping, loader_names):
+    """[(name, objects, shallow, rows under it)] as `grouping` arranges `classes`."""
+    def node(name, own, under):
+        return (name, sum(c["objects"] for c in own) + sum(n[1] for n in under),
+                sum(c["shallow"] for c in own) + sum(n[2] for n in under), under)
+
+    def leaf(c):
+        return node(java_name(c["name"]), [c], [])
+
+    if grouping == "by_class_loader":
+        by_loader = {}
+        for c in classes:
+            by_loader.setdefault(c["loader"], []).append(leaf(c))
+        return [node(loader_names.get(a, hex(a)), [], under) for a, under in by_loader.items()]
+    if grouping == "by_package":
+        def packages(names, depth):
+            rows, under = [], {}
+            for c in names:
+                parts = java_name(c["name"]).split(".")
+                if len(parts) > depth + 1:
+                    under.setdefault(".".join(parts[:depth + 1]), []).append(c)
+                else:
+                    rows.append(leaf(c))
+            return rows + [node(name, [], packages(inside, depth + 1))
+                           for name, inside in under.items()]
+        return packages(classes, 0)
+    known = {c["address"] for c in classes}
+    below = {}
+    for c in classes:
+        below.setdefault(c["super"] if c["super"] in known else None, []).append(c)
+
+    def inherited(c):
+        return node(java_name(c["name"]), [c], [inherited(s) for s in below.get(c["address"], [])])
+    return [inherited(c) for c in below.get(None, [])]
+
+
+def diff_grouped(dump):
+    """[(command, MAT, ours)]: a grouped histogram has MAT's top level, for the
+    whole heap and for sets, sorted and filtered too. MAT's headless mode writes
+    only that level, so the rows under the largest groups are compared with the
+    tree made from the classes MAT knows."""
+    rows = []
+    mat_loaders, loader_names = {}, {0: "<bootstrap>"}
+    for name, *_ in csv_rows(mat_query(dump, "histogram -groupBy BY_CLASSLOADER")):
+        if " @ " in name:
+            label, address = name.split(" @ ")
+            loader_names[int(address, 16)] = mat_loaders[name] = f"{label} @ 0x{int(address, 16):08X}"
+        else:
+            mat_loaders[name] = "<bootstrap>"
+
+    def table(lines):
+        return sorted((java_name(n), int(o), int(s)) for n, o, s, *_ in lines)
+
+    for flag, mat_flag in GROUPINGS.items():
+        for wanted in GROUPED_SETS:
+            command = f"histogram {wanted} -groupBy {mat_flag}"
+            expected = table((mat_loaders.get(r[0], r[0]), *r[1:])
+                             for r in csv_rows(mat_query(dump, command)))
+            actual = table(line.split(" | ") for line in
+                           our_rows(dump, ["histogram", *wanted.split(), "-" + flag]))
+            if expected != actual:
+                rows.append((command, sorted(set(expected) - set(actual))[:5],
+                             sorted(set(actual) - set(expected))[:5]))
+        mat = csv_rows(mat_query(dump, f"histogram -groupBy {mat_flag}",
+                                 options=["-filter=#1=>100", "-sort_column=#1"]))
+        ours = [line.split(" | ") for line in our_rows(
+            dump, ["histogram", "-" + flag], filters=["objects=>100"], sort="objects")]
+        if [(int(r[1]), int(r[2])) for r in mat] != [(int(r[1]), int(r[2])) for r in ours]:
+            rows.append((f"{flag} filtered and sorted", mat[:5], ours[:5]))
+
+    classes = mat_classes(dump)
+    for flag in GROUPINGS:
+        arguments = ["histogram", "-" + flag]
+        # Breadth first, the largest groups first, so that every level is seen.
+        waiting = [((), mat_group_tree(classes, flag, loader_names))]
+        opened = 0
+        while waiting and opened <= GROUPS_OPENED:
+            path, expected = waiting.pop(0)
+            lines = [line.split(" | ") for line in our_rows(dump, arguments, expand=path)]
+            actual = [(java_name(n), int(o), int(s)) for n, o, s in lines]
+            wanted = sorted(node[:3] for node in expected)
+            if sorted(actual) != wanted:
+                rows.append((f"{flag} rows under {path}",
+                             sorted(set(wanted) - set(actual))[:5],
+                             sorted(set(actual) - set(wanted))[:5]))
+                continue
+            sizes = [a[2] for a in actual]
+            if sizes != sorted(sizes, reverse=True):
+                rows.append((f"{flag} order under {path}", "largest first", sizes[:5]))
+            opened += 1
+            under = [(number, node) for number, row in enumerate(actual, 1)
+                     for node in expected if node[:3] == row and node[3]]
+            waiting += [(path + (number,), node[3]) for number, node in under[:3]]
+        # A group stands for the objects it counts.
+        first = our_rows(dump, arguments, row=1)
+        selection = LAST.selection
+        counted = int(our_rows(dump, arguments)[0].split(" | ")[1])
+        if selection["objects"] != counted or len(first) != counted:
+            rows.append((f"{flag} row 1 objects", counted, (selection, len(first))))
+    return rows
+
+
 def selection_faults(dump, label, ours):
     """What is wrong with the selection of the row just opened into `ours`: its
     count, and its OQL text, which must give the same objects. No text is right
     only when the class's name also stands for other objects."""
-    selection = our_rows.selection
+    selection = LAST.selection
     if selection["objects"] != len(ours):
         return [(f"{label}: selection count", len(ours), selection["objects"])]
     if selection["oql"]:
@@ -1528,6 +1665,7 @@ def compare_dump(source, dump, show):
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("grouped histograms", None if no_graph else diff_grouped(dump)),
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),
         ("column operations", None if no_graph else diff_column_ops(dump)),
     ]
