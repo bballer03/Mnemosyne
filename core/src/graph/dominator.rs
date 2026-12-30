@@ -1,10 +1,11 @@
 use crate::snapshot::column::{Column, Stored};
 use crate::snapshot::Snapshot;
 use std::cmp::Reverse;
+use std::time::Instant;
 
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::ObjectId;
-use crate::operation::{NoopOperationObserver, OperationObserver};
+use crate::operation::{self, NoopOperationObserver, OperationObserver, OperationPhase};
 
 /// Virtual super-root ID that doesn't collide with real HPROF object IDs.
 pub const VIRTUAL_ROOT_ID: ObjectId = u64::MAX;
@@ -66,6 +67,18 @@ pub fn build_dominator_tree_controlled(
     let ids = graph.object_ids().0;
     let node_of = |id| graph.number_of(id).expect("a root is an object") + 1;
 
+    let started = Instant::now();
+    let step = |done| {
+        operation::report_step(
+            observer,
+            OperationPhase::ComputingDominators,
+            started,
+            done,
+            4,
+        )
+    };
+    step(0);
+
     // -- 2. Run dominators, over the roots and the graph's own references ---
     let heap = HeapEdges {
         heap: graph,
@@ -73,6 +86,8 @@ pub fn build_dominator_tree_controlled(
         nodes: ids.len() + 1,
     };
     let dominators = immediate_dominators_of(heap, observer)?;
+
+    step(1);
 
     // -- 4. The tree, from each node to what it dominates -------------------
     // Counted first, so that `starts[i]` is where node `i`'s list ends, then
@@ -95,6 +110,8 @@ pub fn build_dominator_tree_controlled(
             tree[*start as usize] = node as u32;
         }
     }
+
+    step(2);
 
     // -- 5. Retained sizes, children before their dominator -----------------
     let mut order = Vec::with_capacity(tree.len() + 1);
@@ -121,6 +138,8 @@ pub fn build_dominator_tree_controlled(
     }
     drop(order);
 
+    step(3);
+
     // -- 6. Each list largest first, equals in address order ----------------
     for (done, pair) in starts.windows(2).enumerate() {
         if done.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
@@ -129,6 +148,8 @@ pub fn build_dominator_tree_controlled(
         tree[pair[0] as usize..pair[1] as usize]
             .sort_unstable_by_key(|&node| (Reverse(retained_sizes[node as usize]), node));
     }
+
+    step(4);
 
     Ok(DominatorTree {
         ids,

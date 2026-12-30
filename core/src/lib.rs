@@ -59,7 +59,7 @@ pub use hprof::{
 };
 pub use mapper::{CodeLocation, GitMetadata, MapToCodeRequest, SourceMapResult};
 pub use operation::{
-    CancellationToken, NoopOperationObserver, OperationObserver, OperationPhase,
+    observe_process, CancellationToken, NoopOperationObserver, OperationObserver, OperationPhase,
     OperationProgressSnapshot,
 };
 pub use plugin::{

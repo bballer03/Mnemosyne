@@ -76,12 +76,14 @@ mod index;
 pub use api::{Object, Snapshot};
 
 use crate::hprof::heaps::{self, selected_heap};
+use crate::operation::{self, NoopOperationObserver, OperationPhase};
 use std::{
     fmt::Write as _,
     fs::{self, File},
     io::Read,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
@@ -208,6 +210,17 @@ impl SnapshotStore {
             std::process::id(),
             WRITES.fetch_add(1, Ordering::Relaxed)
         ));
+        let started = Instant::now();
+        let step = |done| {
+            operation::report_step(
+                &NoopOperationObserver,
+                OperationPhase::Committing,
+                started,
+                done,
+                1,
+            )
+        };
+        step(0);
         if let Err(err) = index::write(&temp, &manifest, graph, dominator) {
             let _ = fs::remove_file(&temp);
             return Err(err.into());
@@ -216,6 +229,7 @@ impl SnapshotStore {
             &temp,
             &self.path_for(&index_key(&heap_sha256, graph.heaps.number())),
         )?;
+        step(1);
         // The cache of builds before the index, no longer read.
         let _ = fs::remove_file(self.root.join(format!("{heap_sha256}.json")));
 

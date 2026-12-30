@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-13, P1-14, P1-15
+**Next three rows:** P1-14, P1-15, P1-16
 **Blocked:** none
 
 ## Last session
+- P1-13 verified, narrowed to CLI parse progress and Ctrl-C (Q62); rest is P1-45 (queries), P1-46 (MCP), P1-47 (UI). A stage reports through `operation::report`/`report_step`; `observe_process` sees every operation. Proof: `scripts/parity/progress.py DUMP`.
+- The browser test is flaky (about half the runs, also without P1-13): `inspect_object failed TypeError: network error`. Run it again; noted on P1-44.
+
+## Before that
 - P1-12 verified: heaps are told apart by `hprof/heaps.rs` (`HeapCounter`), used by the parser, the overview and the value scan; `ParseOptions.heap_number`, else `--heap-number` / `MNEMOSYNE_HEAP_NUMBER` (Q61). Add `..Default::default()` to a new `ParseOptions`.
 - `diff.py --heap N` compares heap N; dumps.py now also makes two-heaps.hprof. The full proof list (target/p1-05/dumps.txt) stays the 18.
 - P1-13 is next. It will likely need splitting.

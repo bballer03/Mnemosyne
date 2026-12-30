@@ -33,6 +33,7 @@ use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     process,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -68,7 +69,7 @@ use mnemosyne_core::{
     },
     mapper::{map_to_code, MapToCodeRequest},
     mcp::{serve, McpServerOptions},
-    parse_hprof_file_with_options,
+    observe_process, parse_hprof_file_with_options,
     policy::{
         render_github_actions_report, render_json_envelope, render_junit_report,
         render_text_report, PolicyRenderContext,
@@ -89,8 +90,9 @@ use mnemosyne_core::{
         render_extra_reports, render_overview_report, render_report, ReportArtifact, ReportRequest,
     },
     snapshot::{SnapshotManifest, SnapshotPayload, SnapshotStore, SNAPSHOT_SCHEMA_VERSION},
-    CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, ParseOptions, Policy,
-    PolicyInput, Predicate, Severity as PolicySeverity,
+    CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, OperationObserver,
+    OperationPhase, OperationProgressSnapshot, ParseOptions, Policy, PolicyInput, Predicate,
+    Severity as PolicySeverity,
 };
 use tokio::signal;
 use tracing::{info, warn};
@@ -768,6 +770,9 @@ async fn run() -> Result<()> {
     install_tracing();
 
     let cli = Cli::parse();
+    observe_process(Box::new(StderrProgress {
+        json: std::env::var(PROGRESS_ENV).is_ok_and(|value| value == "json"),
+    }));
     let loaded_config = load_app_config(cli.config.as_deref()).map_err(map_config_error)?;
 
     if let Some(number) = cli.heap_number {
@@ -3031,6 +3036,49 @@ fn map_config_error(err: anyhow::Error) -> anyhow::Error {
     CoreError::ConfigError { detail, suggestion }.into()
 }
 
+/// The spinner on screen and what it says, so that progress can be added.
+static SPINNER: Mutex<Option<(ProgressBar, String)>> = Mutex::new(None);
+
+/// Set to `json` to get every progress event as a line on stderr.
+const PROGRESS_ENV: &str = "MNEMOSYNE_PROGRESS";
+
+/// Shows the progress of this run on stderr. Ctrl-C needs nothing here: it
+/// ends the process, and an index is only renamed into place when complete.
+struct StderrProgress {
+    json: bool,
+}
+
+impl OperationObserver for StderrProgress {
+    fn progress(&self, event: OperationProgressSnapshot) {
+        if self.json {
+            if let Ok(line) = serde_json::to_string(&event) {
+                eprintln!("{line}");
+            }
+            return;
+        }
+        let (Some(done), Some(total)) = (event.completed, event.total) else {
+            return;
+        };
+        let stage = match event.phase {
+            OperationPhase::Parsing => "reading",
+            OperationPhase::BuildingGraph => "building the object graph",
+            OperationPhase::ComputingDominators => "computing dominators",
+            OperationPhase::Committing => "writing the index",
+            _ => return,
+        };
+        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(100);
+        if let Ok(spinner) = SPINNER.lock() {
+            if let Some((pb, message)) = spinner.as_ref() {
+                pb.set_message(format!("{message} {stage} {percent}%"));
+            }
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
 fn start_spinner(message: impl Into<String>) -> ProgressBar {
     let pb = ProgressBar::new_spinner();
     pb.set_style(
@@ -3039,7 +3087,11 @@ fn start_spinner(message: impl Into<String>) -> ProgressBar {
             .expect("valid spinner template"),
     );
     pb.enable_steady_tick(Duration::from_millis(80));
-    pb.set_message(message.into());
+    let message = message.into();
+    pb.set_message(message.clone());
+    if let Ok(mut spinner) = SPINNER.lock() {
+        *spinner = Some((pb.clone(), message));
+    }
     pb
 }
 

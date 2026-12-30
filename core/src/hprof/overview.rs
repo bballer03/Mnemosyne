@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use super::binary_parser::ParserProgress;
 use super::gzip::DumpReader;
 use super::heaps::{self, HeapCounter};
 use super::{
@@ -16,6 +17,7 @@ use super::{
 use crate::analysis::ProvenanceMarker;
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::java_class_name;
+use crate::operation::NoopOperationObserver;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 
@@ -450,9 +452,19 @@ struct RawStackFrame {
 }
 
 pub fn parse_hprof_overview<R: Read>(
+    reader: R,
+    options: &OverviewOptions,
+    heap_path: &str,
+) -> CoreResult<OverviewSummary> {
+    read_overview(reader, options, heap_path, |_| {})
+}
+
+/// [`parse_hprof_overview`], telling `read` how far into the dump it is.
+fn read_overview<R: Read>(
     mut reader: R,
     options: &OverviewOptions,
     heap_path: &str,
+    mut read: impl FnMut(u64),
 ) -> CoreResult<OverviewSummary> {
     let header = parse_hprof_header(&mut reader)?;
     let id_size = match header.identifier_size {
@@ -535,6 +547,7 @@ pub fn parse_hprof_overview<R: Read>(
             }
             _ => skip_bytes(&mut reader, u64::from(length))?,
         }
+        read(total_bytes_processed);
     }
 
     counter.finish()?;
@@ -554,7 +567,18 @@ pub fn parse_hprof_overview_file(
     let canonical = path.as_ref().canonicalize()?;
     let reader = DumpReader::open(&canonical)?;
     let heap_path = canonical.to_string_lossy().into_owned();
-    parse_hprof_overview(reader, options, &heap_path)
+    let total_bytes = reader.file_length;
+    let mut progress = ParserProgress::new(
+        &NoopOperationObserver,
+        total_bytes,
+        reader.packed_read.clone(),
+    );
+    progress.report(0, true);
+    let summary = read_overview(reader, options, &heap_path, |read| {
+        progress.report(read, false)
+    })?;
+    progress.report(total_bytes, true);
+    Ok(summary)
 }
 
 fn parse_string_record<R: Read>(

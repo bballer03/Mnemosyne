@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q62 (2026-12-30) P1-13 split; `MNEMOSYNE_PROGRESS=json` for machine-readable progress
+**Choice:** P1-13 is now progress and Ctrl-C for a parse from the CLI. Queries
+are P1-45, MCP P1-46, the UI P1-47. The spinner on a terminal says the stage
+and its percentage. With `MNEMOSYNE_PROGRESS=json` every event is a JSON line
+on stderr (`phase`, `completed`, `total`, `unit`, `elapsedMs`); stdout is
+unchanged. No new flag and no signal handler: Ctrl-C ends the process as
+before. Stages after reading count steps, not objects.
+**Reason:** the row was much bigger than it looked, and a variable is easy to
+remove. To undo, revert the commit.
+Answer:
+
 ## Q61 (2026-12-30) A file with several heaps opens at heap 1, `--heap-number` chooses (P1-12)
 **Choice:** a new global CLI flag `--heap-number N` and the variable
 `MNEMOSYNE_HEAP_NUMBER` (for `serve`, `mnemosyne-web` and the desktop app). The

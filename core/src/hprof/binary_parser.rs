@@ -14,6 +14,7 @@ use super::values::{self, Values};
 use crate::errors::{CoreError, CoreResult};
 use crate::graph::metrics::handle_unreachable;
 use crate::hprof::java_class_name;
+use crate::operation;
 use crate::operation::{
     NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
 };
@@ -143,7 +144,7 @@ struct ParserState {
     scratch: Vec<u8>,
 }
 
-struct ParserProgress<'a> {
+pub(super) struct ParserProgress<'a> {
     observer: &'a dyn OperationObserver,
     started: Instant,
     total_bytes: u64,
@@ -156,7 +157,7 @@ struct ParserProgress<'a> {
 }
 
 impl<'a> ParserProgress<'a> {
-    fn new(
+    pub(super) fn new(
         observer: &'a dyn OperationObserver,
         total_bytes: u64,
         packed_read: Option<Arc<AtomicU64>>,
@@ -173,7 +174,7 @@ impl<'a> ParserProgress<'a> {
         }
     }
 
-    fn report(&mut self, completed: u64, force: bool) {
+    pub(super) fn report(&mut self, completed: u64, force: bool) {
         let completed = self
             .packed_read
             .as_ref()
@@ -191,14 +192,17 @@ impl<'a> ParserProgress<'a> {
             return;
         }
 
-        self.observer.progress(OperationProgressSnapshot {
-            phase: OperationPhase::Parsing,
-            completed: Some(completed),
-            total: Some(self.total_bytes),
-            unit: Some("bytes".to_string()),
-            indeterminate: false,
-            elapsed_ms: self.started.elapsed().as_millis() as u64,
-        });
+        operation::report(
+            self.observer,
+            OperationProgressSnapshot {
+                phase: OperationPhase::Parsing,
+                completed: Some(completed),
+                total: Some(self.total_bytes),
+                unit: Some("bytes".to_string()),
+                indeterminate: false,
+                elapsed_ms: self.started.elapsed().as_millis() as u64,
+            },
+        );
         self.last_completed = completed;
         self.last_percent = percent;
         self.last_emit = now;
@@ -298,25 +302,35 @@ fn parse_hprof_reader<R: Read>(
     }
 
     state.graph.heaps = counter.finish()?;
+    ensure_not_cancelled(observer)?;
+    progress.report(total_bytes, true);
+    let started = Instant::now();
+    let step =
+        |done| operation::report_step(observer, OperationPhase::BuildingGraph, started, done, 5);
+    step(0);
     state.graph.objects.sort();
     decode_pending_instances(&mut state);
 
     // ── Post-processing: resolve class names ───────────────────────
     resolve_class_names(&mut state, observer)?;
     ensure_not_cancelled(observer)?;
+    step(1);
     classify_primitive_arrays(&mut state.graph);
     add_class_objects(&mut state.graph);
     set_shallow_sizes(&mut state);
     link_thread_locals(&mut state.graph);
+    step(2);
     // No object or reference is added from here on.
     state.graph.objects.number_references();
     ensure_not_cancelled(observer)?;
+    step(3);
     // Needs every edge and shallow size, so it comes last.
     handle_unreachable(&mut state.graph, options.keep_unreachable);
+    step(4);
     state.graph.objects.spill();
     // The dominator tree has the same addresses.
     state.graph.objects.share_ids();
-    progress.report(total_bytes, true);
+    step(5);
 
     Ok(state.graph)
 }

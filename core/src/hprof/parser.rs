@@ -1,6 +1,8 @@
+use super::binary_parser::ParserProgress;
 use super::gzip::DumpReader;
 use super::tags::tag_name;
 use crate::errors::{CoreError, CoreResult};
+use crate::operation::NoopOperationObserver;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -124,7 +126,16 @@ impl HeapSummary {
 pub fn parse_heap(job: &HeapParseJob) -> CoreResult<HeapSummary> {
     let mut reader = DumpReader::open(Path::new(&job.path))?;
     let header = parse_hprof_header(&mut reader)?;
-    let (total_records, record_stats) = scan_hprof_records(&mut reader)?;
+    let total_bytes = reader.file_length;
+    let mut progress = ParserProgress::new(
+        &NoopOperationObserver,
+        total_bytes,
+        reader.packed_read.clone(),
+    );
+    progress.report(0, true);
+    let read = header.format.len() as u64 + 1 + 4 + 8;
+    let (total_records, record_stats) = scan_hprof_records(&mut reader, read, &mut progress)?;
+    progress.report(total_bytes, true);
     // Record sizes are of the unpacked dump.
     let classes = summarize_class_stats(&record_stats, reader.unpacked);
 
@@ -177,7 +188,11 @@ pub(super) fn parse_hprof_header<R: Read>(reader: &mut R) -> CoreResult<HprofHea
     })
 }
 
-fn scan_hprof_records<R: Read>(reader: &mut R) -> CoreResult<(u64, Vec<RecordStat>)> {
+fn scan_hprof_records<R: Read>(
+    reader: &mut R,
+    mut read: u64,
+    progress: &mut ParserProgress<'_>,
+) -> CoreResult<(u64, Vec<RecordStat>)> {
     use std::io::ErrorKind;
 
     let mut total_records = 0u64;
@@ -204,6 +219,8 @@ fn scan_hprof_records<R: Read>(reader: &mut R) -> CoreResult<(u64, Vec<RecordSta
         entry.count += 1;
         entry.bytes += length as u64;
         total_records += 1;
+        read += 9 + u64::from(length);
+        progress.report(read, false);
     }
 
     let mut record_stats: Vec<RecordStat> = stats.into_values().collect();
