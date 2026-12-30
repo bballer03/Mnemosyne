@@ -48,7 +48,7 @@ def generate():
                 stdout=sys.stderr,
             )
         paths.append(path)
-    return [*paths, two_heaps(classes)]
+    return [*paths, two_heaps(classes), text_values(classes)]
 
 
 def two_heaps(classes):
@@ -66,6 +66,15 @@ def two_heaps(classes):
         path.write_bytes(first.read_bytes() + records[records.index(0) + 13:])
         first.unlink()
         second.unlink()
+    return path
+
+
+def text_values(classes):
+    path = OUT / "text-values.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "TextValues.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "TextValues", str(path)],
+                       check=True, stdout=sys.stderr)
     return path
 
 

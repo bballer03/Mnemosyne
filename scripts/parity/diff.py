@@ -614,6 +614,49 @@ def diff_cut_lists(dump, mat, report, top_level):
     return rows
 
 
+def diff_text(source, dump, report):
+    """[(what, expected, got)]: the text of `analyze` says each section once and
+    holds no control character but the line break. On text-values.hprof, also:
+    one row for each value, and the worker thread retains what MAT says."""
+    log = dump.parent / "analyze-text.log"
+    command = [str(BIN), "analyze", str(dump), "--threads", "--strings", "--classloaders",
+               "--by-referrer", *KEEP_OURS]
+    rows, texts = [], {}
+    for name, extra in (("terminal", []), ("text file", ["--format", "text"]),
+                        ("markdown file", ["--format", "markdown"])):
+        out = dump.parent / "analyze.out"
+        # stdout only: the log on stderr is not the report.
+        done = subprocess.run(command + extra + (["--output-file", str(out)] if extra else []),
+                              capture_output=True, check=True)
+        data = out.read_bytes() if extra else done.stdout
+        bad = sum(byte < 32 and byte != 10 for byte in data)
+        if bad:
+            rows.append((f"{name}: control bytes", 0, bad))
+        texts[name] = data.decode(errors="replace")
+    terminal = texts["terminal"]
+    for heading, least in (("Histogram", 1), ("ClassLoader Report", 1),
+                           ("Duplicate [Cc]lasses", 0), ("Top referenced", 1),
+                           ("Thread Report", 1)):
+        found = len(re.findall(f"(?m)^{heading}", terminal))
+        if not least <= found <= 1:
+            rows.append((f"terminal: {heading} headings", 1, found))
+    if "Thread Locals" in terminal or "Dominated Objects" not in terminal:
+        rows.append(("thread column", "Dominated Objects", "Thread Locals"))
+    if source.name == "text-values.hprof":
+        for value in (r"worker\nsecond line", r"line one\nline two |pipe|"):
+            found = sum(line.startswith("|") and value in line for line in terminal.splitlines())
+            if found != 1:
+                rows.append((f"terminal: table rows of {value}", 1, found))
+        mat = [int(size) for name, size in (row[:2] for row in mat_table(
+            dump, "SELECT toString(t.name), t.@retainedHeapSize FROM java.lang.Thread t"))
+            if name.startswith("worker")]
+        ours = [t["retained_bytes"] for t in report.get("thread_report", {}).get("top_retainers", [])
+                if t["name"] == "worker\nsecond line"]
+        if mat != ours or not mat:
+            rows.append(("worker thread retained", mat, ours))
+    return rows
+
+
 def diff_threads(dump, report):
     """[(what, MAT, ours)]: all threads together retain MAT's retained set of them.
     None if the dump has no java.lang.Thread."""
@@ -1395,6 +1438,7 @@ def compare_dump(source, dump, show):
         ("thread retained total",
          None if no_graph or "java.lang.Thread" not in mat else diff_threads(dump, report)),
         ("collections", None if no_graph else diff_collections(dump, report, mat)),
+        ("analyze text", None if no_graph else diff_text(source, dump, report)),
         ("totals of cut lists", None if no_graph else diff_cut_lists(dump, mat, report, len(top_level))),
         ("listed dominators", None if no_graph else diff_dominators(top_level, report)),
         ("objects immediately dominated", None if no_graph else diff_dominated(dump, report)),

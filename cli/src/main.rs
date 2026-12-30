@@ -81,13 +81,15 @@ use mnemosyne_core::{
     report::{
         cut_note,
         diff::{render as render_diff_report, Format as DiffRenderFormat},
+        escape_controls,
         flamegraph::{
             collapse as collapse_flamegraph, render as render_flamegraph, CollapseOptions,
             FlameFormat, FlameRoot,
         },
         format_size,
         inspect::{render as render_inspect_report, Format as InspectRenderFormat},
-        render_extra_reports, render_overview_report, render_report, ReportArtifact, ReportRequest,
+        render_extra_reports, render_overview_report, render_report, render_text_before_tables,
+        ReportArtifact, ReportRequest,
     },
     snapshot::{SnapshotManifest, SnapshotPayload, SnapshotStore, SNAPSHOT_SCHEMA_VERSION},
     CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, OperationObserver,
@@ -1058,11 +1060,21 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
     finish_spinner(&pb, "Analysis complete.");
 
     let output_format = config.output.clone();
-    let mut report = render_report(&ReportRequest {
-        analysis: response.clone(),
-        format: output_format.clone(),
-    })?;
-    // On the terminal the tables below show these.
+    // On the terminal the tables below show some of the sections.
+    let tables_follow = args.output.is_none()
+        && matches!(output_format, OutputFormat::Text)
+        && !matches!(response.mode, AnalysisMode::Overview);
+    let mut report = if tables_follow {
+        ReportArtifact {
+            mime_type: "text/plain".into(),
+            contents: render_text_before_tables(&response),
+        }
+    } else {
+        render_report(&ReportRequest {
+            analysis: response.clone(),
+            format: output_format.clone(),
+        })?
+    };
     if args.output.is_some() && matches!(output_format, OutputFormat::Text) {
         report
             .contents
@@ -1074,7 +1086,10 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
         if matches!(output_format, OutputFormat::Text) {
             if let Some(histogram) = &response.histogram {
                 println!();
-                println!("{}", bold_label("Histogram:"));
+                println!(
+                    "{}",
+                    bold_label(&format!("Histogram (grouped by {:?}):", histogram.group_by))
+                );
                 println!("{}", build_histogram_table(histogram));
                 print_cut(histogram.entries.len(), "groups");
             }
@@ -3250,7 +3265,7 @@ fn build_histogram_table(histogram: &mnemosyne_core::HistogramResult) -> Table {
 
     for entry in histogram.entries.iter().take(TABLE_ROWS) {
         table.add_row(vec![
-            Cell::new(entry.key.as_str()).set_alignment(CellAlignment::Left),
+            Cell::new(escape_controls(&entry.key)).set_alignment(CellAlignment::Left),
             right_cell(entry.instance_count),
             right_cell(format_size(entry.shallow_size)),
             right_cell(format_size(entry.retained_size)),
@@ -3299,7 +3314,7 @@ fn build_referrer_table(report: &mnemosyne_core::analysis::ReferrerReport) -> Ta
         let top_classes = entry
             .top_referrer_classes
             .iter()
-            .map(|(class_name, count)| format!("{class_name}({count})"))
+            .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
             .collect::<Vec<_>>()
             .join(", ");
         table.add_row(vec![
@@ -3324,7 +3339,7 @@ fn build_thread_table(report: &mnemosyne_core::analysis::ThreadReport) -> Table 
     table.set_header(vec![
         header_cell("Name", CellAlignment::Left),
         header_cell("Retained", CellAlignment::Right),
-        header_cell("Thread Locals", CellAlignment::Right),
+        header_cell("Dominated Objects", CellAlignment::Right),
     ]);
 
     for thread in &report.top_retainers {
@@ -3346,9 +3361,9 @@ fn print_thread_stacks(report: &mnemosyne_core::analysis::ThreadReport) {
         };
 
         println!();
-        println!("{} {}", bold_label("Stack:"), thread.name);
+        println!("{} {}", bold_label("Stack:"), escape_controls(&thread.name));
         for frame in stack_trace {
-            let class_name = frame.class_name.replace('/', ".");
+            let class_name = escape_controls(&frame.class_name.replace('/', ".")).into_owned();
             match (&frame.source_file, frame.line_number) {
                 (Some(source_file), line) if line > 0 => {
                     println!(
@@ -3374,7 +3389,11 @@ fn print_thread_stacks(report: &mnemosyne_core::analysis::ThreadReport) {
                     mnemosyne_core::analysis::FrameLocalRootKind::JavaFrame => "local",
                     mnemosyne_core::analysis::FrameLocalRootKind::JniLocal => "jni-local",
                 };
-                println!("      {kind}: {} ({})", local.object_id, local.class_name);
+                println!(
+                    "      {kind}: {} ({})",
+                    local.object_id,
+                    escape_controls(&local.class_name)
+                );
             }
         }
     }
@@ -3411,7 +3430,8 @@ fn build_array_duplicates_table(report: &mnemosyne_core::analysis::ArrayReport) 
 
     for group in report.duplicate_groups.iter().take(TABLE_ROWS) {
         table.add_row(vec![
-            Cell::new(format!("{}[]", group.element_type)).set_alignment(CellAlignment::Left),
+            Cell::new(format!("{}[]", escape_controls(&group.element_type)))
+                .set_alignment(CellAlignment::Left),
             right_cell(group.length),
             right_cell(group.count),
             right_cell(format_size(group.total_wasted_bytes)),
@@ -3483,6 +3503,7 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
         header_cell("Instances", CellAlignment::Right),
         header_cell("Shallow", CellAlignment::Right),
         header_cell("Retained", CellAlignment::Right),
+        header_cell("Parent loader", CellAlignment::Right),
     ]);
 
     for loader in report.loaders.iter().take(TABLE_ROWS) {
@@ -3494,7 +3515,17 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
             right_cell(loader.ancestor_chain.len()),
             right_cell(loader.instance_count),
             right_cell(format_size(loader.total_shallow_bytes)),
-            right_cell(format_size(loader.retained_bytes.unwrap_or(0))),
+            right_cell(
+                loader
+                    .retained_bytes
+                    .map(format_size)
+                    .unwrap_or_else(|| "not available".into()),
+            ),
+            right_cell(
+                loader
+                    .parent_loader
+                    .map_or_else(|| "-".into(), |id| id.to_string()),
+            ),
         ]);
     }
 
@@ -3523,7 +3554,7 @@ fn print_classloader_duplicates(report: &mnemosyne_core::analysis::ClassLoaderRe
             .join(", ");
         println!(
             "  {} loaded by {} loaders: {}",
-            style(group.class_name.as_str()).cyan(),
+            style(escape_controls(&group.class_name)).cyan(),
             group.loader_count,
             loader_ids
         );
@@ -3540,7 +3571,7 @@ fn print_classloader_leak_candidates(report: &mnemosyne_core::analysis::ClassLoa
     for candidate in &report.potential_leaks {
         println!(
             "  {} ({})",
-            style(candidate.class_name.as_str()).cyan(),
+            style(escape_controls(&candidate.class_name)).cyan(),
             candidate.reason
         );
     }
@@ -3629,6 +3660,7 @@ struct TruncatedTableValue {
 }
 
 fn truncate_for_table(value: &str, max_width: usize) -> TruncatedTableValue {
+    let value = escape_controls(value);
     if value.chars().count() <= max_width {
         return TruncatedTableValue {
             display: value.to_string(),

@@ -9,6 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{to_string_pretty, Map, Value};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 const OVERVIEW_BANNER: &str = "Overview mode (streaming, no object graph)";
@@ -780,7 +781,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             let top_classes = entry
                 .top_referrer_classes
                 .iter()
-                .map(|(class_name, count)| format!("{class_name}({count})"))
+                .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                 .collect::<Vec<_>>()
                 .join(", ");
             push_kv(&mut doc, 4, "top_referrer_classes", top_classes);
@@ -970,10 +971,19 @@ fn toon_fields(doc: &mut String, indent: usize, fields: &Map<String, Value>) {
     }
 }
 
+/// The thread report's count is what the thread dominates; only its JSON name
+/// says otherwise.
+fn heading(key: &str) -> &str {
+    match key {
+        "thread_local_count" => "Dominated Objects",
+        other => other,
+    }
+}
+
 fn markdown_fields(doc: &mut String, fields: &Map<String, Value>) {
-    let escape = |value: &Value| cell(value).replace('|', "\\|").replace(['\n', '\r'], " ");
+    let escape = |value: &Value| escape_controls(&cell(value)).replace('|', "\\|");
     for (key, value) in fields.iter().filter(|(_, value)| table(value).is_none()) {
-        doc.push_str(&format!("- {key}: {}\n", escape(value)));
+        doc.push_str(&format!("- {}: {}\n", heading(key), escape(value)));
     }
     for (key, (columns, rows)) in fields
         .iter()
@@ -981,7 +991,7 @@ fn markdown_fields(doc: &mut String, fields: &Map<String, Value>) {
     {
         doc.push_str(&format!("\n### {key}\n\n|"));
         for column in &columns {
-            doc.push_str(&format!(" {column} |"));
+            doc.push_str(&format!(" {} |", heading(column)));
         }
         doc.push_str(&format!("\n|{}\n", "---|".repeat(columns.len())));
         for row in rows {
@@ -1007,7 +1017,7 @@ fn html_fields(doc: &mut String, fields: &Map<String, Value>) {
     {
         doc.push_str(&format!("<h3>{key}</h3><table><tr>"));
         for column in &columns {
-            doc.push_str(&format!("<th>{column}</th>"));
+            doc.push_str(&format!("<th>{}</th>", heading(column)));
         }
         doc.push_str("</tr>");
         for row in rows {
@@ -1022,7 +1032,36 @@ fn html_fields(doc: &mut String, fields: &Map<String, Value>) {
     }
 }
 
+/// `text` with its control characters written as `\n`, `\t`, `\r` or `\u0000`, so
+/// that one value stays one row.
+pub fn escape_controls(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            c if c.is_control() => escaped.push_str(&format!("\\u{:04x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
+    Cow::Owned(escaped)
+}
+
+/// The text report for a terminal that goes on to show the histogram, the class
+/// loaders and the referrers as tables: those sections are left out here.
+pub fn render_text_before_tables(analysis: &AnalyzeResponse) -> String {
+    text_report(analysis, true)
+}
+
 fn render_text(analysis: &AnalyzeResponse) -> String {
+    text_report(analysis, false)
+}
+
+fn text_report(analysis: &AnalyzeResponse, tables_follow: bool) -> String {
     let mut body = format!(
         "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nUsed Heap: {}\nDetected Leaks: {}\nGraph Nodes: {}\n",
         analysis.summary.heap_path,
@@ -1043,11 +1082,11 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             body.push_str(&format!(
                 "[{}] {} ({:?}) → ~{}, {} retained objects\n  {}\n",
                 leak.id,
-                leak.class_name,
+                escape_controls(&leak.class_name),
                 leak.severity,
                 crate::report::format_size(leak.retained_size_bytes),
                 leak.retained_objects_text(),
-                leak.description
+                escape_controls(&leak.description)
             ));
             for marker in &leak.provenance {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -1069,14 +1108,14 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             body.push_str(&format!(
                 "{} dominated by {} (immediately dominates {})\n",
-                dom.name,
-                parent,
+                escape_controls(&dom.name),
+                escape_controls(parent),
                 object_count(dom.dominates)
             ));
         }
     }
 
-    if let Some(histogram) = &analysis.histogram {
+    if let Some(histogram) = analysis.histogram.as_ref().filter(|_| !tables_follow) {
         body.push_str("\nHistogram\n---------\n");
         body.push_str(&format!("Grouped by {:?}\n", histogram.group_by));
         if let Some(note) = cut_note(
@@ -1089,7 +1128,10 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
         for entry in histogram.entries.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} instances, shallow {} bytes, retained {} bytes\n",
-                entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
+                escape_controls(&entry.key),
+                entry.instance_count,
+                entry.shallow_size,
+                entry.retained_size
             ));
         }
     }
@@ -1110,17 +1152,23 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
         for entry in unreachable.by_class.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} objects, {} bytes\n",
-                entry.class_name, entry.count, entry.shallow_size
+                escape_controls(&entry.class_name),
+                entry.count,
+                entry.shallow_size
             ));
         }
     }
 
-    if let Some(classloaders) = &analysis.classloader_report {
+    if let Some(classloaders) = analysis
+        .classloader_report
+        .as_ref()
+        .filter(|_| !tables_follow)
+    {
         body.push_str("\nClassLoader Report\n------------------\n");
         for loader in &classloaders.loaders {
             body.push_str(&format!(
                 "{} [{} classes, {} instances, {} shallow bytes",
-                loader.class_name,
+                escape_controls(&loader.class_name),
                 loader.loaded_class_count,
                 loader.instance_count,
                 loader.total_shallow_bytes
@@ -1139,7 +1187,7 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             for group in &classloaders.duplicate_classes {
                 body.push_str(&format!(
                     "{} [{} loaders: {}]\n",
-                    group.class_name,
+                    escape_controls(&group.class_name),
                     group.loader_count,
                     loader_ids(group)
                 ));
@@ -1155,13 +1203,15 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             for leak in &classloaders.potential_leaks {
                 body.push_str(&format!(
                     "{} [{}]: {}\n",
-                    leak.class_name, leak.object_id, leak.reason
+                    escape_controls(&leak.class_name),
+                    leak.object_id,
+                    leak.reason
                 ));
             }
         }
     }
 
-    if let Some(referrers) = &analysis.referrer_report {
+    if let Some(referrers) = analysis.referrer_report.as_ref().filter(|_| !tables_follow) {
         body.push_str("\nTop referenced objects (by incoming reference count)\n-----------------------------------------------------\n");
         body.push_str(&format!(
             "Objects considered: {}\n",
@@ -1175,12 +1225,16 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             let top_classes: String = entry
                 .top_referrer_classes
                 .iter()
-                .map(|(class_name, count)| format!("{class_name}({count})"))
+                .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                 .collect::<Vec<_>>()
                 .join(", ");
             body.push_str(&format!(
                 "{} {} referrers={} retained={}B top=[{}]\n",
-                entry.object_id, entry.class_name, entry.referrer_count, retained, top_classes
+                entry.object_id,
+                escape_controls(&entry.class_name),
+                entry.referrer_count,
+                retained,
+                top_classes
             ));
         }
     }
@@ -1235,11 +1289,11 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             doc.push_str(&format!(
                 "- [`{}`] `{}` ({:?}): ~{}, {} retained objects — {}\n",
                 leak.id,
-                leak.class_name,
+                escape_controls(&leak.class_name),
                 leak.severity,
                 crate::report::format_size(leak.retained_size_bytes),
                 leak.retained_objects_text(),
-                leak.description
+                escape_controls(&leak.description)
             ));
             for marker in &leak.provenance {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -1261,8 +1315,8 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             doc.push_str(&format!(
                 "- `{}` immediately dominated by `{}` (immediately dominates {})\n",
-                dom.name,
-                parent,
+                escape_controls(&dom.name),
+                escape_controls(parent),
                 object_count(dom.dominates)
             ));
         }
@@ -1281,7 +1335,10 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         for entry in histogram.entries.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} instances, shallow {} bytes, retained {} bytes\n",
-                entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
+                escape_controls(&entry.key),
+                entry.instance_count,
+                entry.shallow_size,
+                entry.retained_size
             ));
         }
     }
@@ -1302,7 +1359,9 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         for entry in unreachable.by_class.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} objects, {} bytes\n",
-                entry.class_name, entry.count, entry.shallow_size
+                escape_controls(&entry.class_name),
+                entry.count,
+                entry.shallow_size
             ));
         }
     }
@@ -1312,7 +1371,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         for loader in &classloaders.loaders {
             doc.push_str(&format!(
                 "- `{}`: {} classes, {} instances, {} shallow bytes",
-                loader.class_name,
+                escape_controls(&loader.class_name),
                 loader.loaded_class_count,
                 loader.instance_count,
                 loader.total_shallow_bytes
@@ -1331,7 +1390,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             for group in &classloaders.duplicate_classes {
                 doc.push_str(&format!(
                     "- `{}`: {} loaders ({})\n",
-                    group.class_name,
+                    escape_controls(&group.class_name),
                     group.loader_count,
                     loader_ids(group)
                 ));
@@ -1347,7 +1406,9 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             for leak in &classloaders.potential_leaks {
                 doc.push_str(&format!(
                     "- `{}` [`{}`]: {}\n",
-                    leak.class_name, leak.object_id, leak.reason
+                    escape_controls(&leak.class_name),
+                    leak.object_id,
+                    leak.reason
                 ));
             }
         }
@@ -1370,12 +1431,16 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
                 let top_classes: String = entry
                     .top_referrer_classes
                     .iter()
-                    .map(|(class_name, count)| format!("{class_name}({count})"))
+                    .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 doc.push_str(&format!(
                     "| `{}` | `{}` | {} | {} | {} |\n",
-                    entry.object_id, entry.class_name, entry.referrer_count, retained, top_classes
+                    entry.object_id,
+                    escape_controls(&entry.class_name),
+                    entry.referrer_count,
+                    retained,
+                    top_classes
                 ));
             }
         }

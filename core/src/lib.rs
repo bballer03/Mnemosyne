@@ -70,7 +70,8 @@ pub use policy::{
     PolicyResult, PolicyRule, Predicate, Severity, SkipReason, SkippedRule, Violation,
 };
 pub use report::{
-    render_extra_reports, render_report, render_report_with_plugins, ReportArtifact, ReportRequest,
+    escape_controls, render_extra_reports, render_report, render_report_with_plugins,
+    render_text_before_tables, ReportArtifact, ReportRequest,
 };
 
 #[cfg(any(test, feature = "test-fixtures"))]

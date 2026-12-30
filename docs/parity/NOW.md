@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-17, P1-18, P1-36
+**Next three rows:** P1-49, P1-18, P1-36
 **Blocked:** none
 
 ## Last session
+- P1-17 verified: each `analyze` section once, control characters escaped (`report::escape_controls`), thread column "Dominated Objects". diff.py section "analyze text"; dumps.py now also makes text-values.hprof (20 dumps in all, list in target/p1-17/dumps.txt, run with target/p1-17/full.sh).
+- P1-49 is new and next: a silent wrong answer (0 strings) from a cache whose dump copy is gone. Use --refresh until then when a dump was copied.
+
+## Before that
 - P1-16 verified: `Snapshot::outbounds`/`inbounds` are MAT's (class first, each once, no missing addresses); inbound arrays are built on first use in `object_table.rs` (Q64). Field names on both directions are not done. P1-48 is new (a class object's inbound list is huge). diff.py section "inbounds and outbounds".
 - Harness tests: `python3 scripts/tests/test_parity_diff.py`. Both diff.py modes with `--jobs 3` took under 30 minutes, one after the other.
 
