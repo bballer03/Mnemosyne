@@ -8,8 +8,8 @@ use mnemosyne_core::{
     },
     parse_hprof_with_options,
     query::{
-        execute_query, execute_query_statement, parse_query, parse_query_statement, CellValue,
-        QueryError, QueryStatement,
+        answer_query, execute_query, execute_query_statement, parse_query, parse_query_statement,
+        Answer, CellValue, QueryError, QueryStatement,
     },
     ParseOptions,
 };
@@ -2730,4 +2730,46 @@ fn multi_class_from_rejects_programmatic_list_over_limit() {
             .contains("multi-class FROM list exceeds limit"),
         "unexpected error: {error}"
     );
+}
+
+/// Enough objects that the rows are written in several batches by several
+/// threads: they come out as the whole result has them.
+#[test]
+fn rows_written_as_they_are_made_match_the_whole_result() {
+    let mut graph = ObjectGraph::new(8);
+    add_class(&mut graph, 1, 0, "com.example.Item", Vec::new());
+    let count = 16 * 1024 * (std::thread::available_parallelism().unwrap().get() + 2) + 7;
+    for at in 0..count as u64 {
+        graph.insert_object(HeapObject {
+            id: 0x1000 + at * 8,
+            class_id: 1,
+            shallow_size: at % 100,
+            references: Vec::new(),
+            field_data: Vec::new(),
+            kind: ObjectKind::Instance,
+        });
+    }
+    for text in [
+        r#"SELECT @objectId, @className, @shallowSize FROM "com.example.Item""#,
+        r#"SELECT * FROM "com.example.Item" LIMIT 40000"#,
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let whole = execute_query(&query, &graph, None).expect("query should execute");
+
+        let Answer::Rows(rows) = answer_query(&query, &graph, None, false).expect("should answer")
+        else {
+            panic!("rows expected");
+        };
+        let mut written = Vec::new();
+        rows.write(&mut written, |row, out| {
+            out.extend_from_slice(format!("{row:?}\n").as_bytes())
+        })
+        .expect("writing to a vector");
+
+        let expected: String = whole.rows.iter().map(|row| format!("{row:?}\n")).collect();
+        assert_eq!(rows.count(), whole.total_matched);
+        assert_eq!(rows.truncated, whole.truncated);
+        assert_eq!(rows.columns, whole.columns);
+        assert_eq!(String::from_utf8(written).unwrap(), expected);
+    }
 }

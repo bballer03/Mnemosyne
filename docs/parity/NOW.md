@@ -1,16 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-59, P1-60, P1-61
+**Next three rows:** P1-60, P1-61, P1-62
 **Blocked:** none
 
 ## Last session
+- P1-59 verified: CLI `query` makes rows in batches on every core (`answer_query`, `Rows::write`) instead of holding them all; same bytes out. New row P1-64 (MCP and desktop still hold every row, Q72). Proof: target/p1-59/full.sh, target/p1-59/same.py, progress.py on big-200m, Rust 927, clippy, fmt. UI not touched.
+- P1-60 is next: profile the first open of the 1 GB dump (snapshot save was 11.2 s).
+
+## Before that
 - P1-58 verified: queries, `analyze` and path searches report progress (CLI, MCP, server, desktop). A long loop uses `operation::walk` or `Progress`; loops inside one are silent, and so is anything under `operation::quiet()`. New row P1-63 (diffs, flame graphs, inbounds). Proof: `scripts/parity/progress.py` on target/p1-01/big-200m.hprof (needs both release binaries), target/p1-58/full.sh, target/p1-48/browser.sh, Rust 926, session 62, clippy (stable), fmt.
-- P1-59 is next and is HARD (rows that stream or are made in parallel): split it first if it grows.
 
 ## Before that
 - P1-57 verified: the other long operations stop on cancel within 1 s (MCP, desktop, server). New row P1-62 (path searches take 30 to 223 s on the 1 GB dump). A long loop that fills something kept (the inbound arrays) must check `stop_asked()` before storing it. Proof: `scripts/parity/cancel.py DUMP --others` on the 1 GB dump (about 12 minutes; object ids and delays are for that dump), target/p1-57/same.py (old and new binary), target/p1-57/full.sh.

@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q72 (2026-12-30) Only the CLI writes query rows as they are made (P1-59)
+**Choice:** P1-59 is the CLI `query` command, where it was measured. MCP
+`query_oql` and the desktop query still put every row in one reply; that is the
+new row P1-64.
+**Reason:** they cannot stream one JSON reply, so the fix is to cut their rows
+with a total (as P1-48 did for `inspect`), which changes their interface. To
+undo, drop P1-64.
+Answer:
+
 ## Q71 (2026-12-30) Reference lists are cut to 100 by default; `inspect --all-references` (P1-48)
 **Choice:** `inspect` (CLI, MCP `inspect_object`, desktop, the traverse-object-graph
 workflow) lists the first 100 references out, referrers in (by object id) and

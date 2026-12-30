@@ -15,6 +15,7 @@ use crate::{
 use regex::Regex;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 
 /// Bounded-walk-with-cycle-guard depth for `dominators(...)` chain
 /// resolution. Mirrors the pattern established by M13's
@@ -111,6 +112,23 @@ fn execute(
     graph: &impl Snapshot,
     derived: &Derived,
 ) -> Result<QueryResult, QueryError> {
+    let matched_ids = sorted_matches(query, graph, derived)?;
+    finalize_query_result(
+        &query.select,
+        query.limit,
+        graph,
+        derived,
+        matched_ids,
+        projected_columns(&query.select),
+    )
+}
+
+/// The ids `query` selects, in address order, before its `LIMIT`.
+fn sorted_matches(
+    query: &Query,
+    graph: &impl Snapshot,
+    derived: &Derived,
+) -> Result<Vec<ObjectId>, QueryError> {
     validate_supported_query(query, derived)?;
     if query_reads_values(query) && !graph.values_available() {
         return Err(QueryError::Unsupported(DUMP_UNAVAILABLE.to_string()));
@@ -127,18 +145,108 @@ fn execute(
         None => Vec::new(),
     };
 
-    let columns = projected_columns(&query.select);
     let mut matched_ids = resolve_matched_ids(query, graph, derived, &regexes)?;
     matched_ids.sort_unstable();
 
-    finalize_query_result(
-        &query.select,
-        query.limit,
+    Ok(matched_ids)
+}
+
+/// Rows each thread makes before the next ones are asked for.
+const ROWS_PER_THREAD: usize = 16 * 1024;
+
+/// What [`answer_query`] gives.
+pub enum Answer<'a, G> {
+    /// A result whose rows are made when they are written.
+    Rows(Rows<'a, G>),
+    /// A result that had to be made whole: `OBJECTS`, whose count needs every
+    /// row, and `@gcRootPath`, whose rows stop at a total size.
+    Whole(QueryResult),
+}
+
+/// Like [`execute_query`], for a caller that writes the rows out: a result of
+/// millions of rows is not held in memory.
+pub fn answer_query<'a, G: Snapshot + Sync>(
+    query: &'a Query,
+    graph: &'a G,
+    dominator: Option<&'a DominatorTree>,
+    full_paths: bool,
+) -> Result<Answer<'a, G>, QueryError> {
+    let mut derived = Derived::new(dominator);
+    derived.full_paths = full_paths;
+    let fields: &[FieldRef] = match &query.select {
+        SelectClause::Fields(fields)
+            if !select_references_built_in(&query.select, BuiltInField::GcRootPath) =>
+        {
+            fields
+        }
+        SelectClause::All => &SELECT_ALL,
+        _ => return execute(query, graph, &derived).map(Answer::Whole),
+    };
+
+    let mut ids = sorted_matches(query, graph, &derived)?;
+    let matched = ids.len();
+    ids.truncate(query.limit.unwrap_or(matched));
+    Ok(Answer::Rows(Rows {
+        columns: projected_columns(&query.select),
+        truncated: ids.len() < matched,
+        ids,
+        fields,
         graph,
-        derived,
-        matched_ids,
-        columns,
-    )
+        dominator,
+    }))
+}
+
+/// The rows of a query, not yet made.
+pub struct Rows<'a, G> {
+    pub columns: Vec<String>,
+    /// Whether the query's `LIMIT` left rows out.
+    pub truncated: bool,
+    ids: Vec<ObjectId>,
+    fields: &'a [FieldRef],
+    graph: &'a G,
+    dominator: Option<&'a DominatorTree>,
+}
+
+impl<G: Snapshot + Sync> Rows<'_, G> {
+    pub fn count(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Makes the rows, several threads at once, and writes them to `out` in
+    /// order. `encode` adds the bytes of one row. Stops early on a cancel.
+    pub fn write(
+        &self,
+        out: &mut impl Write,
+        encode: impl Fn(&[CellValue], &mut Vec<u8>) + Sync,
+    ) -> std::io::Result<()> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut buffers = vec![Vec::new(); threads];
+        let mut progress = Progress::new(OperationPhase::Rendering, "rows", self.ids.len());
+        for batch in self.ids.chunks(threads * ROWS_PER_THREAD) {
+            if stop_asked() {
+                break;
+            }
+            std::thread::scope(|scope| {
+                for (ids, buffer) in batch.chunks(ROWS_PER_THREAD).zip(&mut buffers) {
+                    let encode = &encode;
+                    scope.spawn(move || {
+                        let derived = Derived::new(self.dominator);
+                        for &id in ids {
+                            let (row, _) = project_row(self.fields, self.graph, &derived, id);
+                            encode(&row, buffer);
+                        }
+                    });
+                }
+            });
+            for buffer in &mut buffers {
+                out.write_all(buffer)?;
+                buffer.clear();
+            }
+            batch.iter().for_each(|_| progress.step());
+        }
+        progress.finish();
+        Ok(())
+    }
 }
 
 /// Evaluates a top-level OQL statement -- a single `Query`, or two `Query`s

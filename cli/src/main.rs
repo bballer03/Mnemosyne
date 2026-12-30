@@ -76,8 +76,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        execute_query, execute_query_with_full_paths, expand, open_row, parse_query, run_query,
-        Arrange, CellValue, Objects, QueryError, QUERIES,
+        answer_query, expand, open_row, parse_query, run_query, Answer, Arrange, CellValue,
+        Objects, QueryError, QUERIES,
     },
     report::{
         cut_note,
@@ -1824,26 +1824,39 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         }
     };
     let query = parse_query(&args.query).map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    let execute = if args.full_paths {
-        execute_query_with_full_paths
-    } else {
-        execute_query
-    };
-    let result = match execute(&query, &graph, Some(&dominator)) {
-        Ok(result) => result,
+    let answer = match answer_query(&query, &graph, Some(&dominator), args.full_paths) {
+        Ok(answer) => answer,
         Err(err) => exit_query_with_error(err),
     };
     finish_spinner(&pb, "Query complete.");
 
-    println!("{} {}", bold_label("Columns:"), result.columns.join(", "));
-    println!("{} {}", bold_label("Matched:"), result.total_matched);
-    print_query_rows(&result.rows)?;
-    if let Some(note) = result.cut_note() {
+    let (columns, matched) = match &answer {
+        Answer::Rows(rows) => (&rows.columns, rows.count()),
+        Answer::Whole(result) => (&result.columns, result.total_matched),
+    };
+    println!("{} {}", bold_label("Columns:"), columns.join(", "));
+    println!("{} {matched}", bold_label("Matched:"));
+    let (note, truncated) = match &answer {
+        Answer::Rows(rows) => {
+            let mut out = std::io::stdout().lock();
+            // Writing to a vector cannot fail.
+            rows.write(&mut out, |row, line| {
+                let _ = write_query_row(line, row);
+            })?;
+            out.flush()?;
+            (None, rows.truncated)
+        }
+        Answer::Whole(result) => {
+            print_query_rows(&result.rows)?;
+            (result.cut_note(), result.truncated)
+        }
+    };
+    if let Some(note) = note {
         println!(
             "{} {note} --full-paths writes everything.",
             bold_label("Note:")
         );
-    } else if result.truncated {
+    } else if truncated {
         println!("{} result set truncated by LIMIT", bold_label("Note:"));
     }
 
@@ -3696,15 +3709,19 @@ fn format_query_row(row: &[CellValue]) -> String {
 fn print_query_rows(rows: &[Vec<CellValue>]) -> std::io::Result<()> {
     let mut out = BufWriter::new(std::io::stdout().lock());
     for row in rows {
-        for (at, cell) in row.iter().enumerate() {
-            if at > 0 {
-                out.write_all(b" | ")?;
-            }
-            write_query_cell(&mut out, cell)?;
-        }
-        out.write_all(b"\n")?;
+        write_query_row(&mut out, row)?;
     }
     out.flush()
+}
+
+fn write_query_row(out: &mut impl Write, row: &[CellValue]) -> std::io::Result<()> {
+    for (at, cell) in row.iter().enumerate() {
+        if at > 0 {
+            out.write_all(b" | ")?;
+        }
+        write_query_cell(out, cell)?;
+    }
+    out.write_all(b"\n")
 }
 
 fn print_full_value_section(title: &str, values: &[(String, String)]) {
