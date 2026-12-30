@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q49 (2026-12-30) Column copies split from P1-01 (P1-34)
+**Choice:** P1-34 sorts and removes objects without a second copy of each
+column (done). P1-01 keeps the dominator step, the arrays on disk, the inbound
+arrays and the peak target. No library or output change.
+**Reason:** the rest of P1-01 is still more than one run.
+Answer:
+
 ## Q48 (2026-12-30) Parsing now writes a scratch file in the cache directory (P1-33)
 **Choice:** P1-33 is split from P1-01. After a parse, the object addresses,
 shallow sizes, kinds and array lengths go to a file with no name in the snapshot

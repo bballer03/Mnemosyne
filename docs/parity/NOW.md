@@ -9,11 +9,13 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
-- P1-33 verified: addresses, shallow sizes, kinds and lengths are in a mapped scratch file (`column::spill`, Q48) during the dominator step. 1 GB dump, `leaks` peak 1717 to 1407 MB (MAT 1253).
-- Next, P1-01. `leaks` is 154 MB above MAT. The dominator step now peaks near 1380 MB and the parse near 1360 MB (`link_thread_locals`/`number_references`: references as u64 addresses next to the numbered ones; `handle_unreachable`: `remove_all` work arrays), so both need to shrink.
-- `analyze` peaks at 1765 MB after the dominator step, in the analyses; mapped columns are read back there. Probe that before changing anything.
-- Measure with target/p1-01/peak.py and HOME=$PWD/target/p1-01/home; target/p1-01/mnemosyne-before is the binary from before P1-33.
-- Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh; about 15 minutes.
+- P1-34 verified: the parse no longer copies object columns (`Rows` in object_table.rs). Parse peak 1362 to 1125 MB on the 1 GB dump (MAT 1253).
+- Next, P1-01: only the steps after the parse are above MAT. `leaks` peaks at 1407 MB in the dominator step (154 MB over). It starts at about 333 MB resident after `spill`.
+- `analyze` peaks at 1760 MB after the dominator step, in the analyses; mapped columns are read back there. Probe that before changing anything.
+- Measure with target/p1-01/peak.py and HOME=$PWD/target/p1-01/home; target/p1-01/mnemosyne-before is the binary from before P1-34.
+- Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh and `python3 -I ../canoncache.py` in cache-out; about 12 minutes.
+- Probes are temporary edits: `git diff` before the proof, so none stays.
+- /tmp holds 3 GB of 4.9, some from old harness runs outside the repo.
 
 ## P1-32
 - P1-32 verified: the dominator computation uses three arrays fewer. 1 GB dump peak 2027 to 1717 MB for leaks, 1764 MB for analyze (MAT 1253), time the same.

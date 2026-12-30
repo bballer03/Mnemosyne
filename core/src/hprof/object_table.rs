@@ -91,6 +91,9 @@ impl<'a> From<&'a super::HeapObject> for Object<'a> {
 /// Marks a target that is not an object number.
 const MISSING: u32 = 1 << 31;
 
+/// The new number of a row that is removed.
+const REMOVED: u32 = u32::MAX;
+
 /// Marks a shallow size that is a place in `large_sizes`.
 const LARGE: u32 = 1 << 31;
 
@@ -559,7 +562,10 @@ impl ObjectTable {
     /// Number the objects by address. Of two records for one address, the
     /// later one stays.
     pub(crate) fn sort(&mut self) {
-        if self.ids.windows(2).all(|pair| pair[0] < pair[1]) {
+        let Some(first_out) = self.ids.windows(2).position(|pair| pair[0] >= pair[1]) else {
+            return;
+        };
+        if self.merge_tail(first_out + 1) {
             return;
         }
         let rows = u32::try_from(self.len()).expect("fewer than 2^32 objects");
@@ -578,28 +584,56 @@ impl ObjectTable {
             }
         }
         order.truncate(kept);
-        self.select(&order);
+        self.move_rows(&Rows::Ordered(&order));
     }
 
-    /// Keep the rows listed, in that order.
-    fn select(&mut self, order: &[u32]) {
-        self.class_objects.take();
-        fn gather<T: Pod>(column: &mut Column<T>, order: &[u32]) {
-            let gathered: Vec<T> = order.iter().map(|&row| column[row as usize]).collect();
-            *column = gathered.into();
+    /// Sort a table that is in order up to row `sorted`, without a copy of any
+    /// column: the class objects are added that way. False, with nothing done,
+    /// if too many rows follow or an address is there twice.
+    fn merge_tail(&mut self, sorted: usize) -> bool {
+        if self.len() - sorted > self.len() / 8 {
+            return false;
         }
-        gather(&mut self.ids, order);
-        gather(&mut self.class_numbers, order);
-        gather(&mut self.shallow_sizes, order);
-        gather(&mut self.kinds, order);
-        gather(&mut self.lengths, order);
-        gather(&mut self.reference_starts, order);
+        let mut tail: Vec<u32> = (sorted as u32..self.len() as u32).collect();
+        tail.sort_by_key(|&row| self.ids[row as usize]);
+        let twice = |pair: &[u32]| self.ids[pair[0] as usize] == self.ids[pair[1] as usize];
+        if tail.windows(2).any(twice) {
+            return false;
+        }
+        let places: Result<Vec<usize>, _> = tail
+            .iter()
+            .map(
+                |&row| match self.ids[..sorted].binary_search(&self.ids[row as usize]) {
+                    Ok(_) => Err(()),
+                    Err(place) => Ok(place),
+                },
+            )
+            .collect();
+        let Ok(places) = places else {
+            return false;
+        };
+        self.move_rows(&Rows::Merged {
+            tail: &tail,
+            places: &places,
+        });
+        true
+    }
+
+    /// Move the rows of every column that has one entry per object.
+    fn move_rows(&mut self, rows: &Rows) {
+        self.class_objects.take();
+        rows.apply(&mut self.ids);
+        rows.apply(&mut self.class_numbers);
+        rows.apply(&mut self.shallow_sizes);
+        rows.apply(&mut self.kinds);
+        rows.apply(&mut self.lengths);
+        rows.apply(&mut self.reference_starts);
         if !self.numbered {
-            gather(&mut self.reference_counts, order);
+            rows.apply(&mut self.reference_counts);
         }
         if !self.data_starts.is_empty() {
-            gather(&mut self.data_starts, order);
-            gather(&mut self.data_counts, order);
+            rows.apply(&mut self.data_starts);
+            rows.apply(&mut self.data_counts);
         }
     }
 
@@ -609,42 +643,20 @@ impl ObjectTable {
             return;
         }
         let mut removed = ids.iter().peekable();
-        let mut order = Vec::with_capacity(self.len());
+        let mut new_numbers = vec![REMOVED; self.len()];
+        let mut kept = 0;
         for (row, id) in self.ids.iter().enumerate() {
             while removed.next_if(|&gone| gone < id).is_some() {}
             if removed.peek() != Some(&id) {
-                order.push(row as u32);
+                new_numbers[row] = kept;
+                kept += 1;
             }
         }
-        // What stays never references what goes, so every target it holds
-        // has a new number.
-        let mut new_numbers = vec![u32::MAX; if self.numbered { self.len() } else { 0 }];
         if self.numbered {
-            for (new, &old) in order.iter().enumerate() {
-                new_numbers[old as usize] = new as u32;
-            }
+            self.keep_targets(&new_numbers);
         }
-        // Read before the rows move, as a numbered span ends where the next
-        // row's starts.
-        let kept_counts: Vec<u32> = if self.numbered {
-            order
-                .iter()
-                .map(|&row| self.reference_count(row as usize))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.select(&order);
-        if self.numbered {
-            compact(
-                self.targets.vec(),
-                self.reference_starts.vec(),
-                &kept_counts,
-            );
-            for target in self.targets.vec().iter_mut().filter(|t| **t & MISSING == 0) {
-                *target = new_numbers[*target as usize];
-            }
-        } else {
+        self.move_rows(&Rows::Kept(&new_numbers));
+        if !self.numbered {
             compact(
                 self.references.vec(),
                 self.reference_starts.vec(),
@@ -653,6 +665,34 @@ impl ObjectTable {
         }
         compact(self.data.vec(), self.data_starts.vec(), &self.data_counts);
         self.open = (self.references.len(), self.data.len());
+    }
+
+    /// Drop the targets of the rows that go, and renumber those that stay,
+    /// where they are. Call before the rows move: a span ends where the next
+    /// one starts, and each new start is left at the old row.
+    fn keep_targets(&mut self, new_numbers: &[u32]) {
+        let starts = self.reference_starts.vec();
+        let targets = self.targets.vec();
+        let mut written = 0;
+        for (row, &new) in new_numbers.iter().enumerate() {
+            if new == REMOVED {
+                continue;
+            }
+            let from = starts[row] as usize;
+            let to = starts
+                .get(row + 1)
+                .map_or(targets.len(), |&next| next as usize);
+            targets.copy_within(from..to, written);
+            starts[row] = place(written);
+            written += to - from;
+        }
+        targets.truncate(written);
+        targets.shrink_to_fit();
+        // What stays never references what goes, so every target it holds
+        // has a new number.
+        for target in targets.iter_mut().filter(|t| **t & MISSING == 0) {
+            *target = new_numbers[*target as usize];
+        }
     }
 
     pub(crate) fn id(&self, row: usize) -> ObjectId {
@@ -718,7 +758,55 @@ impl ObjectTable {
             Err(row) if row < last => order.insert(row, last as u32),
             Err(_) => return,
         }
-        self.select(&order);
+        self.move_rows(&Rows::Ordered(&order));
+    }
+}
+
+/// Where [`ObjectTable::move_rows`] takes each row. None of the ways holds a
+/// second copy of the column, except `Ordered`.
+enum Rows<'a> {
+    /// The rows listed, in that order.
+    Ordered(&'a [u32]),
+    /// Each row to its new number, which is not above the old one, or gone.
+    Kept(&'a [u32]),
+    /// The last rows, listed in `tail`, each before the row at its place.
+    /// Places are ascending and count the rows before the tail.
+    Merged {
+        tail: &'a [u32],
+        places: &'a [usize],
+    },
+}
+
+impl Rows<'_> {
+    fn apply<T: Pod>(&self, column: &mut Column<T>) {
+        match *self {
+            Self::Ordered(order) => {
+                let gathered: Vec<T> = order.iter().map(|&row| column[row as usize]).collect();
+                *column = gathered.into();
+            }
+            Self::Kept(new_numbers) => {
+                let items = column.vec();
+                let mut kept = 0;
+                for (row, &new) in new_numbers.iter().enumerate() {
+                    if new != REMOVED {
+                        items[kept] = items[row];
+                        kept += 1;
+                    }
+                }
+                items.truncate(kept);
+                items.shrink_to_fit();
+            }
+            Self::Merged { tail, places } => {
+                let items = column.vec();
+                let moved: Vec<T> = tail.iter().map(|&row| items[row as usize]).collect();
+                let mut end = items.len() - tail.len();
+                for (index, &place) in places.iter().enumerate().rev() {
+                    items.copy_within(place..end, place + index + 1);
+                    items[place + index] = moved[index];
+                    end = place;
+                }
+            }
+        }
     }
 }
 
@@ -757,6 +845,47 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_rows_added_out_of_order_are_merged_in() {
+        let mut table = ObjectTable::default();
+        let sorted: Vec<ObjectId> = (1..=20).map(|n| n * 10).collect();
+        for &id in &sorted {
+            add(&mut table, id, &[id + 1]);
+        }
+        add(&mut table, 105, &[7, 8]);
+        add(&mut table, 5, &[]);
+        table.sort();
+
+        let mut expected = sorted.clone();
+        expected.extend([5, 105]);
+        expected.sort();
+        assert_eq!(table.keys().copied().collect::<Vec<_>>(), expected);
+        for &id in &sorted {
+            assert_eq!(table.get(&id).unwrap().references, [id + 1]);
+            assert_eq!(table.get(&id).unwrap().shallow_size, id);
+        }
+        assert_eq!(table.get(&105).unwrap().references, [7, 8]);
+        assert_eq!(table.get(&105).unwrap().field_data, [105]);
+        assert!(table.get(&5).unwrap().references.is_empty());
+    }
+
+    #[test]
+    fn removing_from_a_numbered_table_renumbers_what_stays() {
+        let mut table = ObjectTable::default();
+        add(&mut table, 10, &[30, 99]);
+        add(&mut table, 20, &[10, 30]);
+        add(&mut table, 30, &[40]);
+        add(&mut table, 40, &[10]);
+        table.number_references();
+        table.remove_all(&[20]);
+
+        assert_eq!(table.keys().copied().collect::<Vec<_>>(), [10, 30, 40]);
+        let references = |id| table.get(&id).unwrap().references().collect::<Vec<_>>();
+        assert_eq!(references(10), [30, 99]);
+        assert_eq!(references(30), [40]);
+        assert_eq!(references(40), [10]);
+    }
 
     fn add(table: &mut ObjectTable, id: ObjectId, references: &[ObjectId]) {
         for &target in references {
