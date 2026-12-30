@@ -1,17 +1,11 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: GATE phase=1
 
 # Now
 
-**Fixes from the failed phase 1 gate (gate 7):**
-1. P1-64: give MCP `limit` (query_heap and run_<name>) a ceiling. With limit
-   1e9 the server aborts on big-200m.hprof; diff.py asks for that in "object
-   sets" and "grouped histograms", so page there. Proof includes a whole
-   diff.py run of target/p1-01/big-200m.hprof. Repro: target/gate7-log/sets.py.
-
-**Phase:** 1 Engine (gate 7: NO-GO)
+**Phase:** 1 Engine (gate 7: NO-GO, its one fix is done)
 **Current row:** none
-**Next three rows:** P1-64, then the phase 1 gate again
+**Next three rows:** the phase 1 gate again (gate 8), then phase 2
 **Blocked:** none
 
 ## Gate 7 (on 38bc8d7, clean build, empty cache)
@@ -24,6 +18,9 @@ NEXT: BUILD phase=1 HARD
 - MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
 
 ## Last session
+- P1-64 verified again after gate 7: an MCP reply holds at most 100000 rows (Q75), and diff.py pages. The whole diff.py run of the 5 M object dump ends with every section equal (target/p1-64/big.log; about 30 minutes with new MAT queries, Python up to 5.3 GB of 9 GB, so run that dump alone, not with --jobs). Rust 932, clippy (stable), fmt, Python tests, 20 dumps in both modes. No UI or desktop code changed.
+
+## Before that
 - P1-69 verified: a cancel late in a class diff of the 1 GB dump is answered within 0.49 s over 33 tries (was 1.61 s). The parser's unreachable-object step now checks for a cancel. Proof: target/p1-69/ (cancel_fine.log, full.sh both modes, progress.log), Rust 932, clippy, fmt. No output or UI changed. P1-44 is a UI row: it needs a screenshot and a browser test.
 
 ## Before that

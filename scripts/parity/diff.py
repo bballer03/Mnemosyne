@@ -931,7 +931,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
                 if line.startswith(("Selection:", "OQL:")))
     lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
     name, *values = arguments
-    params = {"heap_path": str(dump), "limit": 10 ** 9 if limit is None else limit}
+    wanted = 10 ** 9 if limit is None else limit
+    params = {"heap_path": str(dump), "limit": wanted}
     if expand:
         params["expand"] = list(expand)
     if offset:
@@ -948,13 +949,30 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         params["keep_unreachable"] = True
     if row:
         params["row"] = row
-    reply = subprocess.run(
-        [str(BIN), "serve"], capture_output=True, text=True, check=True,
-        input=json.dumps({"id": 1, "method": "run_" + name, "params": params}) + "\n")
-    answer = json.loads(reply.stdout.splitlines()[-1])
-    if not answer.get("success"):
-        raise ToolError(f"run_{name} failed: {answer}")
-    result = answer["result"]
+    def ask():
+        reply = subprocess.run(
+            [str(BIN), "serve"], capture_output=True, text=True, check=True,
+            input=json.dumps({"id": 1, "method": "run_" + name, "params": params}) + "\n")
+        answer = json.loads(reply.stdout.splitlines()[-1])
+        if not answer.get("success"):
+            raise ToolError(f"run_{name} failed: {answer}")
+        return answer["result"]
+
+    result = ask()
+    # A reply holds at most 100000 rows, so read the rest page by page.
+    while "more" in result and len(result["rows"]) < wanted:
+        params["offset"] = offset + len(result["rows"])
+        params["limit"] = wanted - len(result["rows"])
+        page = ask()
+        if not page["rows"] or page["total_rows"] != result["total_rows"]:
+            raise ToolError(f"run_{name}: no page at {params['offset']} of {result['total_rows']} rows")
+        result["rows"] += page["rows"]
+        if "has_children" in result:
+            result["has_children"] += page["has_children"]
+        if "more" in page:
+            result["more"] = page["more"]
+        else:
+            del result["more"]
     LAST.selection = selection = result.get("selection")
     if row and told != {
             "Selection": f"{selection['objects']} objects, {selection['description']} "

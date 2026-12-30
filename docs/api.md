@@ -518,7 +518,7 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
 
 - `heap_path` string, required
 - `query` string, required
-- `limit` number, optional, defaults to `100`; the most rows to return
+- `limit` number, optional, defaults to `100`; the most rows to return. A reply holds at most 100000 rows, whatever `limit` asks for; `truncated` says rows are left out, and the CLI `query` writes them all
 - `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to. Not allowed with `snapshot`
 - `snapshot` string, optional
 
@@ -577,7 +577,7 @@ selects ending in `;`; not for `run_dominator_tree`, required for
 (`retained` takes the objects' retained set; `min_retained_size` adds that
 column to a histogram: the size each row retains at least); `row` (list the objects that
 row N of the result stands for); `sort` and `filter` (below); `offset`
-(default 0) and `limit` (default 100); `expand` (trees only, that is `run_dominator_tree` and a grouped histogram: show the level under a row, one row
+(default 0) and `limit` (default 100, at most 100000; read more with `offset`); `expand` (trees only, that is `run_dominator_tree` and a grouped histogram: show the level under a row, one row
 number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
 parameter is an error.
 

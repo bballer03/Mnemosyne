@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q75 (2026-12-31) An MCP reply holds at most 100000 rows (P1-64)
+**Choice:** `limit` above 100000 is cut to 100000 in `query_heap` and every
+`run_*` query, without an error; `truncated` or `more` says rows are left out.
+`run_*` reads the rest with `offset`; `query_heap` has no paging, the CLI
+`query` writes everything.
+**Reason:** `limit` 1e9 on a 5 M object dump aborted the server. An answer that
+says it is cut is safer than an error. To undo, revert the commit.
+Answer:
+
 ## Owner note 1 (2026-12-30) Finish phase 1 and start the UI
 **Question:** which rows must be done before phase 2?
 Answer: None of the open ones. Run the phase 1 gate next, then start phase 2.

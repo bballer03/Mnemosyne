@@ -1729,7 +1729,7 @@ fn tool_catalog() -> Value {
                     keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "query", "type": "string", "required": true, "description": "Query text." },
-                    { "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_matched counts them all; truncated says some are left out." },
+                    { "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return, at most 100000. total_matched counts them all; truncated says some are left out." },
                     snapshot_param()
                 ]
             },
@@ -1968,6 +1968,10 @@ fn tool_catalog() -> Value {
 /// How many rows a query tool returns when `limit` is not given.
 const QUERY_ROW_LIMIT: u64 = 100;
 
+/// The most rows one reply holds, whatever `limit` asks for: a reply is built
+/// in memory, and one of millions of rows aborts the server.
+const QUERY_ROW_CEILING: u64 = 100_000;
+
 /// The tool that runs `query` is `run_<name>`.
 const QUERY_TOOL_PREFIX: &str = "run_";
 
@@ -1986,7 +1990,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
             json!({ "name": "sort", "type": "string", "required": false, "description": "A column name, with :asc or :desc if wanted. Numbers sort descending and text ascending by default." }),
             json!({ "name": "filter", "type": "array<string>", "required": false, "description": "column=criteria, one per column. Text: a regular expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n, lo..hi, lo.., ..hi; ! before it inverts. A share is a fraction or ends in %." }),
             json!({ "name": "offset", "type": "number", "required": false, "default": 0, "description": "Rows to skip." }),
-            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_rows counts them all; more says what comes after." }),
+            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return, at most 100000. total_rows counts them all; more says what comes after, and offset reads it." }),
             snapshot_param(),
             keep_unreachable_param(),
         ]);
@@ -2077,7 +2081,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-    let page = table.page(count(offset), count(limit));
+    let page = table.page(count(offset), count(limit.min(QUERY_ROW_CEILING)));
     let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
     let mut result =
         json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
@@ -2476,12 +2480,11 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             };
             let query = parse_query(&params.query)
                 .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
+            let limit = params.limit.min(QUERY_ROW_CEILING as usize);
             let result = match &dominator {
-                Some(dominator) => {
-                    execute_query_capped(&query, &graph, Some(dominator), params.limit)
-                        .map_err(CoreError::from)?
-                }
-                None => execute_query_building(&query, &graph, params.limit, || {
+                Some(dominator) => execute_query_capped(&query, &graph, Some(dominator), limit)
+                    .map_err(CoreError::from)?,
+                None => execute_query_building(&query, &graph, limit, || {
                     crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)
                 })?,
             };
