@@ -25,6 +25,8 @@
  *
  * The seventh takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
  * picture.
+ *
+ * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
@@ -137,6 +139,18 @@ test("the local server serves the UI on a real dump, to its token only", async (
     await page.getByRole("button", { name: "Run Query" }).click();
     await page.getByRole("button", { name: /^Inspect object 0x/ }).first().waitFor();
 
+    // Going to Home does not open the dump again: the loaded heap stays.
+    const opened = () => commands.filter((command) => command === "run_desktop_analysis").length;
+    await page.getByRole("link", { name: "Home", exact: true }).first().click();
+    await page.getByRole("button", { name: "Open another" }).waitFor();
+    await page.waitForTimeout(2_000);
+    expect(opened()).toBe(1);
+    expect(new URL(page.url()).pathname).toBe("/");
+    if (process.env.HOME_SCREENSHOT) {
+      await page.screenshot({ path: resolve(process.env.HOME_SCREENSHOT), fullPage: true });
+    }
+
+    // A reload has lost the heap, so it opens the dump again.
     // The token outlives the router dropping it from the address.
     await page.goto(url.origin);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });

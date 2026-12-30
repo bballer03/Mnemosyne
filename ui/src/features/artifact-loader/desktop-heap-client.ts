@@ -88,11 +88,21 @@ export async function pickHeapFile(): Promise<PickHeapFileResult> {
   return bridge.pickHeapFile();
 }
 
+const startupHeapTaken = new WeakSet<object>();
+
+/**
+ * The command-line dump, once per page load: Home mounts again on every visit,
+ * and opening the dump again drops the loaded heap.
+ */
 export async function takeStartupHeapFile(): Promise<PickHeapFileResult> {
   const bridge = getDesktopHeapBridge();
   if (!bridge?.takeStartupHeapFile) {
     return { status: "unavailable" };
   }
+  if (startupHeapTaken.has(bridge)) {
+    return { status: "cancelled" };
+  }
+  startupHeapTaken.add(bridge);
 
   return bridge.takeStartupHeapFile();
 }

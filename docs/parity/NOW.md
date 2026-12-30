@@ -5,10 +5,13 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-65, P1-66, P1-67
+**Next three rows:** P1-66, P1-67, P1-41
 **Blocked:** none
 
 ## Last session
+- P1-65 verified: going back to Home no longer opens the command-line dump again (`takeStartupHeapFile` asks the host once per page load; a reload still opens it). Proof: target/p1-65/ (browser.sh 7 pass, before.log fails, home.png), UI 515, tsc. No Rust or output changed, so the Rust suite was not run.
+
+## Before that
 - P1-64 verified: MCP `query_heap` sends 100 rows (`limit`), the desktop console 1000 with a note; `total_matched` counts all; CLI unchanged (Q73). Proof: target/p1-64/ (full.sh both modes, browser.sh 7 pass, console.png, mcp.py), Rust 931, session 18, UI 515, clippy, tsc. session-ops clippy has 2 errors on lines this row did not touch (host.rs:579, :870).
 - The large-dump browser test failed because the 1 GB read is now shorter than its polls; it records the bar inside the page instead, same assertions.
 - New row P1-67: `SELECT OBJECTS` over every String of the 1 GB dump takes 12 s.

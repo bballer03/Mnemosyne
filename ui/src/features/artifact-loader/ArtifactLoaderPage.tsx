@@ -112,7 +112,6 @@ export function ArtifactLoaderPage() {
     "[00:00:01] waiting for analysis json selection",
   ]);
   const latestRequestId = useRef(0);
-  const startupHeapAttempted = useRef(false);
   const [shouldNavigateToDashboard, setShouldNavigateToDashboard] = useState(false);
   const isInRouterContext = useInRouterContext();
 
@@ -137,11 +136,6 @@ export function ArtifactLoaderPage() {
   }, []);
 
   useEffect(() => {
-    if (startupHeapAttempted.current) {
-      return;
-    }
-    startupHeapAttempted.current = true;
-
     void takeStartupHeapFile()
       .then(async (picked) => {
         if (picked.status !== "selected") {
