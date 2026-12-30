@@ -5,17 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-01 (the rest of it), P1-03, P1-04
+**Next three rows:** P1-03, P1-04, P1-06
 **Blocked:** none
 
 ## Last session
-- P1-35 verified: `leaks` on the 1 GB dump peaks at 1184 MB (MAT 1253), was 1407; 13 s. 909 Rust, session, both clippy and fmt pass. UI not run: no output or ui/tauri change.
-- Next, P1-01: only `analyze` is above MAT, 1760 MB on the 1 GB dump, after the dominator step, in the analyses. They read mapped columns back (walking `objects()` or looking up by address). Read by number, or `Column::release` after a pass. Probe before changing anything.
-- Then P1-01 can be closed: its text also asks for inbound arrays, which nothing reads yet; add them only with a user (P1-04 or a query row).
-- Probe: a temporary function that prints VmRSS and VmHWM and writes 5 to /proc/self/clear_refs gives the peak per step; with it in, peak.py's number is wrong.
-- Measure with target/p1-01/peak.py and HOME=$PWD/target/p1-01/home; target/p1-01/mnemosyne-before is the binary from before P1-35.
+- P1-01 verified: `analyze` on the 1 GB dump peaks at 1237-1249 MB (MAT 1253), was 1764; 23 to 16 s. 18 dumps equal in both modes, outputs unchanged, Rust 909, session 58, both clippy and fmt pass. UI not run.
+- The margin is small: measure the peak (target/p1-01/peak.py with HOME=$PWD/target/p1-01/home) after anything that touches the analyses or the object columns.
+- Do not call `objects()` or `row` to walk all objects where numbers will do: they read every spilled column back. Use `class_of`, `shallow_size`, `outgoing_numbers`.
+- `analyze --strings --collections ...` on big dumps still takes gigabytes: look at it in P1-03, which replaces field data retention.
 - Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh and `python3 -I ../canoncache.py` in cache-out; about 12 minutes.
-- Probes are temporary edits: `git diff` before the proof, so none stays.
 - /tmp holds 3 GB of 4.9, some from old harness runs outside the repo.
 
 ## P1-32

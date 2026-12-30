@@ -1,5 +1,5 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
-use super::retained::group_retained_sizes;
+use super::retained::retained_by_number;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
 use crate::snapshot::Snapshot;
 use petgraph::algo::kosaraju_scc;
@@ -105,22 +105,32 @@ pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> His
         }
     }
 
-    for obj in graph.objects() {
-        let shallow_size = obj.shallow_size();
-        let key = resolve_histogram_key(graph, obj.class_id(), group_by);
+    // Counted by class first: a heap has few of them and many objects. By
+    // number, so that only the class and size columns are read.
+    let objects = graph.object_ids().0.len() as u32;
+    let mut by_class: HashMap<ClassId, (u64, u64)> = HashMap::new();
+    for number in 0..objects {
+        let (instances, bytes) = by_class.entry(graph.class_of(number)).or_default();
+        *instances += 1;
+        *bytes += graph.shallow_size(number);
+    }
+    let mut key_of_class: HashMap<ClassId, String> = HashMap::new();
+    for (class_id, (instances, bytes)) in by_class {
+        let key = resolve_histogram_key(graph, class_id, group_by);
 
         if group_by == HistogramGroupBy::Superclass {
-            record_superclass_parent(&mut superclass_parents, graph, &key, obj.class_id());
+            record_superclass_parent(&mut superclass_parents, graph, &key, class_id);
         }
 
         let entry = entries_by_key
             .entry(key.clone())
-            .or_insert_with(|| empty_histogram_entry(key));
-        entry.instance_count += 1;
-        entry.shallow_size += shallow_size;
+            .or_insert_with(|| empty_histogram_entry(key.clone()));
+        entry.instance_count += instances;
+        entry.shallow_size += bytes;
 
-        total_instances += 1;
-        total_shallow_size += shallow_size;
+        total_instances += instances;
+        total_shallow_size += bytes;
+        key_of_class.insert(class_id, key);
     }
 
     let mut entries: Vec<HistogramEntry> = entries_by_key.into_values().collect();
@@ -129,11 +139,12 @@ pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> His
         .enumerate()
         .map(|(group, entry)| (entry.key.as_str(), group))
         .collect();
-    let retained = group_retained_sizes(graph, entries.len(), |object| {
-        group_by_key
-            .get(resolve_histogram_key(graph, object.class_id(), group_by).as_str())
-            .copied()
-    });
+    let group_of_class: HashMap<ClassId, usize> = key_of_class
+        .iter()
+        .map(|(&class_id, key)| (class_id, group_by_key[key.as_str()]))
+        .collect();
+    let groups = (0..objects).map(|number| group_of_class.get(&graph.class_of(number)).copied());
+    let retained = retained_by_number(graph, entries.len(), groups);
     for (entry, retained_size) in entries.iter_mut().zip(retained) {
         entry.retained_size = retained_size;
     }
@@ -495,7 +506,7 @@ pub fn build_graph_metrics_from_dominator(
         });
     }
 
-    let edge_count: usize = graph.objects().map(|o| o.references().count()).sum();
+    let edge_count = graph.reference_count();
 
     GraphMetrics {
         node_count: dom.node_count(),

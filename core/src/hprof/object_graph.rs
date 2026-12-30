@@ -546,7 +546,10 @@ impl ObjectGraph {
 
     /// Returns the total shallow size of all objects.
     pub(crate) fn total_shallow_size(&self) -> u64 {
-        self.objects.values().map(|obj| obj.shallow_size).sum()
+        // The sizes only: an object built whole reads every column.
+        (0..self.objects.len())
+            .map(|number| self.objects.shallow_size(number))
+            .sum()
     }
 }
 

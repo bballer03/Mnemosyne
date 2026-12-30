@@ -9,6 +9,10 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::snapshot::{Object, Snapshot};
 
+/// The group, or set, of an object that has none. Four bytes each: a heap has
+/// tens of millions of objects.
+const NONE: u32 = u32::MAX;
+
 /// Retained size of each of `group_count` disjoint groups. `group_of` names the
 /// group (`0..group_count`) of an object, or `None` if it is in no group.
 ///
@@ -20,13 +24,26 @@ pub fn group_retained_sizes(
     group_count: usize,
     group_of: impl Fn(Object<'_>) -> Option<usize>,
 ) -> Vec<u64> {
+    let groups = graph.objects().map(group_of);
+    retained_by_number(graph, group_count, groups)
+}
+
+/// [`group_retained_sizes`] for a caller that knows each object's group without
+/// building the object: `groups` gives them in object number order.
+pub(crate) fn retained_by_number(
+    graph: &impl Snapshot,
+    group_count: usize,
+    groups: impl Iterator<Item = Option<usize>>,
+) -> Vec<u64> {
     // By object number. An object is in no group or in one.
-    const NONE: usize = usize::MAX;
-    let groups: Vec<usize> = graph
-        .objects()
-        .map(|object| group_of(object).unwrap_or(NONE))
+    let groups: Vec<u32> = groups
+        .map(|group| group.map_or(NONE, |group| group as u32))
         .collect();
-    let group = |number: u32| Some(groups[number as usize]).filter(|&group| group != NONE);
+    let group = |number: u32| {
+        Some(groups[number as usize])
+            .filter(|&group| group != NONE)
+            .map(|group| group as usize)
+    };
     // Sets are shared: most objects have one of a few.
     let mut sets = SetPool::default();
     // The index of each object's set. Sets only shrink, so the walk ends.
@@ -34,20 +51,21 @@ pub fn group_retained_sizes(
     let mut queue: VecDeque<u32> = VecDeque::new();
 
     for number in graph.root_object_ids().filter_map(|id| graph.number_of(id)) {
-        set_of[number as usize] = sets.intern(group(number).into_iter().collect());
+        set_of[number as usize] = sets.intern(group(number).into_iter().collect()) as u32;
         queue.push_back(number);
     }
 
     while let Some(number) = queue.pop_front() {
-        let from = set_of[number as usize];
+        let from = set_of[number as usize] as usize;
         for next in graph.outgoing_numbers(number) {
             let through = sets.with(from, group(next));
             let old = set_of[next as usize];
             let new = if old == NONE {
                 through
             } else {
-                sets.intersection(old, through)
+                sets.intersection(old as usize, through)
             };
+            let new = new as u32;
             if old != new {
                 set_of[next as usize] = new;
                 queue.push_back(next);
@@ -56,10 +74,11 @@ pub fn group_retained_sizes(
     }
 
     let mut retained = vec![0; group_count];
-    for (object, &set) in graph.objects().zip(&set_of) {
+    for (number, &set) in set_of.iter().enumerate() {
         if set != NONE {
-            for &group in &sets.sets[set] {
-                retained[group] += object.shallow_size();
+            let size = graph.shallow_size(number as u32);
+            for &group in &sets.sets[set as usize] {
+                retained[group] += size;
             }
         }
     }

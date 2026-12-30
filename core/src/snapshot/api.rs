@@ -49,6 +49,11 @@ pub trait Snapshot {
     /// The shallow size of the object with this number, without looking it up
     /// by address. `number` is below [`Self::object_ids`]' length.
     fn shallow_size(&self, number: u32) -> u64;
+    /// The class of the object with this number, read like [`Self::shallow_size`]:
+    /// a walk of all objects that needs no more reads no other column.
+    fn class_of(&self, number: u32) -> ClassId;
+    /// How many references [`Object::references`] gives over all objects.
+    fn reference_count(&self) -> usize;
     /// Every object's address, ascending. Shares the snapshot's array if it can.
     fn object_ids(&self) -> ObjectIds;
     /// The objects whose fields or elements hold `id`. Scans every object.
@@ -135,6 +140,14 @@ impl Snapshot for ObjectGraph {
 
     fn shallow_size(&self, number: u32) -> u64 {
         ObjectGraph::shallow_size(self, number)
+    }
+
+    fn class_of(&self, number: u32) -> ClassId {
+        self.objects.class_id(number as usize)
+    }
+
+    fn reference_count(&self) -> usize {
+        self.objects.total_references()
     }
 
     fn object_ids(&self) -> ObjectIds {

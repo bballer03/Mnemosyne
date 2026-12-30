@@ -383,10 +383,26 @@ impl ObjectTable {
         self.number_of(*id).map(|row| self.row(row))
     }
 
+    pub(crate) fn class_id(&self, row: usize) -> ClassId {
+        self.class_ids[self.class_numbers[row] as usize]
+    }
+
+    /// The references of every row together.
+    pub(crate) fn total_references(&self) -> usize {
+        if self.numbered {
+            // The spans follow each other.
+            self.targets.len()
+        } else {
+            (0..self.len())
+                .map(|row| self.reference_count(row) as usize)
+                .sum()
+        }
+    }
+
     pub(crate) fn row(&self, row: usize) -> Object<'_> {
         Object {
             id: self.ids[row],
-            class_id: self.class_ids[self.class_numbers[row] as usize],
+            class_id: self.class_id(row),
             shallow_size: self.shallow_size(row),
             kind: self.kind(row),
             references: if self.numbered {
@@ -432,12 +448,16 @@ impl ObjectTable {
     /// The numbers of the objects that row `row` references, in order.
     /// References to addresses without an object are left out.
     pub(crate) fn target_numbers(&self, row: usize) -> impl Iterator<Item = u32> + '_ {
-        let object = self.row(row);
-        let found = object
-            .references
+        // Not through `row`, which reads every column.
+        let (references, targets): (&[ObjectId], &[u32]) = if self.numbered {
+            (&[], self.span_of(&self.targets, row))
+        } else {
+            (self.span_of(&self.references, row), &[])
+        };
+        let found = references
             .iter()
             .filter_map(|&id| self.number_of(id).map(|number| number as u32));
-        let numbered = object.targets.iter().copied();
+        let numbered = targets.iter().copied();
         found.chain(numbered.filter(|&target| target & MISSING == 0))
     }
 

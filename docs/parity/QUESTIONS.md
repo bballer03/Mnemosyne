@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q51 (2026-12-30) Inbound arrays moved from P1-01 to P1-16
+**Choice:** P1-01 is closed without inbound reference arrays. P1-16
+(`inbounds` without a scan per object) builds them. `Snapshot` gained
+`class_of` and `reference_count`. No output change.
+**Reason:** nothing reads inbound references yet, so they would only cost memory
+and could not be proved.
+Answer:
+
 ## Q50 (2026-12-30) `leaks` peak split from P1-01 (P1-35)
 **Choice:** P1-35 brings `leaks` under MAT's peak (done). P1-01 keeps `analyze`
 (1760 MB, MAT 1253) and the inbound arrays. `Snapshot` gained `shallow_size`.
