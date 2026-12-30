@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-04, P1-06, P1-07 (split first)
+**Next three rows:** P1-06, P1-07 (split first), P1-08
 **Blocked:** none
 
 ## Last session
+- P1-04 verified: dominated objects are listed largest first (cache schema 6). The harness section "objects immediately dominated" checks the members and the order through `inspect`. 18 dumps equal in both modes, reopen equal, Rust, session, harness, UI, clippy (stable and 1.101) and fmt pass.
+- New row P1-37 (retained set of a set, Q53): after P1-07.
+- P1-06 has no surface of its own until P1-07 exists: if its proof needs a command, build the first part of P1-07 before it.
+
+## Before that
 - P1-03 verified: values come from the dump when asked (`core/src/hprof/values.rs`); `--retain-field-data` and the desktop's second parse are gone (Q52). 18 dumps equal in both modes, outputs unchanged, Rust 906, session 55, clippy (stable and 1.101), fmt pass. UI suite passed before the last core edits, which change no output.
 - A test that adds objects by hand keeps their values by address (`ObjectTable::held`); a graph with no dump at all counts as readable.
 - New row P1-36: the value analyses take 5.7 GB on the 1 GB dump. No phase 1 row depends on it.

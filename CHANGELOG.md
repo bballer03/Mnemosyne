@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `retain_field_data` argument of `inspect_object` are gone.
 - The parse cache is a binary index, `<heap-sha256>.mnidx`, mapped into memory
   on reopen instead of read as JSON. Caches written before (`.json`) are not
-  read; the next parse replaces them. The snapshot schema version is 5.
+  read; the next parse replaces them. The snapshot schema version is 6.
+- Objects dominated by an object are listed largest retained size first (by
+  address before), in `inspect` and `DominatorTree::dominated_by`.
 - Library (`mnemosyne-core`): the fields of `ObjectGraph` and its reading
   methods are private. Read a parsed heap through the `snapshot::Snapshot`
   trait. `get_object`, `get_references` and `get_referrers` are gone.

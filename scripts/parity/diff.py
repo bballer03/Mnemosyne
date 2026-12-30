@@ -733,15 +733,30 @@ def diff_dominators(mat, report):
 
 def diff_dominated(dump, report):
     """[(address, MAT, ours)] for how many objects each listed dominator
-    immediately dominates."""
+    immediately dominates, which they are, and whether `inspect` lists them
+    largest retained first."""
     rows = []
     for d in report["graph"]["dominators"]:
         address = d["object_id"]
-        mat = len(csv_rows(mat_query(
-            dump, "oql \"SELECT x.@objectAddress FROM OBJECTS "
-            f"( SELECT OBJECTS dominators(s) FROM OBJECTS {address} s ) x\"")))
-        if mat != d["dominates"]:
-            rows.append((address, mat, d["dominates"]))
+        mat = {int(row[0]): int(row[1]) for row in csv_rows(mat_query(
+            dump, "oql \"SELECT x.@objectAddress, x.@retainedHeapSize FROM OBJECTS "
+            f"( SELECT OBJECTS dominators(s) FROM OBJECTS {address} s ) x\""))}
+        if len(mat) != d["dominates"]:
+            rows.append((address, len(mat), d["dominates"]))
+        out = dump.parent / "inspect.json"
+        run([str(BIN), "inspect", str(dump), "--object-id", address, "--format", "json",
+             *KEEP_OURS], out)
+        text = out.read_text()
+        ours = [int(child["object_id"], 16) for child in
+                json.loads(text[text.index("{"):])["dominator_children"]]
+        sizes = [mat.get(child) for child in ours]
+        if sorted(ours) != sorted(mat):
+            rows.append((f"{address} children", len(mat), len(ours)))
+        elif sizes != sorted(mat.values(), reverse=True):
+            first = next(i for i, (a, b) in enumerate(
+                zip(sorted(mat.values(), reverse=True), sizes)) if a != b)
+            rows.append((f"{address} child {first}", max(list(mat.values())[first:]),
+                         sizes[first]))
     return rows
 
 

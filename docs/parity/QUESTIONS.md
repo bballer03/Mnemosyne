@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q53 (2026-12-30) Retained set of a set split from P1-04 (P1-37)
+**Choice:** P1-04 is closed with the tree, the retained sizes and the order of
+dominated objects. The exact retained set of several objects, and the lower-bound
+size, moved to P1-37, to be built after P1-07 as a `show_retained_set` query.
+Visible change: `inspect` and the library's `dominated_by` list dominated objects
+largest retained first (by address before). The parse cache is schema version 6,
+so older entries are parsed again.
+**Reason:** nothing can show a retained set yet, so it could not be compared with
+MAT, and new commands belong in the query registry.
+Answer:
+
 ## Q52 (2026-12-30) Field values are always read from the dump (P1-03)
 **Choice:** nothing keeps field values while parsing any more. They are read
 from the dump file when asked. Interface changes:

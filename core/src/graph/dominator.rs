@@ -1,5 +1,6 @@
 use crate::snapshot::column::{Column, Stored};
 use crate::snapshot::Snapshot;
+use std::cmp::Reverse;
 
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::ObjectId;
@@ -119,6 +120,15 @@ pub fn build_dominator_tree_controlled(
         retained_sizes[dominators[node] as usize] += size;
     }
     drop(order);
+
+    // -- 6. Each list largest first, equals in address order ----------------
+    for (done, pair) in starts.windows(2).enumerate() {
+        if done.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            ensure_not_cancelled(observer)?;
+        }
+        tree[pair[0] as usize..pair[1] as usize]
+            .sort_unstable_by_key(|&node| (Reverse(retained_sizes[node as usize]), node));
+    }
 
     Ok(DominatorTree {
         ids,
@@ -392,7 +402,8 @@ impl DominatorTree {
         }
     }
 
-    /// Returns the list of objects immediately dominated by the given object.
+    /// Returns the list of objects immediately dominated by the given object,
+    /// largest retained size first, equal sizes in address order.
     pub fn dominated_by(
         &self,
         id: ObjectId,
@@ -423,13 +434,10 @@ impl DominatorTree {
     /// Returns the N largest objects that no other object dominates, sorted
     /// by retained size, descending.
     pub fn top_level(&self, n: usize) -> Vec<(ObjectId, u64)> {
-        let mut entries: Vec<(ObjectId, u64)> = self
-            .dominated_by(VIRTUAL_ROOT_ID)
+        self.dominated_by(VIRTUAL_ROOT_ID)
+            .take(n)
             .map(|id| (id, self.retained_size(id)))
-            .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        entries.truncate(n);
-        entries
+            .collect()
     }
 
     /// Returns the top N objects by retained size, sorted descending.
@@ -667,6 +675,21 @@ mod tests {
     }
 
     // -- test_retained_sizes ------------------------------------------------
+    #[test]
+    fn dominated_objects_come_largest_first() {
+        let graph = make_graph(
+            &[
+                (1, 10, &[2, 3, 4]),
+                (2, 10, &[]),
+                (3, 30, &[]),
+                (4, 30, &[]),
+            ],
+            &[1],
+        );
+        let tree = build_dominator_tree(&graph);
+        assert_eq!(tree.dominated_by(1).collect::<Vec<_>>(), [3, 4, 2]);
+    }
+
     #[test]
     fn test_retained_sizes() {
         // Root → A; A → B, A → C; B → D
