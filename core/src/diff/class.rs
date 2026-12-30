@@ -1,4 +1,4 @@
-use crate::operation::until_stopped;
+use crate::operation::{stage_done, until_stopped};
 use crate::snapshot::Snapshot;
 use crate::{
     graph::group_retained_sizes,
@@ -18,6 +18,9 @@ pub struct ClassLevelDiff {
     pub deltas: Vec<ClassLevelDelta>,
     pub deltas_total: u64,
 }
+
+/// The [`stage_done`] calls of [`compute_class_level_diff`].
+pub(crate) const CLASS_DIFF_STAGES: u64 = 4;
 
 pub fn compute_class_level_diff(
     before_graph: &impl Snapshot,
@@ -119,6 +122,7 @@ fn collect_class_level_stats(graph: &impl Snapshot) -> HashMap<String, ClassLeve
         entry.instances += 1;
         entry.shallow_bytes += obj.shallow_size();
     }
+    stage_done();
 
     let names: Vec<String> = stats.keys().cloned().collect();
     let group_by_name: HashMap<&str, usize> = names
@@ -135,6 +139,7 @@ fn collect_class_level_stats(graph: &impl Snapshot) -> HashMap<String, ClassLeve
             entry.retained_bytes = retained_bytes;
         }
     }
+    stage_done();
 
     stats
 }

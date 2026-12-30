@@ -5,7 +5,7 @@
 
 use super::values::{Held, Values};
 use super::{ClassId, ObjectId, ObjectKind};
-use crate::operation::{stop_asked, until_stopped};
+use crate::operation::{stop_asked, until_stopped, OperationPhase, Progress};
 use crate::snapshot::column::{self, Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
@@ -400,9 +400,12 @@ impl ObjectTable {
     }
 
     fn invert(&self) -> Inbound {
+        // Two passes over the rows.
+        let mut progress = Progress::new(OperationPhase::Analyzing, "objects", 2 * self.len());
         let mut targets = Vec::new();
         let mut each_pair = |visit: &mut dyn FnMut(u32, usize)| {
             for source in until_stopped(0..self.len()) {
+                progress.step();
                 targets.clear();
                 targets.extend(self.class_object(source));
                 targets.extend(self.target_numbers(source));
@@ -432,6 +435,7 @@ impl ObjectTable {
         // Each start is now its row's end, which is the next row's start.
         starts.rotate_right(1);
         starts[0] = 0;
+        progress.finish();
         Inbound { starts, sources }
     }
 

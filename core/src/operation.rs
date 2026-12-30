@@ -210,6 +210,50 @@ pub(crate) fn report_step(
 }
 
 thread_local! {
+    static STAGES: Cell<Option<(Instant, u64, u64)>> = const { Cell::new(None) };
+}
+
+/// The progress of work that is `total` stages long, on this thread: none done
+/// now, one more at each [`stage_done`] while the value lives. The loops inside
+/// report nothing.
+pub(crate) fn stages(total: u64) -> Stages {
+    let inner = quiet();
+    STAGES.set(Some((Instant::now(), 0, total)));
+    report_step(
+        &NoopOperationObserver,
+        OperationPhase::Analyzing,
+        Instant::now(),
+        0,
+        total,
+    );
+    Stages { _inner: inner }
+}
+
+pub(crate) struct Stages {
+    _inner: Quiet,
+}
+
+impl Drop for Stages {
+    fn drop(&mut self) {
+        STAGES.set(None);
+    }
+}
+
+/// Nothing outside [`stages`], and nothing after a cancel.
+pub(crate) fn stage_done() {
+    if let Some((started, done, total)) = STAGES.get().filter(|_| !stop_asked()) {
+        STAGES.set(Some((started, done + 1, total)));
+        report_step(
+            &NoopOperationObserver,
+            OperationPhase::Analyzing,
+            started,
+            done + 1,
+            total,
+        );
+    }
+}
+
+thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 

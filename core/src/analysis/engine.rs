@@ -917,6 +917,7 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
 
     let mut diff = build_heap_diff(before_summary, after_summary);
     if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
+        let _stages = operation::stages(crate::diff::class::CLASS_DIFF_STAGES);
         let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
         diff.changed_classes = Some(classes.changed);
         diff.changed_class_total = Some(classes.changed_total);

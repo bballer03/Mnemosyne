@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Progress and cancel of a real parse (ledger P1-13), and the progress of
-queries, analyses and path searches (P1-58). MAT prints a bar with no numbers,
+queries, analyses, path searches (P1-58), diffs, flame graphs and the first
+inbounds question (P1-63). MAT prints a bar with no numbers,
 so there is nothing to compare: this checks Mnemosyne by itself.
 
     python3 scripts/parity/progress.py DUMP
@@ -11,6 +12,7 @@ used ($MNEMOSYNE_BIN and $MNEMOSYNE_WEB override them).
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -37,7 +39,18 @@ WORK = [
                  "--classloaders", "--top-instances", "--by-referrer"],
      [("analyzing", "steps")]),
     ("gc-path by class", ["gc-path", "DUMP", "--by-class", "java.lang.Thread"],
-     [("analyzing", "instances")]),
+     [("analyzing", "objects")]),
+    ("class diff", ["diff", "DUMP", "DUMP"], [("analyzing", "steps")]),
+    ("object diff", ["diff", "DUMP", "DUMP", "--mode", "object"],
+     [("analyzing", "steps")]),
+    ("first inbounds", ["query", "DUMP", "SELECT * FROM inbounds(ID)"],
+     [("analyzing", "objects"), ("rendering", "rows")]),
+] + [
+    # The sections of analyze, then the collapse.
+    (f"flamegraph {root}",
+     ["flamegraph", "DUMP", "--mode", "deep", "--root", root, "-o", "OUT"],
+     [("analyzing", "steps"), ("analyzing", "objects")])
+    for root in ("dominator", "class-hierarchy", "gc-root-path")
 ]
 PHASES = ["parsing", "building-graph", "computing-dominators", "committing"]
 
@@ -96,7 +109,7 @@ def check_walk(name, events, stages):
             seen.append((event["phase"], event["unit"]))
     assert seen == stages, f"{name}: stages {seen}"
     for phase, unit in stages:
-        mine = [e for e in events if e["phase"] == phase]
+        mine = [e for e in events if (e["phase"], e["unit"]) == (phase, unit)]
         done, total = [e["completed"] for e in mine], mine[0]["total"]
         assert all(e["total"] == total for e in mine), f"{name} {phase}: the total changed"
         assert done == sorted(done), f"{name} {phase}: progress went back: {done}"
@@ -104,15 +117,20 @@ def check_walk(name, events, stages):
         assert done[-1] == total, f"{name} {phase}: ends at {done[-1]} of {total}"
         assert len(mine) <= 102, f"{name} {phase}: {len(mine)} events"
     print(f"ok   {name}: " + ", ".join(
-        f"{sum(e['phase'] == p for e in events)} events in {p} ({u})" for p, u in stages))
+        f"{sum((e['phase'], e['unit']) == (p, u) for e in events)} events in {p} ({u})" for p, u in stages))
 
 
 def check_work(dump, work):
     cache = work / "walks"
     cache.mkdir()
     env = dict(os.environ, MNEMOSYNE_PROGRESS="json", MNEMOSYNE_SNAPSHOT_DIR=str(cache))
+    found = subprocess.run(
+        [str(BIN), "query", str(dump), 'SELECT @objectId FROM "java.lang.String" LIMIT 1'],
+        env=env, capture_output=True, text=True, check=True).stdout
+    address = int(re.search(r"0x[0-9A-F]+", found)[0], 16)
+    known = {"DUMP": str(dump), "OUT": str(work / "flame.svg")}
     for name, arguments, stages in WORK:
-        arguments = [str(dump) if a == "DUMP" else a for a in arguments]
+        arguments = [known.get(a, a.replace("(ID)", f"({address})")) for a in arguments]
         run = subprocess.run([str(BIN), *arguments], env=env, capture_output=True, text=True)
         assert run.returncode == 0, f"{name}: {run.stderr[-500:]}"
         events = [e for e in map(event_of, run.stderr.splitlines()) if e]

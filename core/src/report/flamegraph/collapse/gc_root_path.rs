@@ -1,5 +1,8 @@
 use crate::snapshot::Snapshot;
-use crate::{analysis::smallest, operation::until_stopped};
+use crate::{
+    analysis::smallest,
+    operation::{until_stopped, OperationPhase, Progress},
+};
 use crate::{
     graph::{gc_root_path::GcRootPathIndex, DominatorTree},
     hprof::{GcRootKind, ObjectId},
@@ -15,11 +18,14 @@ pub fn collapse_gc_root_path(
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> FoldedStacks {
+    // Over the objects the seeds are chosen from; made first, so that there is
+    // a count to see while the paths are found.
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", dom.node_count());
     let gc_root_paths = GcRootPathIndex::new(graph);
 
     // Slice M7-3.B keeps this collapser local to graph+dom inputs, so the
     // stable seed set is the top retained dominator leaves that are not GC roots.
-    let mut stacks = select_seed_objects(dom, &gc_root_paths, opts.max_frames)
+    let mut stacks = select_seed_objects(dom, &gc_root_paths, opts.max_frames, &mut progress)
         .into_iter()
         .filter_map(|seed_id| {
             gc_root_paths
@@ -30,6 +36,7 @@ pub fn collapse_gc_root_path(
                 })
         })
         .collect::<Vec<_>>();
+    progress.finish();
 
     stacks.sort_by(|left, right| {
         right
@@ -46,11 +53,13 @@ fn select_seed_objects(
     dom: &DominatorTree,
     gc_root_paths: &GcRootPathIndex,
     max_frames: usize,
+    progress: &mut Progress,
 ) -> Vec<ObjectId> {
     let seed_limit = std::cmp::max(50, max_frames.div_ceil(MAX_TOTAL_PATH_FRAMES));
 
     // One walk that keeps the largest, not a sort of every object.
     let leaves = until_stopped(dom.retained())
+        .inspect(|_| progress.step())
         .filter(|&(object_id, _)| dom.dominated_by(object_id).len() == 0)
         .filter(|&(object_id, _)| !gc_root_paths.is_gc_root(object_id))
         .map(|(object_id, retained)| (Reverse(retained), object_id));

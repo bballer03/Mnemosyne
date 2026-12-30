@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-63, P1-64, P1-65
+**Next three rows:** P1-64, P1-65, P1-66
 **Blocked:** none
 
 ## Last session
+- P1-63 verified: class and object diffs, flame graphs and the first inbounds question report progress after the parse. Same bytes and times as before. Proof: target/p1-63/ (progress.log, same.py, full.sh), Rust 929, clippy (stable), fmt. No output or UI changed. scripts/parity/progress.py had an out-of-date expectation for `gc-path --by-class` since P1-62 (it counts objects now), corrected.
+- New row P1-66: diffs and flame graphs of the 1 GB dump take 12 to 44 s, and a late cancel of a class diff can take over 1 s (both as before).
+
+## Before that
 - P1-62 verified: GC root path searches on the 1 GB dump take 6.1 to 7.4 s (were 30 to 175 s), peak 1102 MB (was 3809). One search over object numbers serves every target; the CLI `--snapshot` path uses it too. Proof: target/p1-62/ (time.py, mcp.py, same.py, full.sh, cancel.py), Rust 929, clippy (stable), fmt. No output or UI changed. The find_gc_path cancel delays in scripts/parity/cancel.py are earlier now.
 
 ## Before that

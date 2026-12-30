@@ -2,6 +2,7 @@ pub mod class;
 pub mod object;
 
 use crate::operation::NoopOperationObserver;
+use crate::operation::{stage_done, stages};
 use crate::{
     errors::{CoreError, CoreResult},
     graph::build_dominator_tree_controlled,
@@ -79,6 +80,12 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
         Some(before_graph.total_shallow_size()),
         Some(after_graph.total_shallow_size()),
     );
+    // The leak check reads the second dump again: one stage more.
+    let stages = stages(
+        class::CLASS_DIFF_STAGES
+            + object::engine::OBJECT_DIFF_STAGES
+            + u64::from(request.cross_reference_leaks),
+    );
     let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
     diff.changed_classes = Some(classes.changed);
     diff.changed_class_total = Some(classes.changed_total);
@@ -109,8 +116,10 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
         .await?;
         object::annotate_leak_progression(&mut report.added, &leak_suspects);
         object::annotate_leak_progression(&mut report.retained_changed, &leak_suspects);
+        stage_done();
     }
 
+    drop(stages);
     diff.object_diff = Some(report);
 
     Ok(diff)

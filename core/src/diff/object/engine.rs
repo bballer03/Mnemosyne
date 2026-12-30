@@ -1,4 +1,4 @@
-use crate::operation::until_stopped;
+use crate::operation::{stage_done, until_stopped};
 use crate::snapshot::Snapshot;
 use std::collections::{BTreeMap, HashMap};
 
@@ -125,6 +125,9 @@ pub fn diff_object_graphs(
     )
 }
 
+/// The [`stage_done`] calls of [`diff_object_graphs_with_limit`].
+pub(crate) const OBJECT_DIFF_STAGES: u64 = 4;
+
 pub fn diff_object_graphs_with_limit(
     before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
@@ -141,6 +144,7 @@ pub fn diff_object_graphs_with_limit(
         "before",
         config.max_fingerprints,
     )?;
+    stage_done();
     let after = collect_fingerprints(
         after_graph,
         after_dom,
@@ -150,6 +154,7 @@ pub fn diff_object_graphs_with_limit(
         "after",
         config.max_fingerprints,
     )?;
+    stage_done();
 
     let mut report = ObjectDiffReport::new(
         config.strategy,
@@ -240,6 +245,8 @@ pub fn diff_object_graphs_with_limit(
         after_dom,
     );
 
+    stage_done();
+
     let (match_quality, mut totals) = compute_match_quality(
         before_graph,
         before_dom,
@@ -253,6 +260,7 @@ pub fn diff_object_graphs_with_limit(
     totals.matched_pairs = matched_pairs(&before, &after);
     report.match_quality = match_quality;
     report.totals = totals;
+    stage_done();
 
     Ok(report)
 }
