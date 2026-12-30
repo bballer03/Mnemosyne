@@ -436,6 +436,14 @@ impl DominatorTree {
         nodes.iter().map(|&node| self.ids[node as usize - 1])
     }
 
+    /// [`Self::dominated_by`] by node, so that a walk over the whole tree
+    /// searches for no id. Node 0 is the virtual root and node `i + 1` is
+    /// object number `i` of the graph the tree was built from.
+    pub(crate) fn children(&self, node: u32) -> &[u32] {
+        let node = node as usize;
+        &self.children[self.starts[node] as usize..self.starts[node + 1] as usize]
+    }
+
     /// Returns the retained size of the given object (sum of shallow sizes
     /// in its dominated subtree, including itself).
     pub fn retained_size(&self, id: ObjectId) -> u64 {
@@ -519,6 +527,18 @@ impl DominatorTree {
             .enumerate()
             .filter(|&(index, _)| self.dominators[index + 1] != NONE)
             .map(|(index, &id)| (id, self.retained_sizes[index + 1]))
+    }
+
+    /// [`Self::retained`], with whether the object dominates no other.
+    pub(crate) fn retained_leaves(&self) -> impl Iterator<Item = (ObjectId, u64, bool)> + '_ {
+        self.ids
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| self.dominators[index + 1] != NONE)
+            .map(|(index, &id)| {
+                let leaf = self.starts[index + 1] == self.starts[index + 2];
+                (id, self.retained_sizes[index + 1], leaf)
+            })
     }
 }
 

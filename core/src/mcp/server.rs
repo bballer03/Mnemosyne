@@ -2,9 +2,10 @@ use crate::snapshot::Snapshot as _;
 use crate::{
     analysis::{
         analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
-        analyze_heap_with_graph, detect_duplicate_classes, detect_leaks_with_graph, focus_leaks,
-        generate_ai_chat_turn_async, generate_ai_insights_async, validate_leak_id, AiChatTurn,
-        AnalysisMode, AnalyzeRequest, LeakDetectionOptions, LeakKind, LeakSeverity,
+        detect_duplicate_classes, detect_leaks_with_graph, focus_leaks,
+        generate_ai_chat_turn_async, generate_ai_insights_async, load_graph_and_dominator,
+        validate_leak_id, AiChatTurn, AnalysisMode, AnalyzeRequest, LeakDetectionOptions, LeakKind,
+        LeakSeverity,
     },
     config::AppConfig,
     diff::{DiffMode, DiffRequest, DiffResult, IdentityStrategy},
@@ -2159,13 +2160,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 let payload = snapshot_store().load_checked(snapshot, &params.heap_path)?;
                 (payload.object_graph, payload.dominator_tree)
             } else {
-                let request = AnalyzeRequest {
-                    heap_path: params.heap_path.clone(),
-                    config: config.clone(),
-                    ..AnalyzeRequest::default()
-                };
-                let (_, graph, dominator) = analyze_heap_with_graph(request).await?;
-                (graph, dominator)
+                load_graph_and_dominator(&params.heap_path).await?
             };
             let stacks = collapse(
                 params.root,

@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-66, P1-67, P1-41
+**Next three rows:** P1-67, P1-68, P1-69
 **Blocked:** none
 
 ## Last session
+- P1-66 verified, narrowed to flame graphs: 9.0/8.6/9.1 s on the 1 GB dump (were 14.5/11.6/13.2), same bytes. CLI and MCP now load only the graph and dominator tree (`load_graph_and_dominator`). Proof: target/p1-66/ (flame.py, full.sh), Rust 931, clippy, fmt, progress.py. No output or UI changed.
+- New rows P1-68 (diffs take 27 to 44 s: two parses one after the other, then 10 s of analysis) and P1-69 (late cancel of a class diff).
+
+## Before that
 - P1-65 verified: going back to Home no longer opens the command-line dump again (`takeStartupHeapFile` asks the host once per page load; a reload still opens it). Proof: target/p1-65/ (browser.sh 7 pass, before.log fails, home.png), UI 515, tsc. No Rust or output changed, so the Rust suite was not run.
 
 ## Before that

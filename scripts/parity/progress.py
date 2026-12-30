@@ -46,10 +46,10 @@ WORK = [
     ("first inbounds", ["query", "DUMP", "SELECT * FROM inbounds(ID)"],
      [("analyzing", "objects"), ("rendering", "rows")]),
 ] + [
-    # The sections of analyze, then the collapse.
+    # The collapse alone.
     (f"flamegraph {root}",
      ["flamegraph", "DUMP", "--mode", "deep", "--root", root, "-o", "OUT"],
-     [("analyzing", "steps"), ("analyzing", "objects")])
+     [("analyzing", "objects")])
     for root in ("dominator", "class-hierarchy", "gc-root-path")
 ]
 PHASES = ["parsing", "building-graph", "computing-dominators", "committing"]

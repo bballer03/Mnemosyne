@@ -51,8 +51,8 @@ use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::{
         analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
-        analyze_heap_with_graph, detect_leaks_from_graph, detect_leaks_with_graph, focus_leaks,
-        generate_ai_chat_turn_async, generate_ai_insights_async, inspect_object_with_limit,
+        detect_leaks_from_graph, detect_leaks_with_graph, focus_leaks, generate_ai_chat_turn_async,
+        generate_ai_insights_async, inspect_object_with_limit, load_graph_and_dominator,
         validate_leak_id, AnalysisMode, AnalyzeRequest, AnalyzeResponse, LeakDetectionOptions,
         LeakInsight, LeakKind, LeakSeverity, ProvenanceKind, OVERVIEW_AUTO_THRESHOLD_BYTES,
         REFERENCE_LIMIT,
@@ -794,7 +794,7 @@ async fn run() -> Result<()> {
         Commands::Leaks(args) => handle_leaks(args, &loaded_config.data).await?,
         Commands::Analyze(args) => handle_analyze(args, &loaded_config.data).await?,
         Commands::CiCheck(args) => handle_ci_check(args, &loaded_config.data).await?,
-        Commands::Flamegraph(args) => handle_flamegraph(args, &loaded_config.data).await?,
+        Commands::Flamegraph(args) => handle_flamegraph(args).await?,
         Commands::Diff(args) => handle_diff(args).await?,
         Commands::Map(args) => handle_map(args).await?,
         Commands::GcPath(args) => handle_gc_path(args).await?,
@@ -1219,7 +1219,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
     Ok(())
 }
 
-async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Result<()> {
+async fn handle_flamegraph(args: FlameGraphArgs) -> Result<()> {
     validate_heap_file(&args.heap)?;
 
     let file_size_bytes = fs::metadata(&args.heap)?.len();
@@ -1259,9 +1259,6 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
         );
     }
 
-    let mut config = base_config.clone();
-    config.ai.enabled = false;
-    let leak_options = LeakDetectionOptions::from(&config.analysis);
     let strategy = FlameRoot::from(args.root);
     let format = FlameFormat::from(args.format);
     let collapse_options = CollapseOptions {
@@ -1270,32 +1267,9 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
     };
 
     let pb = start_spinner("Building flame graph...");
-    let (response, graph, dom) = analyze_heap_with_graph(AnalyzeRequest {
-        heap_path: args.heap.to_string_lossy().into(),
-        config,
-        leak_options,
-        enable_ai: false,
-        histogram_group_by: HistogramGroupBy::Class,
-        enable_classloaders: false,
-        enable_threads: false,
-        enable_strings: false,
-        enable_collections: false,
-        enable_top_instances: false,
-        enable_by_referrer: false,
-        enable_duplicate_arrays: false,
-        keep_unreachable: false,
-        top_n: 10,
-        min_collection_capacity: 16,
-        min_duplicate_count: 2,
-    })
-    .await
-    .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))?;
-
-    if response.mode != AnalysisMode::Deep {
-        exit_flamegraph_with_error(
-            "flame graph requires deep mode; analysis did not return deep mode",
-        );
-    }
+    let (graph, dom) = load_graph_and_dominator(&args.heap.to_string_lossy())
+        .await
+        .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))?;
 
     let stacks = collapse_flamegraph(strategy, &graph, &dom, &collapse_options);
     let output_file = fs::File::create(&args.output)

@@ -1022,6 +1022,25 @@ impl LeakDetectionOptions {
 /// Attempt to parse the HPROF file into an object graph and build a dominator tree.
 /// Returns None if parsing fails (graceful fallback to heuristic path), and
 /// fails if the file has no heap of the chosen number.
+/// The object graph and dominator tree alone, for what needs no analysis
+/// report. A dump with no object graph is an error.
+pub async fn load_graph_and_dominator(heap_path: &str) -> CoreResult<(ObjectGraph, DominatorTree)> {
+    let built =
+        try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())?;
+    let Ok(built) = built else {
+        // A missing or unreadable file says so itself.
+        parse_heap(&HeapParseJob {
+            path: heap_path.into(),
+            include_strings: false,
+            max_objects: None,
+        })?;
+        return Err(CoreError::Unsupported(format!(
+            "no object graph could be built for '{heap_path}'"
+        )));
+    };
+    Ok(built)
+}
+
 pub(crate) fn try_build_dominator(
     heap_path: &str,
 ) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {

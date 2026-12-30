@@ -58,11 +58,10 @@ fn select_seed_objects(
     let seed_limit = std::cmp::max(50, max_frames.div_ceil(MAX_TOTAL_PATH_FRAMES));
 
     // One walk that keeps the largest, not a sort of every object.
-    let leaves = until_stopped(dom.retained())
+    let leaves = until_stopped(dom.retained_leaves())
         .inspect(|_| progress.step())
-        .filter(|&(object_id, _)| dom.dominated_by(object_id).len() == 0)
-        .filter(|&(object_id, _)| !gc_root_paths.is_gc_root(object_id))
-        .map(|(object_id, retained)| (Reverse(retained), object_id));
+        .filter(|&(object_id, _, leaf)| leaf && !gc_root_paths.is_gc_root(object_id))
+        .map(|(object_id, retained, _)| (Reverse(retained), object_id));
     smallest(seed_limit, leaves)
         .into_iter()
         .map(|(_, object_id)| object_id)
