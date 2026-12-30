@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-37, P1-39, P1-41
+**Next three rows:** P1-39, P1-41, P1-42
 **Blocked:** none
 
 ## Last session
+- P1-37 verified: `show_retained_set`, set flag `-retained`, `histogram -min_retained_size` (MAT's approximate retained size). diff.py "minimum retained sizes" asks MAT through a report with `derived_data_column`. Proof: target/p1-37-full.log and -keep.log.
+- P1-39 is next.
+
+## Before that
 - P1-36 verified: `analyze` with every analysis on the 1 GB dump peaks at 1.7 GB (was 5.7). Walks over all objects keep the top N with `analysis::smallest` and work by object number; value reads release the dump's mapped pages every 256 MB. Do not collect one record per object. Proof in target/p1-36/.
 - P1-37 is next (retained set query).
 

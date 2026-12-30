@@ -446,6 +446,45 @@ impl DominatorTree {
         self.retained_sizes.get(1..).unwrap_or_default()
     }
 
+    /// For each of `group_count` groups of objects, the sum of the retained
+    /// sizes of the members that no other member of the group dominates: the
+    /// group retains at least that. `groups_of` takes an object number and
+    /// gives the groups the object is in: none, one or two different ones.
+    pub(crate) fn min_retained_sizes(
+        &self,
+        group_count: usize,
+        groups_of: impl Fn(u32) -> [Option<usize>; 2],
+    ) -> Vec<u64> {
+        let mut sizes = vec![0; group_count];
+        // The members of each group on the path from the root.
+        let mut above = vec![0u32; group_count];
+        let children = |node: usize| self.starts[node]..self.starts[node + 1];
+        // The path, each node with its children still to visit. Not recursion:
+        // the tree can be as deep as the heap.
+        let mut path = vec![(0, children(0))];
+        while let Some((node, rest)) = path.last_mut() {
+            let node = *node;
+            if let Some(at) = rest.next() {
+                let child = self.children[at as usize] as usize;
+                for group in groups_of(child as u32 - 1).into_iter().flatten() {
+                    if above[group] == 0 {
+                        sizes[group] += self.retained_sizes[child];
+                    }
+                    above[group] += 1;
+                }
+                path.push((child, children(child)));
+            } else {
+                path.pop();
+                if let Some(number) = node.checked_sub(1) {
+                    for group in groups_of(number as u32).into_iter().flatten() {
+                        above[group] -= 1;
+                    }
+                }
+            }
+        }
+        sizes
+    }
+
     /// Returns the number of objects in the dominator tree
     /// (excluding the virtual root).
     pub fn node_count(&self) -> usize {

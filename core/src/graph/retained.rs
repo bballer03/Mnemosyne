@@ -85,6 +85,40 @@ pub(crate) fn retained_by_number(
     retained
 }
 
+/// The retained set of `members` (object numbers, ascending): the members and
+/// everything no root reaches once they are removed. Ascending.
+pub(crate) fn retained_set(graph: &impl Snapshot, members: &[u32]) -> Vec<u32> {
+    if members.is_empty() {
+        return Vec::new();
+    }
+    let count = graph.object_ids().0.len();
+    // Members are never entered, so they count as not reached.
+    let mut member = vec![false; count];
+    for &number in members {
+        member[number as usize] = true;
+    }
+    let mut reached = vec![false; count];
+    let mut stack: Vec<u32> = Vec::new();
+    let mut visit = |number: u32, stack: &mut Vec<u32>| {
+        let at = number as usize;
+        if !member[at] && !reached[at] {
+            reached[at] = true;
+            stack.push(number);
+        }
+    };
+    for number in graph.root_object_ids().filter_map(|id| graph.number_of(id)) {
+        visit(number, &mut stack);
+    }
+    while let Some(number) = stack.pop() {
+        for next in graph.outgoing_numbers(number) {
+            visit(next, &mut stack);
+        }
+    }
+    (0..count as u32)
+        .filter(|&number| !reached[number as usize])
+        .collect()
+}
+
 /// Distinct sorted sets of group numbers, with the operations on them cached.
 #[derive(Default)]
 struct SetPool {
@@ -193,6 +227,22 @@ mod tests {
             (4, 102, &[]),
         ]);
         assert_eq!(by_class(&graph), [40, 30, 10]);
+    }
+
+    #[test]
+    fn retained_set_holds_what_members_keep_alive_only_together() {
+        // 4 is shared by 2 and 3; 5 is also held by the root.
+        let graph = graph(&[
+            (1, 100, &[2, 3, 5]),
+            (2, 101, &[4]),
+            (3, 101, &[4, 5]),
+            (4, 102, &[]),
+            (5, 102, &[]),
+        ]);
+        // Numbers are the places in address order, one below the ids here.
+        assert_eq!(retained_set(&graph, &[1, 2]), [1, 2, 3]);
+        assert_eq!(retained_set(&graph, &[1]), [1]);
+        assert!(retained_set(&graph, &[]).is_empty());
     }
 
     #[test]

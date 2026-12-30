@@ -884,19 +884,24 @@ def diff_loaders(dump, report):
                for k in sorted(twice.keys() | our_twice) if twice.get(k) != our_twice.get(k)])
 
 
-def mat_tables(dump, commands):
-    """[{class: (objects, shallow)}]: the class table each command gives.
-    One report asks for all of them, so MAT runs once."""
+def mat_reports(dump, commands, params=""):
+    """[CSV]: the table each command gives. One report asks for all of them, so
+    MAT runs once."""
     report = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<section name="sets" xmlns="http://www.eclipse.org/mat/report.xsd">\n'
-        f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>\n'
+        f'<param key="format" value="csv"/><param key="limit" value="{NO_LIMIT}"/>{params}\n'
         + "".join(
             f'<query name="c{i}_"><command>{escape(command)}'
             "</command></query>\n" for i, command in enumerate(commands))
         + "</section>\n")
     pages = ask_mat_report(dump, report, len(commands))
-    return [parse_histogram(pages[i]) for i in range(len(commands))]
+    return [pages[i] for i in range(len(commands))]
+
+
+def mat_tables(dump, commands):
+    """[{class: (objects, shallow)}]: the class table each command gives."""
+    return [parse_histogram(page) for page in mat_reports(dump, commands)]
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -1131,6 +1136,13 @@ def diff_object_sets(dump, top_level):
         "list_objects java.lang.ClassLoader -include_class_instance -include_subclasses",
         "list_objects java.lang.ClassLoader -include_subclasses -include_loaded_instances",
         "list_objects no.such.Class",
+        f"show_retained_set {addresses}",
+        f"show_retained_set {threads}",
+        "show_retained_set java.util.AbstractMap -include_subclasses",
+        "show_retained_set java.lang.String",
+        "show_retained_set java.lang.ClassLoader -include_subclasses -include_loaded_instances",
+        "histogram java.lang.Thread -include_subclasses -retained",
+        f"list_objects {addresses} -retained",
     ]
     # Each row of a result stands for its objects: MAT lists the same ones for
     # the class that the row names.
@@ -1150,7 +1162,7 @@ def diff_object_sets(dump, top_level):
         # MAT counts an object twice if two values give it; its list, read by
         # address, holds the set once.
         text = mat_query(dump, same.replace(threads, threads[1:-1]))
-        if same.startswith("histogram"):
+        if not same.startswith("list_objects"):
             expected, actual = parse_histogram(text), {}
             for name, objects, shallow in ours:
                 name = java_name(name)
@@ -1173,6 +1185,38 @@ def diff_object_sets(dump, top_level):
             differ = sorted((k for k in expected.keys() | actual.keys()
                              if expected.get(k) != actual.get(k)), key=str)
             rows += [(f"{command} (row {row}): {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
+    return rows
+
+
+def diff_min_retained(dump):
+    """[(command, MAT, ours)]: the size at least retained by the objects of each
+    class of a histogram, MAT's approximate retained size."""
+    commands = [
+        "histogram",
+        "histogram java.util.AbstractMap -include_subclasses",
+        "histogram java.lang.Thread -include_subclasses",
+    ]
+    pages = mat_reports(
+        dump, commands, '<param key="derived_data_column" value="_default_=APPROXIMATE"/>')
+    rows = []
+    for command, page in zip(commands, pages):
+        expected, actual = {}, {}
+        for row in csv_rows(page):
+            size = int(row[3] or 0)  # empty for a class with no instances
+            expected[row[0]] = expected.get(row[0], 0) + size
+        if command == "histogram":
+            # MAT counts the class object of java.lang.Class twice in that row:
+            # as the row's class and as one of its instances. We count it once.
+            twice = [line.split(" | ") for line in our_rows(
+                dump, ["list_objects", "java.lang.Class", "-include_class_instance"])]
+            expected["java.lang.Class"] -= next(
+                int(retained) for _, name, _, retained in twice if name == "class java.lang.Class")
+        for line in our_rows(dump, shlex.split(command) + ["-min_retained_size"]):
+            name, _, _, size = line.split(" | ")
+            actual[java_name(name)] = actual.get(java_name(name), 0) + int(size)
+        differ = sorted(k for k in expected.keys() | actual.keys()
+                        if expected.get(k) != actual.get(k))
+        rows += [(f"{command}: {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
     return rows
 
 
@@ -1449,6 +1493,7 @@ def compare_dump(source, dump, show):
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),
         ("column operations", None if no_graph else diff_column_ops(dump)),
     ]
     sections += [

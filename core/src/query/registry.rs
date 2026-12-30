@@ -10,7 +10,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::{execute_query_statement, parse_query_statement, CellValue};
-use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
+use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
 use crate::snapshot::Snapshot;
 
@@ -72,22 +72,61 @@ pub struct FlagSpec {
 const INCLUDE_SUBCLASSES: &str = "include_subclasses";
 const INCLUDE_CLASS_INSTANCE: &str = "include_class_instance";
 const INCLUDE_LOADED_INSTANCES: &str = "include_loaded_instances";
+const RETAINED: &str = "retained";
+const MIN_RETAINED_SIZE: &str = "min_retained_size";
+
+const INCLUDE_SUBCLASSES_FLAG: FlagSpec = FlagSpec {
+    name: INCLUDE_SUBCLASSES,
+    help: "a class name also stands for the instances of its subclasses",
+};
+const INCLUDE_CLASS_INSTANCE_FLAG: FlagSpec = FlagSpec {
+    name: INCLUDE_CLASS_INSTANCE,
+    help: "a class name also stands for the class object itself",
+};
+const INCLUDE_LOADED_INSTANCES_FLAG: FlagSpec = FlagSpec {
+    name: INCLUDE_LOADED_INSTANCES,
+    help: "a class loader also stands for the classes it defined and their instances",
+};
+const RETAINED_FLAG: FlagSpec = FlagSpec {
+    name: RETAINED,
+    help: "take the retained set: the objects and all they alone keep alive",
+};
 
 /// The flags that change which objects the values stand for.
 const SET_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+];
+
+const HISTOGRAM_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
     FlagSpec {
-        name: INCLUDE_SUBCLASSES,
-        help: "a class name also stands for the instances of its subclasses",
-    },
-    FlagSpec {
-        name: INCLUDE_CLASS_INSTANCE,
-        help: "a class name also stands for the class object itself",
-    },
-    FlagSpec {
-        name: INCLUDE_LOADED_INSTANCES,
-        help: "a class loader also stands for the classes it defined and their instances",
+        name: MIN_RETAINED_SIZE,
+        help: "add the size each row retains at least",
     },
 ];
+
+const HISTOGRAM_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+];
+
+/// The classes' retained sets overlap, so these have no total.
+const HISTOGRAM_MIN_RETAINED_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+/// `histogram -retained` under its own name.
+const SHOW_RETAINED_SET: &str = "show_retained_set";
 
 /// Every query there is.
 pub const QUERIES: &[QuerySpec] = &[
@@ -95,13 +134,9 @@ pub const QUERIES: &[QuerySpec] = &[
         name: "histogram",
         category: "Overview",
         help: "Count objects and their shallow size by class, for the whole heap or a set",
-        flags: SET_FLAGS,
+        flags: HISTOGRAM_FLAGS,
         objects: Objects::Optional,
-        columns: &[
-            column("class", ColumnKind::Text, false),
-            column("objects", ColumnKind::Count, true),
-            column("shallow_size", ColumnKind::Bytes, true),
-        ],
+        columns: HISTOGRAM_COLUMNS,
         tree: false,
         rows: histogram,
     },
@@ -114,6 +149,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: LIST_COLUMNS,
         tree: false,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: SHOW_RETAINED_SET,
+        category: "Dominators",
+        help: "Count by class what would be freed if a set of objects went away",
+        flags: SET_FLAGS,
+        objects: Objects::Required,
+        columns: HISTOGRAM_COLUMNS,
+        tree: false,
+        rows: histogram,
     },
     QuerySpec {
         name: "dominator_tree",
@@ -581,6 +626,9 @@ pub fn run_query(
         ));
     }
 
+    if query.name == SHOW_RETAINED_SET {
+        flags.insert(RETAINED);
+    }
     let input = if values.is_empty() {
         None
     } else {
@@ -590,10 +638,16 @@ pub fn run_query(
         snapshot,
         dominator,
     };
+    let mut columns = query.columns;
+    let mut rows = (query.rows)(&source, input.as_ref());
+    if flags.contains(MIN_RETAINED_SIZE) {
+        columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
+        source.add_min_retained_sizes(&mut rows, input.as_ref());
+    }
     Ok(QueryTable {
-        columns: query.columns,
+        columns,
         tree: query.tree,
-        rows: (query.rows)(&source, input.as_ref()),
+        rows,
         input,
     })
 }
@@ -660,7 +714,12 @@ fn object_set(
         numbers.extend(loaded.iter().filter_map(|&id| snapshot.number_of(id)));
         add_instances(snapshot, &loaded, &mut numbers);
     }
-    Ok(ObjectSet::new(numbers))
+    let set = ObjectSet::new(numbers);
+    Ok(if flags.contains(RETAINED) {
+        ObjectSet(retained_set(snapshot, &set.0))
+    } else {
+        set
+    })
 }
 
 /// A class name as a regular expression over the whole name. `$`, `[` and `]`
@@ -752,6 +811,36 @@ impl<S: Snapshot> Source<'_, S> {
 }
 
 impl<S: Snapshot> Source<'_, S> {
+    /// Add to histogram rows what each retains at least. In the histogram of
+    /// the whole heap a class's row counts its class object with its objects,
+    /// as MAT's does; in that of a set, only the set's objects.
+    fn add_min_retained_sizes(&self, rows: &mut [Row], input: Option<&ObjectSet>) {
+        let groups: HashMap<ClassId, usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| match row.of {
+                RowOf::Class(class) => Some((class, at)),
+                RowOf::Object(_) => None,
+            })
+            .collect();
+        let ids = self.snapshot.object_ids().0;
+        let sizes = self.dominator.min_retained_sizes(rows.len(), |number| {
+            let own = input
+                .is_none_or(|set| set.0.binary_search(&number).is_ok())
+                .then(|| groups.get(&self.snapshot.class_of(number)).copied())
+                .flatten();
+            // The row of the class that this object is, if it has one.
+            let class = match input {
+                None => groups.get(&ids[number as usize]).copied(),
+                Some(_) => None,
+            };
+            [own, class.filter(|&class| Some(class) != own)]
+        });
+        for (row, size) in rows.iter_mut().zip(sizes) {
+            row.cells.push(CellValue::Int(size as i64));
+        }
+    }
+
     /// The objects `parent` immediately dominates, as tree rows.
     fn dominator_level(&self, parent: u64) -> Vec<Row> {
         // The top level's retained sizes add up to the whole heap.
