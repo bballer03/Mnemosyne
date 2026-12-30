@@ -62,9 +62,9 @@ MCP_ANALYSIS_DELAYS = [0.2, 2.0, 3.5, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0]
 OBJECT = hex(31138512896)
 OTHER_CASES = [
     ("detect_leaks", {}, (5.0, 8.5)),
-    ("find_gc_path", {"object_id": OBJECT}, (8.0, 15.0, 25.0)),
-    ("find_gc_path", {"object_id": OBJECT, "all_paths": True}, (15.0, 40.0)),
-    ("find_gc_path", {"by_class": "java.lang.String", "max_paths": 5}, (8.0, 60.0)),
+    ("find_gc_path", {"object_id": OBJECT}, (3.0, 5.3)),
+    ("find_gc_path", {"object_id": OBJECT, "all_paths": True}, (3.0, 5.3)),
+    ("find_gc_path", {"by_class": "java.lang.String", "max_paths": 5}, (3.0, 5.7, 6.4)),
     ("generate_flamegraph", {}, (10.5, 13.0)),
     ("generate_flamegraph", {"root": "class-hierarchy"}, (9.6,)),
     ("generate_flamegraph", {"root": "gc-root-path"}, (10.5, 13.0)),

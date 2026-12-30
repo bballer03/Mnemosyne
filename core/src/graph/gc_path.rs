@@ -1,4 +1,4 @@
-use crate::operation::{stop_asked, until_stopped, walk, OperationPhase, Progress};
+use crate::operation::{stop_asked, until_stopped, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 use crate::{
     analysis::ProvenanceMarker,
@@ -164,50 +164,16 @@ fn trace_on_object_graph(
         });
     }
 
-    // BFS from roots
-    let mut queue = sorted_roots(&root_ids);
-    let mut visited: HashSet<u64> = root_ids.clone();
-    // child -> parent
-    let mut parents: HashMap<u64, u64> = HashMap::new();
-    let mut depths: HashMap<u64, usize> = HashMap::new();
-    for &root in &root_ids {
-        depths.insert(root, 0);
-    }
-
-    let mut found = false;
-    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", graph.object_count());
-    while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
-        progress.step();
-        if node == target_id {
-            found = true;
-            break;
-        }
-        let depth = depths.get(&node).copied().unwrap_or(0);
-        if depth >= max_depth {
-            continue;
-        }
-        if let Some(obj) = graph.object(node) {
-            for ref_id in graph.outgoing(obj) {
-                if graph.object(ref_id).is_some() && visited.insert(ref_id) {
-                    parents.insert(ref_id, node);
-                    depths.insert(ref_id, depth + 1);
-                    queue.push_back(ref_id);
-                }
-            }
-        }
-    }
-
-    progress.finish();
-    if !found {
-        return None;
-    }
-
-    // Reconstruct path from target back to root
+    let (parents, _) = parents_of_shortest_paths(graph, &root_ids, &[target_id], max_depth, ANY);
+    // The first parent of each object is the one the search found it from.
     let mut chain = vec![target_id];
     let mut current = target_id;
-    while let Some(&parent) = parents.get(&current) {
+    while let Some(&(parent, _)) = parents.get(&current) {
         chain.push(parent);
         current = parent;
+    }
+    if !root_ids.contains(&current) {
+        return None;
     }
     chain.reverse();
 
@@ -280,19 +246,15 @@ const MAX_BACKTRACK_WORK: usize = 50_000;
 /// [`GcPathNode`]s by [`chain_to_nodes`].
 type PathChain = Vec<u64>;
 
-/// Multi-parent BFS DAG built by [`enumerate_gc_paths`]: for each node, the
-/// incoming parents recorded during the forward
-/// pass (see [`ALT_PARENT_CAP`]): the first one, then any others. Most nodes
-/// have one, and no list is made for it: freeing millions of lists took seconds
-/// after a cancel.
+/// Built by [`parents_of_shortest_paths`]: for each object, its parents (see
+/// [`ALT_PARENT_CAP`]): the first one, then any others.
 type ParentEdges = HashMap<u64, (u64, Vec<u64>)>;
 
 /// Find every GC root path (bounded by `request.max_paths`) for a specific
 /// object id, or for every live instance of a class (M8 Slice 8.A).
 ///
-/// Reuses the same full-`ObjectGraph` parse and BFS traversal shape as
-/// [`find_gc_path`] / [`trace_on_object_graph`] rather than a new
-/// traversal — see [`enumerate_gc_paths`]. Unlike [`find_gc_path`], this
+/// Reuses the same full-`ObjectGraph` parse and search as
+/// [`find_gc_path`] — see [`parents_of_shortest_paths`]. Unlike [`find_gc_path`], this
 /// entry point does not fall back to the budget-limited `GcGraph` or a
 /// synthetic path: all-paths/by-class enumeration only makes sense against
 /// real graph data, so a heap that fails to parse returns a real error
@@ -381,17 +343,32 @@ pub fn find_all_gc_paths_in_graph(
         )));
     }
 
+    // Each instance that a root leads to gives at least one path, so no more
+    // than `max_paths` of them are needed. Backtracking gives up on a path of
+    // more than MAX_BACKTRACK_WORK objects.
+    let root_ids: HashSet<u64> = graph.root_object_ids().collect();
+    let take = Take {
+        count: request.max_paths,
+        depth: MAX_BACKTRACK_WORK - 1,
+    };
+    let (parents, too_deep) =
+        parents_of_shortest_paths(graph, &root_ids, &instances, depth_limit, take);
+
     let mut all_paths: Vec<Vec<GcPathNode>> = Vec::new();
-    let mut truncated = false;
+    let mut truncated = too_deep;
     let mut budget = request.max_paths;
 
-    let searches = walk(OperationPhase::Analyzing, "instances", instances.iter());
-    for (idx, &instance_id) in searches.enumerate() {
+    for (idx, &instance_id) in instances.iter().enumerate() {
         if budget == 0 {
             truncated = true;
             break;
         }
-        let (mut paths, hit_cap) = enumerate_gc_paths(graph, instance_id, depth_limit, budget);
+        // Without a parent the instance is a root, or no path is short enough.
+        if !parents.contains_key(&instance_id) && !root_ids.contains(&instance_id) {
+            continue;
+        }
+        let (mut paths, hit_cap) =
+            build_paths_from_parents(graph, id_size, &root_ids, &parents, instance_id, budget);
         if hit_cap {
             truncated = true;
         }
@@ -418,108 +395,155 @@ pub fn find_all_gc_paths_in_graph(
 /// prettified class name, e.g. `com.example.Foo`) in the graph, sorted by
 /// ascending object id for deterministic ordering.
 pub fn resolve_live_instances_by_class(graph: &impl Snapshot, class_name: &str) -> Vec<u64> {
-    let mut matches: Vec<u64> = until_stopped(graph.objects())
-        .filter(|obj| {
-            graph
-                .class_name(obj.class_id())
-                .map(str::to_string)
-                .is_some_and(|name| name == class_name)
+    let mut wanted: HashMap<u64, bool> = HashMap::new();
+    // Numbers are in address order.
+    let ids = graph.object_ids();
+    until_stopped(0..ids.0.len())
+        .filter(|&number| {
+            let class_id = graph.class_of(number as u32);
+            *wanted
+                .entry(class_id)
+                .or_insert_with(|| graph.class_name(class_id) == Some(class_name))
         })
-        .map(|obj| obj.id())
-        .collect();
-    matches.sort_unstable();
-    matches
+        .map(|number| ids.0[number])
+        .collect()
 }
 
-/// Enumerate up to `max_paths` GC root paths to `target_id` on the full
-/// `ObjectGraph`, bounded by `max_depth`. Returns the discovered paths plus
+const UNREACHED: u32 = u32::MAX;
+
+/// Which of the targets a search reads paths for.
+struct Take {
+    /// The first this many that are reached.
+    count: usize,
+    /// None that is more than this many references from its root.
+    depth: usize,
+}
+
+const ANY: Take = Take {
+    count: usize::MAX,
+    depth: usize::MAX,
+};
+
+/// For the `targets` that `take` picks among those within `max_depth`
+/// references of a root, and for every object on a shortest path to one of
+/// them: the objects before it on such a path, in the order a breadth-first
+/// search from the roots finds them. One search serves all targets, over
+/// object numbers. The flag tells that a target was deeper than `take.depth`.
+fn parents_of_shortest_paths(
+    graph: &impl Snapshot,
+    root_ids: &HashSet<u64>,
+    targets: &[u64],
+    max_depth: usize,
+    take: Take,
+) -> (ParentEdges, bool) {
+    let ids = graph.object_ids();
+    let mut depth = vec![UNREACHED; ids.0.len()];
+    let mut queue: Vec<u32> = sorted_roots(root_ids)
+        .into_iter()
+        .filter_map(|root| graph.number_of(root))
+        .collect();
+    for &root in &queue {
+        depth[root as usize] = 0;
+    }
+    let targets: Vec<u32> = targets
+        .iter()
+        .filter_map(|&target| graph.number_of(target))
+        .collect();
+    // With one target, nothing after it has to be searched.
+    let only = (targets.len() == 1).then(|| targets[0]);
+
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", graph.object_count());
+    let mut next = 0;
+    while next < queue.len() && !stop_asked() {
+        let node = queue[next];
+        next += 1;
+        progress.step();
+        if only == Some(node) {
+            break;
+        }
+        let below = depth[node as usize] + 1;
+        if below as usize > max_depth {
+            continue;
+        }
+        for reference in graph.outgoing_numbers(node) {
+            if depth[reference as usize] == UNREACHED {
+                depth[reference as usize] = below;
+                queue.push(reference);
+            }
+        }
+    }
+    progress.finish();
+
+    // Back from the targets, one depth at a time.
+    let mut wanted = vec![false; depth.len()];
+    let mut deepest = 0;
+    let mut too_deep = false;
+    let mut taken = 0;
+    for &target in &targets {
+        let at = depth[target as usize];
+        if at == UNREACHED || taken == take.count {
+            continue;
+        }
+        if at as usize > take.depth {
+            too_deep = true;
+            continue;
+        }
+        taken += 1;
+        wanted[target as usize] = true;
+        deepest = deepest.max(at);
+    }
+    let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
+    for above in (0..deepest).rev() {
+        // The queue is in order of depth.
+        let start = queue.partition_point(|&node| depth[node as usize] < above);
+        let level = queue[start..]
+            .iter()
+            .take_while(|&&node| depth[node as usize] == above);
+        for &node in level.take_while(|_| !stop_asked()) {
+            for reference in graph.outgoing_numbers(node) {
+                if !wanted[reference as usize] || depth[reference as usize] != above + 1 {
+                    continue;
+                }
+                let before = parents.entry(reference).or_default();
+                if before.len() < ALT_PARENT_CAP && before.last() != Some(&node) {
+                    before.push(node);
+                    wanted[node as usize] = true;
+                }
+            }
+        }
+    }
+
+    let id = |number: u32| ids.0[number as usize];
+    let parents = parents
+        .into_iter()
+        .map(|(child, before)| {
+            let others = before[1..].iter().map(|&number| id(number)).collect();
+            (id(child), (id(before[0]), others))
+        })
+        .collect();
+    (parents, too_deep)
+}
+
+/// Enumerate up to `max_paths` GC root paths to `target_id`, of the shortest
+/// length, bounded by `max_depth`. Returns the discovered paths plus
 /// whether enumeration was capped before it could be considered complete.
 ///
-/// Performs a single forward BFS pass from all GC roots — same traversal
-/// shape as [`trace_on_object_graph`] — but records every incoming edge
-/// that lands a node at its already-established shortest depth (not just
-/// the first), so diamond-shaped fan-in produces multiple recorded
-/// parents. Paths are then reconstructed by bounded backtracking from the
-/// target towards the roots, stopping as soon as `max_paths` results are
-/// found (see [`build_paths_from_parents`]).
+/// Paths are reconstructed by bounded backtracking from the target towards
+/// the roots, stopping as soon as `max_paths` results are found (see
+/// [`build_paths_from_parents`]).
 pub fn enumerate_gc_paths(
     graph: &impl Snapshot,
     target_id: u64,
     max_depth: usize,
     max_paths: usize,
 ) -> (Vec<Vec<GcPathNode>>, bool) {
-    let id_size = graph.identifier_size() as usize;
-
     if max_paths == 0 || graph.object(target_id).is_none() {
         return (Vec::new(), false);
     }
 
     let root_ids: HashSet<u64> = graph.root_object_ids().collect();
-
-    if root_ids.is_empty() {
-        return (Vec::new(), false);
-    }
-
-    if root_ids.contains(&target_id) {
-        let class_name = graph
-            .object(target_id)
-            .and_then(|obj| graph.class_name(obj.class_id()))
-            .map(str::to_string)
-            .unwrap_or_else(|| "<unknown>".into());
-        let node = GcPathNode {
-            object_id: format_object_id(target_id, id_size),
-            class_name,
-            field: Some("ROOT".into()),
-            is_root: true,
-        };
-        return (vec![vec![node]], false);
-    }
-
-    // Forward multi-parent BFS: same shape as `trace_on_object_graph`, but
-    // records every parent edge that reaches a node at its established
-    // shortest depth, instead of only the first.
-    let mut queue = sorted_roots(&root_ids);
-    let mut visited: HashSet<u64> = root_ids.clone();
-    let mut depths: HashMap<u64, usize> = root_ids.iter().map(|&r| (r, 0)).collect();
-    let mut parents: ParentEdges = HashMap::new();
-
-    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", graph.object_count());
-    while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
-        progress.step();
-        let depth = *depths.get(&node).unwrap_or(&0);
-        if depth >= max_depth {
-            continue;
-        }
-        let Some(obj) = graph.object(node) else {
-            continue;
-        };
-        for ref_id in graph.outgoing(obj) {
-            if graph.object(ref_id).is_none() {
-                continue;
-            }
-            if visited.insert(ref_id) {
-                parents.insert(ref_id, (node, Vec::new()));
-                depths.insert(ref_id, depth + 1);
-                queue.push_back(ref_id);
-            } else if depths.get(&ref_id) == Some(&(depth + 1)) {
-                // A node this deep was found by a parent, so it has one.
-                if let Some((first, others)) = parents.get_mut(&ref_id) {
-                    if others.len() + 1 < ALT_PARENT_CAP
-                        && *first != node
-                        && !others.contains(&node)
-                    {
-                        others.push(node);
-                    }
-                }
-            }
-        }
-    }
-
-    progress.finish();
-    if !visited.contains(&target_id) {
-        return (Vec::new(), false);
-    }
-
+    let (parents, _) = parents_of_shortest_paths(graph, &root_ids, &[target_id], max_depth, ANY);
+    let id_size = graph.identifier_size() as usize;
     build_paths_from_parents(graph, id_size, &root_ids, &parents, target_id, max_paths)
 }
 
@@ -565,9 +589,7 @@ fn build_paths_from_parents(
                 stack.push((*parent_id, new_chain));
             }
         }
-        // Dead end without reaching a recorded root: drop this partial
-        // path. Should not happen given the forward BFS already proved
-        // `target_id` is reachable, but stay defensive.
+        // Neither a root nor a parent: the search did not reach the target.
     }
 
     let paths = results

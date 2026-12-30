@@ -60,9 +60,9 @@ use mnemosyne_core::{
     config::{AnalysisProfile, AppConfig, OutputFormat},
     fix::{propose_fix_with_config, FixRequest, FixStyle},
     graph::{
-        depth_limit, enumerate_gc_paths, find_all_gc_paths, find_gc_path,
-        resolve_live_instances_by_class, AllPathsRequest, DominatorTree, GcPathNode, GcPathRequest,
-        GcPathResult, HistogramGroupBy,
+        depth_limit, enumerate_gc_paths, find_all_gc_paths, find_all_gc_paths_in_graph,
+        find_gc_path, AllPathsRequest, DominatorTree, GcPathRequest, GcPathResult,
+        HistogramGroupBy,
     },
     hprof::{
         parse_heap, parse_hprof_overview_file, HeapParseJob, HeapSummary, ObjectGraph,
@@ -1481,9 +1481,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
 /// instead of delegating to [`find_gc_path`]/[`find_all_gc_paths`] (which
 /// always re-parse `heap_path` internally with their own tiered
 /// parse/budget/synthetic-fallback strategy -- not applicable once a graph
-/// is already loaded). Builds the same [`GcPathResult`] shape via the
-/// already-public [`enumerate_gc_paths`]/[`resolve_live_instances_by_class`]
-/// helpers `core::graph::gc_path` exposes for exactly this purpose. Only
+/// is already loaded). Only
 /// ever entered when `--snapshot`/`--refresh` is passed, so it cannot
 /// affect the byte-identical no-flags regression path above.
 fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
@@ -1519,72 +1517,20 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
     let depth_limit = depth_limit(args.max_depth);
 
     if args.all_paths || args.by_class.is_some() {
-        let result = match (&args.object_id, &args.by_class) {
-            (Some(object_id), None) => {
-                let target_id =
-                    parse_inspect_object_id(object_id).filter(|id| graph.object(*id).is_some());
-                let Some(target_id) = target_id else {
-                    finish_spinner(&pb, "GC path trace failed.");
-                    exit_gc_path_with_error(CoreError::Unsupported(format!(
-                        "gc_path_object_id_not_found: object id '{object_id}' was not found in heap dump '{}'",
-                        args.heap.display()
-                    )));
-                };
-                let (paths, truncated) =
-                    enumerate_gc_paths(&graph, target_id, depth_limit, args.max_paths);
-                let first_path = paths.first().cloned().unwrap_or_default();
-                GcPathResult {
-                    object_id: first_path
-                        .last()
-                        .map(|node| node.object_id.clone())
-                        .unwrap_or_else(|| object_id.clone()),
-                    path_length: first_path.len(),
-                    path: first_path,
-                    provenance: Vec::new(),
-                    all_paths: Some(paths),
-                    truncated,
-                }
+        let request = AllPathsRequest {
+            heap_path: args.heap.to_string_lossy().into(),
+            object_id: args.object_id.clone(),
+            by_class: args.by_class.clone(),
+            max_paths: args.max_paths,
+            max_depth: args.max_depth,
+            keep_unreachable: false,
+        };
+        let result = match find_all_gc_paths_in_graph(&graph, &request) {
+            Ok(result) => result,
+            Err(err) => {
+                finish_spinner(&pb, "GC path trace failed.");
+                exit_gc_path_with_error(err);
             }
-            (None, Some(class_name)) => {
-                let instances = resolve_live_instances_by_class(&graph, class_name);
-                if instances.is_empty() {
-                    finish_spinner(&pb, "GC path trace failed.");
-                    exit_gc_path_with_error(CoreError::Unsupported(format!(
-                        "gc_path_class_has_no_live_instances: no live instances of class '{class_name}' found in heap dump '{}'",
-                        args.heap.display()
-                    )));
-                }
-
-                let mut all_paths: Vec<Vec<GcPathNode>> = Vec::new();
-                let mut truncated = false;
-                let mut budget = args.max_paths;
-                for (idx, &instance_id) in instances.iter().enumerate() {
-                    if budget == 0 {
-                        truncated = true;
-                        break;
-                    }
-                    let (mut paths, hit_cap) =
-                        enumerate_gc_paths(&graph, instance_id, depth_limit, budget);
-                    if hit_cap {
-                        truncated = true;
-                    }
-                    budget = budget.saturating_sub(paths.len());
-                    all_paths.append(&mut paths);
-                    if budget == 0 && idx + 1 < instances.len() {
-                        truncated = true;
-                    }
-                }
-                let first_path = all_paths.first().cloned().unwrap_or_default();
-                GcPathResult {
-                    object_id: format!("class:{class_name}"),
-                    path_length: first_path.len(),
-                    path: first_path,
-                    provenance: Vec::new(),
-                    all_paths: Some(all_paths),
-                    truncated,
-                }
-            }
-            _ => unreachable!("validated above: exactly one of object_id/by_class is set"),
         };
 
         finish_spinner(&pb, "GC path trace complete.");

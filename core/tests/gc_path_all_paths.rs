@@ -3,7 +3,10 @@
 //! enumerate_gc_paths, resolve_live_instances_by_class}`).
 
 use mnemosyne_core::{
-    graph::{enumerate_gc_paths, resolve_live_instances_by_class, AllPathsRequest},
+    graph::{
+        enumerate_gc_paths, find_all_gc_paths_in_graph, resolve_live_instances_by_class,
+        AllPathsRequest,
+    },
     hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectGraph, ObjectKind},
 };
 
@@ -252,6 +255,42 @@ fn by_class_budget_is_shared_across_all_matching_instances() {
         enumerate_gc_paths(&graph, instances[2], 6, 20 - paths_0.len() - paths_1.len());
     assert!(!hit_0 && !hit_1 && !hit_2);
     assert_eq!(paths_0.len() + paths_1.len() + paths_2.len(), 3);
+}
+
+#[test]
+fn by_class_instances_beyond_max_depth_use_none_of_the_budget() {
+    // Instance 5 is three references from the root, instances 6 and 7 one.
+    let mut graph = make_graph();
+    add_class(&mut graph, 100, "com.example.Root");
+    add_class(&mut graph, 200, "com.example.Session");
+    add_object(&mut graph, 1, 100, &[2, 6, 7]);
+    add_object(&mut graph, 2, 100, &[3]);
+    add_object(&mut graph, 3, 100, &[5]);
+    for id in [5, 6, 7] {
+        add_object(&mut graph, id, 200, &[]);
+    }
+    add_root(&mut graph, 1);
+
+    let result = find_all_gc_paths_in_graph(
+        &graph,
+        &AllPathsRequest {
+            heap_path: String::new(),
+            object_id: None,
+            by_class: Some("com.example.Session".into()),
+            max_paths: 2,
+            max_depth: Some(2),
+            keep_unreachable: false,
+        },
+    )
+    .unwrap();
+
+    let ends: Vec<String> = result
+        .all_paths
+        .unwrap()
+        .iter()
+        .map(|path| path.last().unwrap().object_id.clone())
+        .collect();
+    assert_eq!(ends, ["0x0000000000000006", "0x0000000000000007"]);
 }
 
 #[test]

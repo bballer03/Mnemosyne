@@ -1,14 +1,17 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-62, P1-63, P1-64
+**Next three rows:** P1-63, P1-64, P1-65
 **Blocked:** none
 
 ## Last session
+- P1-62 verified: GC root path searches on the 1 GB dump take 6.1 to 7.4 s (were 30 to 175 s), peak 1102 MB (was 3809). One search over object numbers serves every target; the CLI `--snapshot` path uses it too. Proof: target/p1-62/ (time.py, mcp.py, same.py, full.sh, cancel.py), Rust 929, clippy (stable), fmt. No output or UI changed. The find_gc_path cancel delays in scripts/parity/cancel.py are earlier now.
+
+## Before that
 - P1-61 verified: a failed analyzer enrichment closes the workspace and says no heap is open (`closeLostHeap` in workspace-actions.ts). Proof: target/p1-61/browser.sh (6 pass, the new test failed before), enrich.png, UI 515, tsc. No Rust or output changed, so the Rust suite was not run.
 - New row P1-65: mnemosyne-web opens the command-line dump again on every visit to Home.
 
