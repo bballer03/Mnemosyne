@@ -317,9 +317,7 @@ fn parse_hprof_reader<R: Read>(
     step(1);
     classify_primitive_arrays(&mut state.graph);
     add_class_objects(&mut state.graph);
-    let t = Instant::now();
     set_shallow_sizes(&mut state, observer);
-    eprintln!("SHALLOW {:?}", t.elapsed());
     ensure_not_cancelled(observer)?;
     link_thread_locals(&mut state.graph);
     step(2);
