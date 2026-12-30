@@ -10,6 +10,10 @@
  * The second test needs no server: ARTIFACT is `analyze --format json` output
  * and DOMINATORS its line, for example "12 of 9515". ARTIFACT_SCREENSHOT keeps
  * a picture of the dominator page.
+ *
+ * The third test needs BIG, a dump that takes many seconds to open (1 GB), and
+ * BIG_OBJECTS, its object count as the dashboard writes it.
+ * PROGRESS_SCREENSHOT and CANCELLED_SCREENSHOT keep pictures.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
@@ -20,6 +24,7 @@ import { chromium } from "playwright-core";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
 const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
+const { BIG, BIG_OBJECTS, PROGRESS_SCREENSHOT, CANCELLED_SCREENSHOT } = process.env;
 
 function status(url: URL, path: string, headers: Record<string, string>): Promise<number> {
   return new Promise((done, fail) => {
@@ -162,3 +167,65 @@ test("the dominator page of an artifact says how many top-level dominators the h
     server.stop(true);
   }
 }, 60_000);
+
+test("opening a large dump shows its progress and is cancelled from the UI", async () => {
+  if (!BIG || !BIG_OBJECTS || !MNEMOSYNE_WEB) {
+    throw new Error("set BIG, BIG_OBJECTS and MNEMOSYNE_WEB");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(BIG), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
+    // The bar's stage and percentage, sampled until the reading stage is part done.
+    await page.goto(url.href);
+    const bar = page.getByRole("progressbar", { name: "analyze operation progress" });
+    const parsing: number[] = [];
+    await bar.waitFor({ timeout: 30_000 });
+    while ((parsing.at(-1) ?? 0) < 20) {
+      const status = await bar.locator("..").innerText();
+      const now = await bar.getAttribute("aria-valuenow");
+      if (status.startsWith("Parsing") && now !== null) {
+        parsing.push(Number(now));
+      }
+      expect(status).not.toContain("Complete");
+      await page.waitForTimeout(100);
+    }
+    expect(new Set(parsing).size).toBeGreaterThan(1);
+    expect(parsing).toEqual([...parsing].sort((a, b) => a - b));
+    if (PROGRESS_SCREENSHOT) {
+      await page.screenshot({ path: resolve(PROGRESS_SCREENSHOT) });
+    }
+
+    const clicked = performance.now();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByText(/^Cancelled · analyze/).waitFor({ timeout: 10_000 });
+    const took = performance.now() - clicked;
+    console.log(`cancelled after ${Math.round(took)} ms at ${parsing.at(-1)}% of reading`);
+    expect(took).toBeLessThan(1_500);
+    await page.getByText("Cancelled.", { exact: true }).waitFor();
+    expect(await bar.count()).toBe(0);
+    expect(await page.getByText("operation_cancelled").count()).toBe(0);
+    expect(new URL(page.url()).pathname).toBe("/");
+    if (CANCELLED_SCREENSHOT) {
+      await page.screenshot({ path: resolve(CANCELLED_SCREENSHOT) });
+    }
+
+    // The next open starts again and finishes.
+    await page.getByRole("button", { name: "Open heap dump" }).click();
+    await page.waitForURL("**/dashboard**", { timeout: 120_000 });
+    await page.getByText(BIG_OBJECTS).first().waitFor({ timeout: 30_000 });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 200_000);

@@ -14,6 +14,7 @@ import {
   isOperationEnvelope,
   isOperationCancelledError,
   parseCancelOperationResult,
+  OPERATION_CANCELLED_CODE,
   parseOperationProgress,
   type CancelOperationResult,
   type OperationContext,
@@ -42,7 +43,10 @@ async function invokeOrThrow<T>(
   try {
     return await invoke<T>(cmd, args);
   } catch (error) {
-    const message = formatHostError(error, `${cmd} failed`);
+    // A cancel keeps its code: callers tell it apart, and formatting it again words it.
+    const message = isOperationCancelledError(error)
+      ? OPERATION_CANCELLED_CODE
+      : formatHostError(error, `${cmd} failed`);
     if (options?.logRawError === false) {
       console.error(`[mnemosyne] ${cmd} failed`);
     } else {

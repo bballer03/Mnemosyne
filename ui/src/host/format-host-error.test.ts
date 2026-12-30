@@ -28,3 +28,10 @@ describe("formatHostError", () => {
     expect(formatHostError({}, "Failed to open heap dump")).toBe("Failed to open heap dump");
   });
 });
+
+describe("formatHostError on a cancel", () => {
+  it("words the host's code", () => {
+    expect(formatHostError("operation_cancelled: Operation cancelled", "fallback")).toBe("Cancelled.");
+    expect(formatHostError(new Error("operation_cancelled"), "fallback")).toBe("Cancelled.");
+  });
+});
