@@ -9,6 +9,11 @@ NEXT: BUILD phase=1
 **Blocked:** none
 
 ## Last session
+- P1-40 verified: `run <dump> dominator_tree` (top level) equals MAT on 18 dumps in both modes; `run --help` lists the queries from `QUERIES`. Rust 909, clippy (stable and 1.101), fmt, harness tests pass.
+- P1-07 now means: categories and presets, MCP tools, --json schema. A row's children and the percentage column wait for P1-08.
+- Full proof for a query: both diff.py modes side by side with `--jobs 3` on the list in target/p1-05/dumps.txt, about 10 minutes.
+
+## Before that
 - P1-06 and P1-38 verified: `core/src/query/registry.rs` holds the named queries (`histogram`, `list_objects`), `ObjectSet` and the flags; CLI `run <dump> [--row N] <query> …` (Q54). New harness section "object sets": 18 dumps equal in both modes (450 and 378 sections). Rust 909, clippy (stable and 1.101), fmt pass. No existing output changed, so no UI suite.
 - A new query goes in `QUERIES` and the `Rows` trait there; add its command to `diff_object_sets` in diff.py.
 - P1-07 now means the rest: dominator_tree, generated help, MCP tools, --json schema. P1-37 (retained set) can follow it; P1-39 is new (a row's origin and OQL text).

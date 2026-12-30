@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use regex::Regex;
 
 use super::{execute_query_statement, parse_query_statement, CellValue};
-use crate::graph::DominatorTree;
+use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
 use crate::snapshot::Snapshot;
 
@@ -17,10 +17,19 @@ pub struct QuerySpec {
     pub name: &'static str,
     pub help: &'static str,
     pub flags: &'static [FlagSpec],
-    /// Whether it refuses to run without objects to work on.
-    pub needs_objects: bool,
+    pub objects: Objects,
     pub columns: &'static [&'static str],
     rows: fn(&dyn Rows, Option<&ObjectSet>) -> Vec<Row>,
+}
+
+/// Whether a query works on objects given to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Objects {
+    /// It always answers for the whole heap.
+    None,
+    /// The whole heap when none are given.
+    Optional,
+    Required,
 }
 
 /// An on/off argument.
@@ -55,7 +64,7 @@ pub const QUERIES: &[QuerySpec] = &[
         name: "histogram",
         help: "Count objects and their shallow size by class, for the whole heap or a set",
         flags: SET_FLAGS,
-        needs_objects: false,
+        objects: Objects::Optional,
         columns: &["class", "objects", "shallow_size"],
         rows: histogram,
     },
@@ -63,9 +72,17 @@ pub const QUERIES: &[QuerySpec] = &[
         name: "list_objects",
         help: "List the objects of a set with their shallow and retained sizes",
         flags: SET_FLAGS,
-        needs_objects: true,
+        objects: Objects::Required,
         columns: LIST_COLUMNS,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: "dominator_tree",
+        help: "List the objects no other object dominates, largest retained first",
+        flags: &[],
+        objects: Objects::None,
+        columns: LIST_COLUMNS,
+        rows: dominator_tree,
     },
 ];
 
@@ -178,7 +195,10 @@ pub fn run_query(
             None => values.push(argument.as_str()),
         }
     }
-    if values.is_empty() && query.needs_objects {
+    if !values.is_empty() && query.objects == Objects::None {
+        return Err(format!("query '{name}' takes no objects"));
+    }
+    if values.is_empty() && query.objects == Objects::Required {
         return Err(format!(
             "query '{name}' needs objects: class names, addresses or OQL selects"
         ));
@@ -310,6 +330,7 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
 trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn list_objects(&self, input: &ObjectSet) -> Vec<Row>;
+    fn dominator_tree(&self) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -323,6 +344,33 @@ fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
 
 fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
     input.map_or_else(Vec::new, |set| source.list_objects(set))
+}
+
+fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.dominator_tree()
+}
+
+impl<S: Snapshot> Source<'_, S> {
+    /// One object with its class and sizes, as a row under [`LIST_COLUMNS`].
+    fn object_row(&self, number: u32, id: u64) -> Row {
+        let snapshot = self.snapshot;
+        let name = match snapshot.class(id) {
+            Some(class) => format!("class {}", class.name.as_deref().unwrap_or("<unknown>")),
+            None => snapshot
+                .class_name(snapshot.class_of(number))
+                .unwrap_or("<unknown>")
+                .to_string(),
+        };
+        Row {
+            cells: vec![
+                CellValue::Id(id),
+                CellValue::Str(name),
+                CellValue::Int(snapshot.shallow_size(number) as i64),
+                CellValue::Int(self.dominator.retained_size(id) as i64),
+            ],
+            of: RowOf::Object(number),
+        }
+    }
 }
 
 impl<S: Snapshot> Rows for Source<'_, S> {
@@ -369,31 +417,17 @@ impl<S: Snapshot> Rows for Source<'_, S> {
     }
 
     fn list_objects(&self, set: &ObjectSet) -> Vec<Row> {
-        let snapshot = self.snapshot;
-        let ids = snapshot.object_ids().0;
+        let ids = self.snapshot.object_ids().0;
         set.0
             .iter()
-            .map(|&number| {
-                let id = ids[number as usize];
-                let name = match snapshot.class(id) {
-                    Some(class) => {
-                        format!("class {}", class.name.as_deref().unwrap_or("<unknown>"))
-                    }
-                    None => snapshot
-                        .class_name(snapshot.class_of(number))
-                        .unwrap_or("<unknown>")
-                        .to_string(),
-                };
-                Row {
-                    cells: vec![
-                        CellValue::Id(id),
-                        CellValue::Str(name),
-                        CellValue::Int(snapshot.shallow_size(number) as i64),
-                        CellValue::Int(self.dominator.retained_size(id) as i64),
-                    ],
-                    of: RowOf::Object(number),
-                }
-            })
+            .map(|&number| self.object_row(number, ids[number as usize]))
+            .collect()
+    }
+
+    fn dominator_tree(&self) -> Vec<Row> {
+        self.dominator
+            .dominated_by(VIRTUAL_ROOT_ID)
+            .filter_map(|id| Some(self.object_row(self.snapshot.number_of(id)?, id)))
             .collect()
     }
 }

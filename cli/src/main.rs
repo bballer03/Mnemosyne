@@ -72,7 +72,9 @@ use mnemosyne_core::{
         render_github_actions_report, render_json_envelope, render_junit_report,
         render_text_report, PolicyRenderContext,
     },
-    query::{execute_query, list_set, parse_query, run_query, CellValue, QueryError},
+    query::{
+        execute_query, list_set, parse_query, run_query, CellValue, Objects, QueryError, QUERIES,
+    },
     report::{
         cut_note,
         diff::{render as render_diff_report, Format as DiffRenderFormat},
@@ -129,7 +131,7 @@ enum Commands {
     Inspect(InspectArgs),
     /// Execute an OQL-style query against the heap graph, including retained instance fields on query paths.
     Query(QueryArgs),
-    /// Run a named query (histogram, list_objects) on a set of objects.
+    /// Run a named query on the heap or on a set of objects.
     Run(RunArgs),
     /// Generate AI explanations for a leak candidate.
     Explain(ExplainArgs),
@@ -365,6 +367,7 @@ struct QueryArgs {
 }
 
 #[derive(Debug, Parser)]
+#[command(after_help = run_help())]
 struct RunArgs {
     heap: PathBuf,
     #[command(flatten)]
@@ -372,10 +375,9 @@ struct RunArgs {
     /// List the objects that row N (from 1) of the result stands for.
     #[arg(long, value_name = "N")]
     row: Option<usize>,
-    /// The query name, then class name patterns, addresses (0x…), OQL
-    /// selects ending in `;` and flags: -include_subclasses,
-    /// -include_class_instance, -include_loaded_instances. Options of
-    /// `run` itself go before the query name.
+    /// The query name, then its objects (class name patterns, addresses
+    /// (0x…), OQL selects ending in `;`) and its flags. Options of `run`
+    /// itself go before the query name.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
 }
@@ -1762,6 +1764,26 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Every query with what it takes, from the registry's own declarations.
+fn run_help() -> String {
+    let mut help = String::from("Queries:");
+    for query in QUERIES {
+        let objects = match query.objects {
+            Objects::None => "",
+            Objects::Optional => " [objects]",
+            Objects::Required => " <objects>",
+        };
+        help.push_str(&format!(
+            "\n  {}{objects}\n      {}",
+            query.name, query.help
+        ));
+        for flag in query.flags {
+            help.push_str(&format!("\n      -{}: {}", flag.name, flag.help));
+        }
+    }
+    help
 }
 
 fn handle_run(args: RunArgs) -> Result<()> {

@@ -836,6 +836,29 @@ def mat_tables(dump, commands):
     return [parse_histogram(pages[i]) for i in range(len(commands))]
 
 
+def diff_dominator_tree(dump):
+    """[(address, MAT, ours)]: `run dominator_tree` lists the top level of MAT's
+    tree, with the same classes and sizes, largest retained first."""
+    expected = {}
+    for row in csv_rows(mat_query(dump, "dominator_tree")):
+        name, address = re.match(r"([\s\S]+?) @ (0x[0-9a-f]+)", row[0]).groups()
+        # MAT labels an array with its length.
+        expected[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(row[1]), int(row[2]))
+    out = dump.parent / "tree.txt"
+    run([str(BIN), "run", str(dump), *KEEP_OURS, "dominator_tree"], out)
+    ours = [line.split(" | ")
+            for line in out.read_text().partition("Matched:")[2].splitlines()[1:]]
+    actual = {int(a, 16): (name, int(shallow), int(retained))
+              for a, name, shallow, retained in ours}
+    rows = [(hex(a), expected.get(a), actual.get(a))
+            for a in sorted(expected.keys() | actual.keys())
+            if expected.get(a) != actual.get(a)]
+    sizes = [int(line[3]) for line in ours]
+    if len(ours) != len(actual) or sizes != sorted(sizes, reverse=True):
+        rows.append(("rows", "each object once, largest retained first", len(ours)))
+    return rows
+
+
 def mat_retained_sets(dump, arguments):
     """[{class: (objects, shallow)}]: MAT's retained set of each argument."""
     return mat_tables(dump, ["show_retained_set " + argument for argument in arguments])
@@ -1116,6 +1139,7 @@ def compare_dump(source, dump, show):
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
         ("class loaders", None if no_graph else diff_loaders(dump, report)),
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
+        ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
     ]
     sections += [

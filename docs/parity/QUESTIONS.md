@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q55 (2026-12-30) `run dominator_tree` lists the top level only (P1-40)
+**Choice:** P1-40 is split from P1-07. `run <dump> dominator_tree` lists every
+object no other object dominates, with shallow and retained size, largest
+first. It takes no objects. A row's children, the percentage column and paging
+wait for P1-08. `run --help` is now made from the query declarations.
+**Reason:** children and percentages need the tree and column types of P1-08.
+To undo, revert the commit.
+Answer:
+
 ## Q54 (2026-12-30) New command `run` for named queries (P1-38, P1-06)
 **Choice:** P1-07 is split; its first part is built with P1-06. New CLI command
 `mnemosyne run <dump> [--row N] <query> <values and -flags>` with the queries
