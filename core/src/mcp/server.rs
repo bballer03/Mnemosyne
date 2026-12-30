@@ -28,8 +28,8 @@ use crate::{
         OperationProgressSnapshot,
     },
     query::{
-        execute_query_capped, expand, open_row, parse_query, run_query, Arrange, Objects,
-        QuerySpec, QUERIES,
+        execute_query_building, execute_query_capped, expand, open_row, parse_query, run_query,
+        Arrange, Objects, QuerySpec, QUERIES,
     },
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     snapshot::{SnapshotPayload, SnapshotStore},
@@ -2458,11 +2458,12 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let params: QueryHeapParams = serde_json::from_value(packet.params)?;
             reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
-            // Same snapshot-backed shape as `inspect_object` above.
+            // A kept snapshot has its dominator tree; a parsed dump gets one
+            // only if the query reads it.
             let (graph, dominator) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &params.heap_path)?;
-                (payload.object_graph, payload.dominator_tree)
+                (payload.object_graph, Some(payload.dominator_tree))
             } else {
                 let graph = crate::hprof::parse_hprof_file_with_options(
                     &params.heap_path,
@@ -2471,14 +2472,19 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         ..Default::default()
                     },
                 )?;
-                let dominator =
-                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
-                (graph, dominator)
+                (graph, None)
             };
             let query = parse_query(&params.query)
                 .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
-            let result = execute_query_capped(&query, &graph, Some(&dominator), params.limit)
-                .map_err(CoreError::from)?;
+            let result = match &dominator {
+                Some(dominator) => {
+                    execute_query_capped(&query, &graph, Some(dominator), params.limit)
+                        .map_err(CoreError::from)?
+                }
+                None => execute_query_building(&query, &graph, params.limit, || {
+                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)
+                })?,
+            };
             Ok(serde_json::to_value(result)?)
         }
         "map_to_code" => {

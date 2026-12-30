@@ -69,6 +69,9 @@ struct Derived<'a> {
     full_paths: bool,
     /// Rows to make; the rest are only counted.
     max_rows: usize,
+    /// No dominator tree will ever be there: queries needing a deep heap are
+    /// refused.
+    overview: bool,
     dominator: Option<&'a DominatorTree>,
     gc_root_paths: OnceCell<GcRootPathIndex>,
 }
@@ -78,6 +81,7 @@ impl<'a> Derived<'a> {
         Self {
             full_paths: false,
             max_rows: usize::MAX,
+            overview: dominator.is_none(),
             dominator,
             gc_root_paths: OnceCell::new(),
         }
@@ -111,6 +115,30 @@ pub fn execute_query_capped(
     let mut derived = Derived::new(dominator);
     derived.max_rows = max_rows;
     execute(query, graph, &derived)
+}
+
+/// [`execute_query_capped`] for a heap whose dominator tree is not built yet:
+/// `build` is called only for a query that reads the tree.
+pub fn execute_query_building<E: From<QueryError>>(
+    query: &Query,
+    graph: &impl Snapshot,
+    max_rows: usize,
+    build: impl FnOnce() -> Result<DominatorTree, E>,
+) -> Result<QueryResult, E> {
+    let dominator = query_needs_dominators(query).then(build).transpose()?;
+    let mut derived = Derived::new(dominator.as_ref());
+    derived.overview = false;
+    derived.max_rows = max_rows;
+    Ok(execute(query, graph, &derived)?)
+}
+
+fn query_needs_dominators(query: &Query) -> bool {
+    query_uses_retained_size(query)
+        || match &query.from.class_pattern {
+            ClassPattern::Traversal(TraversalFunction::Dominators(_)) => true,
+            ClassPattern::Subquery(inner) => query_needs_dominators(inner),
+            _ => false,
+        }
 }
 
 /// Like [`execute_query`], with every path and row written whole.
@@ -585,7 +613,7 @@ fn field_label(field: &FieldRef) -> String {
 }
 
 fn validate_supported_query(query: &Query, derived: &Derived) -> Result<(), QueryError> {
-    if derived.dominator.is_none() {
+    if derived.overview {
         if query_references_gc_root_path(query) {
             return Err(QueryError::feature_unavailable_in_overview_mode(
                 "@gcRootPath",
@@ -745,23 +773,52 @@ fn execute_objects_projection(
     let mut found = 0usize;
     let mut seen_targets: HashSet<ObjectId> = HashSet::new();
 
-    for object_id in walk(OperationPhase::Rendering, "rows", matched_ids.into_iter()) {
-        // Match MAT-style OBJECTS behavior: null and dangling refs do not emit a row.
-        let Some(target_id) = resolve_objects_projection_target(field, graph, object_id)? else {
-            continue;
-        };
-
-        // DISTINCT OBJECTS: collapse duplicate projected targets by object id
-        // (MAT "Select unique objects"), preserving first-seen order.
-        if distinct && !seen_targets.insert(target_id) {
-            continue;
+    // The paths are followed by several threads at once; the targets are then
+    // taken in the order of their sources.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut progress = Progress::new(OperationPhase::Rendering, "rows", matched_ids.len());
+    for batch in matched_ids.chunks(threads * ROWS_PER_THREAD) {
+        if stop_asked() {
+            break;
         }
+        let resolved = std::thread::scope(|scope| {
+            let workers: Vec<_> = batch
+                .chunks(ROWS_PER_THREAD)
+                .map(|ids| {
+                    scope.spawn(move || {
+                        ids.iter()
+                            .map(|&id| resolve_objects_projection_target(field, graph, id))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Vec<_>>()
+        });
+        for targets in resolved {
+            // Match MAT-style OBJECTS behavior: null and dangling refs do not emit a row.
+            for target_id in targets?.into_iter().flatten() {
+                // DISTINCT OBJECTS: collapse duplicate projected targets by object id
+                // (MAT "Select unique objects"), preserving first-seen order.
+                if distinct && !seen_targets.insert(target_id) {
+                    continue;
+                }
 
-        found += 1;
-        if rows.len() < shown {
-            rows.push(project_row(&SELECT_ALL, graph, &Derived::new(None), target_id).0);
+                found += 1;
+                if rows.len() < shown {
+                    rows.push(project_row(&SELECT_ALL, graph, &Derived::new(None), target_id).0);
+                }
+            }
         }
+        batch.iter().for_each(|_| progress.step());
     }
+    progress.finish();
 
     let total_matched = found.min(limit.unwrap_or(found));
     Ok(QueryResult {
@@ -1014,18 +1071,30 @@ fn resolve_class_pattern_candidates(
 
     let count = graph.object_count();
     let mut progress = Progress::new(OperationPhase::Analyzing, "objects", count);
-    for object in until_stopped(graph.objects()) {
-        progress.step();
-        let class_id = object.class_id();
-        let matches = *matching.entry(class_id).or_insert_with(|| {
+    let mut matches = |class_id| {
+        *matching.entry(class_id).or_insert_with(|| {
             patterns.iter().any(|pattern| {
                 matches_class_pattern(graph, class_id, pattern, query.from.instanceof)
             })
-        });
-        if !matches || !matches_filter(query, graph, derived, object, regexes)? {
-            continue;
+        })
+    };
+    if query.filter.is_none() {
+        // Only the class of each object is read, not the whole object.
+        let all = graph.object_ids();
+        for (number, &id) in until_stopped(all.0.iter().enumerate()) {
+            progress.step();
+            if matches(graph.class_of(number as u32)) {
+                ids.push(id);
+            }
         }
-        ids.push(object.id());
+    } else {
+        for object in until_stopped(graph.objects()) {
+            progress.step();
+            if matches(object.class_id()) && matches_filter(query, graph, derived, object, regexes)?
+            {
+                ids.push(object.id());
+            }
+        }
     }
     progress.finish();
 

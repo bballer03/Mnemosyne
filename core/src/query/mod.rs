@@ -5,8 +5,8 @@ mod synth;
 mod types;
 
 pub use executor::{
-    answer_query, execute_query, execute_query_capped, execute_query_statement,
-    execute_query_with_full_paths, Answer, Rows,
+    answer_query, execute_query, execute_query_building, execute_query_capped,
+    execute_query_statement, execute_query_with_full_paths, Answer, Rows,
 };
 pub use parser::{parse_query, parse_query_statement};
 pub use registry::{

@@ -8,8 +8,9 @@ use mnemosyne_core::{
     },
     parse_hprof_with_options,
     query::{
-        answer_query, execute_query, execute_query_capped, execute_query_statement, parse_query,
-        parse_query_statement, Answer, CellValue, QueryError, QueryStatement,
+        answer_query, execute_query, execute_query_building, execute_query_capped,
+        execute_query_statement, parse_query, parse_query_statement, Answer, CellValue, QueryError,
+        QueryStatement,
     },
     ParseOptions,
 };
@@ -1011,6 +1012,41 @@ fn capped_query_makes_the_first_rows_and_counts_them_all() {
         assert_eq!(
             execute_query_capped(&query, &graph, Some(&dominator), whole.rows.len()).unwrap(),
             whole,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn query_builds_the_dominator_tree_only_if_it_reads_it() {
+    let graph = build_objects_projection_graph();
+    let dominator = build_dominator_tree(&graph);
+    for (text, reads_it) in [
+        (r#"SELECT @objectId FROM "com.example.Node""#, false),
+        (r#"SELECT OBJECTS n.parent FROM "com.example.Node""#, false),
+        (r#"SELECT @retainedSize FROM "com.example.Node""#, true),
+        (
+            r#"SELECT @objectId FROM "com.example.Node" WHERE @retainedSize > 0"#,
+            true,
+        ),
+        (
+            r#"SELECT @objectId FROM OBJECTS (SELECT * FROM "com.example.Node" WHERE @retainedSize > 0)"#,
+            true,
+        ),
+        (r#"SELECT @objectId FROM dominators(1)"#, true),
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let mut built = false;
+
+        let result: Result<_, QueryError> = execute_query_building(&query, &graph, 100, || {
+            built = true;
+            Ok(build_dominator_tree(&graph))
+        });
+
+        assert_eq!(built, reads_it, "{text}");
+        assert_eq!(
+            result,
+            execute_query_capped(&query, &graph, Some(&dominator), 100),
             "{text}"
         );
     }

@@ -16,7 +16,7 @@ use crate::snapshot::column::Column;
 pub struct ObjectIds(pub(crate) Column<ObjectId>);
 
 /// Read access to a parsed heap.
-pub trait Snapshot {
+pub trait Snapshot: Sync {
     fn identifier_size(&self) -> u8;
     /// Bytes per reference on the dumping JVM's heap.
     fn reference_size(&self) -> u8;

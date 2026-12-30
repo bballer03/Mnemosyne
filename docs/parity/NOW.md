@@ -1,14 +1,18 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-67, P1-68, P1-69
+**Next three rows:** P1-68, P1-69, P1-44
 **Blocked:** none
 
 ## Last session
+- P1-67 verified: `SELECT OBJECTS value` over every String of the 1 GB dump takes 7.0 s over MCP (was 12.8 s). MCP `query_heap` builds the dominator tree only for queries that read it. Same bytes. Proof: target/p1-67/ (same.log, full.sh both modes), Rust 932, session 18, clippy, fmt. No output or UI changed.
+- scripts/parity/cancel.py on the 1 GB dump now has stale cases: analyze_heap, flame graph and `FROM "*"` calls end before the cancel is sent (they got faster in P1-62 to P1-66), and the script did not finish in 10 minutes. Not fixed here.
+
+## Before that
 - P1-66 verified, narrowed to flame graphs: 9.0/8.6/9.1 s on the 1 GB dump (were 14.5/11.6/13.2), same bytes. CLI and MCP now load only the graph and dominator tree (`load_graph_and_dominator`). Proof: target/p1-66/ (flame.py, full.sh), Rust 931, clippy, fmt, progress.py. No output or UI changed.
 - New rows P1-68 (diffs take 27 to 44 s: two parses one after the other, then 10 s of analysis) and P1-69 (late cancel of a class diff).
 
