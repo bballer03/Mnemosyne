@@ -1,10 +1,11 @@
+use super::gzip::DumpReader;
 use super::tags::tag_name;
 use crate::errors::{CoreError, CoreResult};
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
+use std::path::Path;
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,18 +122,17 @@ impl HeapSummary {
 }
 
 pub fn parse_heap(job: &HeapParseJob) -> CoreResult<HeapSummary> {
-    let metadata = std::fs::metadata(&job.path)?;
-    let file = File::open(&job.path)?;
-    let mut reader = BufReader::new(file);
+    let mut reader = DumpReader::open(Path::new(&job.path))?;
     let header = parse_hprof_header(&mut reader)?;
     let (total_records, record_stats) = scan_hprof_records(&mut reader)?;
-    let classes = summarize_class_stats(&record_stats, metadata.len());
+    // Record sizes are of the unpacked dump.
+    let classes = summarize_class_stats(&record_stats, reader.unpacked);
 
     Ok(HeapSummary {
         heap_path: job.path.clone(),
         total_objects: None,
         total_size_bytes: None,
-        file_size_bytes: Some(metadata.len()),
+        file_size_bytes: Some(reader.file_length),
         classes,
         generated_at: SystemTime::now(),
         header: Some(header),

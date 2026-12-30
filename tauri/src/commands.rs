@@ -42,7 +42,7 @@ pub async fn pick_heap_file(
     let picked = app
         .dialog()
         .file()
-        .add_filter("Heap dumps", &["hprof", "bin"])
+        .add_filter("Heap dumps", &["hprof", "bin", "gz"])
         .blocking_pick_file();
 
     let Some(file_path) = picked else {

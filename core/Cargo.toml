@@ -26,6 +26,7 @@ tracing.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 byteorder.workspace = true
+flate2 = "1.1"
 bytemuck = "1.25"
 memmap2 = "0.9"
 tempfile.workspace = true

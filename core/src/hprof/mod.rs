@@ -1,4 +1,5 @@
 pub mod binary_parser;
+mod gzip;
 pub mod object_graph;
 mod object_table;
 pub(crate) mod values;

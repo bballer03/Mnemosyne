@@ -3,6 +3,7 @@
 //! This module reads HPROF heap-dump files (format version 1.0.x)
 //! and populates the `object_graph` types directly.
 
+use super::gzip::DumpReader;
 use super::object_graph::{
     field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, GcRoot, GcRootType,
     LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
@@ -17,9 +18,10 @@ use crate::operation::{
 };
 use byteorder::{BigEndian, ReadBytesExt};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufReader, Cursor, Read};
+use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
@@ -65,7 +67,7 @@ pub fn parse_hprof_with_options_controlled(
     observer: &dyn OperationObserver,
 ) -> CoreResult<ObjectGraph> {
     let mut cursor = Cursor::new(data);
-    let mut graph = parse_hprof_reader(&mut cursor, options, observer, data.len() as u64)?;
+    let mut graph = parse_hprof_reader(&mut cursor, options, observer, data.len() as u64, None)?;
     graph.objects.values = Values::memory(data);
     Ok(graph)
 }
@@ -96,10 +98,10 @@ pub fn parse_hprof_file_with_options_controlled(
 ) -> CoreResult<ObjectGraph> {
     // Before reading, so that a later change to the file is seen.
     let stamp = values::stamp(Path::new(path));
-    let file = File::open(path)?;
-    let total_bytes = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
-    let mut graph = parse_hprof_reader(&mut reader, options, observer, total_bytes)?;
+    let mut reader = DumpReader::open(Path::new(path))?;
+    let total_bytes = reader.file_length;
+    let packed_read = reader.packed_read.clone();
+    let mut graph = parse_hprof_reader(&mut reader, options, observer, total_bytes, packed_read)?;
     graph.objects.values = Values::file(Path::new(path), stamp);
     Ok(graph)
 }
@@ -140,18 +142,26 @@ struct ParserProgress<'a> {
     observer: &'a dyn OperationObserver,
     started: Instant,
     total_bytes: u64,
+    /// For a gzip dump, how far into the file the parse has read: progress is
+    /// in bytes of the file.
+    packed_read: Option<Arc<AtomicU64>>,
     last_completed: u64,
     last_percent: u64,
     last_emit: Instant,
 }
 
 impl<'a> ParserProgress<'a> {
-    fn new(observer: &'a dyn OperationObserver, total_bytes: u64) -> Self {
+    fn new(
+        observer: &'a dyn OperationObserver,
+        total_bytes: u64,
+        packed_read: Option<Arc<AtomicU64>>,
+    ) -> Self {
         let now = Instant::now();
         Self {
             observer,
             started: now,
             total_bytes,
+            packed_read,
             last_completed: 0,
             last_percent: 0,
             last_emit: now,
@@ -159,7 +169,11 @@ impl<'a> ParserProgress<'a> {
     }
 
     fn report(&mut self, completed: u64, force: bool) {
-        let completed = completed.min(self.total_bytes);
+        let completed = self
+            .packed_read
+            .as_ref()
+            .map_or(completed, |read| read.load(Ordering::Relaxed))
+            .min(self.total_bytes);
         let percent = completed
             .saturating_mul(100)
             .checked_div(self.total_bytes)
@@ -191,8 +205,9 @@ fn parse_hprof_reader<R: Read>(
     options: ParseOptions,
     observer: &dyn OperationObserver,
     total_bytes: u64,
+    packed_read: Option<Arc<AtomicU64>>,
 ) -> CoreResult<ObjectGraph> {
-    let mut progress = ParserProgress::new(observer, total_bytes);
+    let mut progress = ParserProgress::new(observer, total_bytes, packed_read);
     progress.report(0, true);
     ensure_not_cancelled(observer)?;
 

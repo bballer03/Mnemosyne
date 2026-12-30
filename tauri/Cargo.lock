@@ -2109,6 +2109,7 @@ dependencies = [
  "bytemuck",
  "byteorder",
  "dirs 7.0.0",
+ "flate2",
  "inferno",
  "memmap2",
  "petgraph",

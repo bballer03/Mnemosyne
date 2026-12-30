@@ -1217,7 +1217,7 @@ def ask_mat_report(dump, report, count):
     several = (home / "several-snapshots").exists()
     for old in home.glob("*_sets*"):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
-    run([str(MAT), str(home.resolve() / "dump.hprof"), *KEEP_MAT, "-data",
+    run([str(MAT), mat_dump(home.resolve()), *KEEP_MAT, "-data",
          str(home.resolve() / "workspace"), "-unzip",
          *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several else []),
          str(xml)], home / "mat.log")
@@ -1237,13 +1237,24 @@ def run_mat(home, command, options, pattern, several_snapshots):
     home = home.resolve()
     for old in home.glob("*_Query*"):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
-    run([str(MAT), str(home / "dump.hprof"), *KEEP_MAT, "-data", str(home / "workspace"),
+    run([str(MAT), mat_dump(home), *KEEP_MAT, "-data", str(home / "workspace"),
          f"-command={command}", *options, "-unzip",
          *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several_snapshots else []),
          "org.eclipse.mat.api:query"], home / "mat.log")
     pages = [p for p in home.glob(pattern) if p.is_file()]
     log = (home / "mat.log").read_text()
     return pages[0].read_text() if len(pages) == 1 else None, log
+
+
+def dump_name(source):
+    """The name a copy of the dump takes: MAT reads gzip by the `.gz` ending."""
+    return "dump.hprof.gz" if source.name.endswith(".gz") else "dump.hprof"
+
+
+def mat_dump(home):
+    """The dump in a MAT home, under either name."""
+    packed = home / "dump.hprof.gz"
+    return str(packed if packed.exists() else home / "dump.hprof")
 
 
 def open_mat_home(source, fresh):
@@ -1259,12 +1270,12 @@ def open_mat_home(source, fresh):
     if fresh or not indexed.exists():
         shutil.rmtree(home)
         home.mkdir()
-        shutil.copyfile(source, home / "dump.hprof")
+        shutil.copyfile(source, home / dump_name(source))
     return home, lock
 
 
 def compare(source, work, fresh_mat, show):
-    dump = work / "dump.hprof"
+    dump = work / dump_name(source)
     shutil.copyfile(source, dump)
     home, lock = open_mat_home(source, fresh_mat)
     (work / "mat").symlink_to(home)

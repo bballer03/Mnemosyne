@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q60 (2026-12-30) Gzip dumps: field values come from an unpacked temporary file (P1-11)
+**Choice:** the parse streams the `.gz`. The first question about field values
+unpacks the whole dump into a file with no name in the snapshot cache folder
+(`MNEMOSYNE_SNAPSHOT_DIR` or the user cache), which goes when the process ends.
+It needs free disk space of the unpacked size and repeats in each process
+(about 0.4 s per 200 MB). MAT instead keeps restart points in the stream; that
+would need our own inflate state saving. Nothing is written beside the dump.
+`--mode auto` still picks overview by the size of the file on disk, so a `.gz`
+goes to overview later than its plain copy would.
+**Reason:** small, exact and easy to replace. To undo, revert the commit.
+Answer:
+
 ## Q59 (2026-12-30) Local server is its own binary, `mnemosyne-web` (P1-10)
 **Choice:** not a `mnemosyne` subcommand: the CLI is published to crates.io and
 the session crate it would need is not. Build and run:

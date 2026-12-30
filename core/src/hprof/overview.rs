@@ -1,11 +1,11 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BinaryHeap, HashMap, VecDeque},
-    fs::File,
-    io::{BufReader, Cursor, Read},
+    io::{Cursor, Read},
     path::Path,
 };
 
+use super::gzip::DumpReader;
 use super::{
     binary_parser::read_id,
     object_graph::{field_types, field_value_size},
@@ -535,8 +535,7 @@ pub fn parse_hprof_overview_file(
     options: &OverviewOptions,
 ) -> CoreResult<OverviewSummary> {
     let canonical = path.as_ref().canonicalize()?;
-    let file = File::open(&canonical)?;
-    let reader = BufReader::new(file);
+    let reader = DumpReader::open(&canonical)?;
     let heap_path = canonical.to_string_lossy().into_owned();
     parse_hprof_overview(reader, options, &heap_path)
 }

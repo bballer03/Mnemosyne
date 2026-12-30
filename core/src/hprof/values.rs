@@ -4,6 +4,7 @@
 //! where each object's record is; a value is then a slice of the mapped file.
 //! See docs/parity/specs/P1-03-lazy-values.md.
 
+use super::gzip;
 use super::object_graph::{field_types, field_value_size};
 use super::tags::*;
 use super::{ObjectId, ObjectKind};
@@ -14,6 +15,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
+use tracing::warn;
 
 /// What a question about values gets when the dump cannot answer it.
 pub const DUMP_UNAVAILABLE: &str = "not available: dump file missing or changed";
@@ -140,9 +142,15 @@ impl Values {
                         if then.is_none() || *then != stamp(path) {
                             return None;
                         }
-                        let file = File::open(path).ok()?;
+                        let mut file = File::open(path).ok()?;
+                        if gzip::is_gzip(&mut file).ok()? {
+                            file = gzip::unpack(file)
+                                .map_err(|error| warn!("cannot unpack the dump: {error}"))
+                                .ok()?;
+                        }
                         // SAFETY: a dump is not written to while it is read,
-                        // and its length and time were just checked.
+                        // and its length and time were just checked. An
+                        // unpacked copy has no name, so only we have it.
                         Bytes::Mapped(unsafe { Mmap::map(&file) }.ok()?)
                     }
                 };
