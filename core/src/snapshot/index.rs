@@ -49,7 +49,7 @@ struct ManifestHeader {
 }
 
 pub(super) fn write(
-    path: &Path,
+    file: &File,
     manifest: &SnapshotManifest,
     graph: &ObjectGraph,
     dominator: &DominatorTree,
@@ -80,7 +80,7 @@ pub(super) fn write(
         graph,
         sections,
     })?;
-    let mut writer = BufWriter::new(File::create(path)?);
+    let mut writer = BufWriter::new(file);
     writer.write_all(&MAGIC)?;
     writer.write_all(&(header.len() as u64).to_le_bytes())?;
     writer.write_all(&header)?;

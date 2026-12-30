@@ -190,6 +190,7 @@ impl SnapshotStore {
         dominator: &DominatorTree,
     ) -> CoreResult<SnapshotManifest> {
         self.ensure_root()?;
+        self.remove_dead_writes();
 
         let heap_sha256 = sha256_of_file(heap_path)?;
 
@@ -221,7 +222,11 @@ impl SnapshotStore {
             )
         };
         step(0);
-        if let Err(err) = index::write(&temp, &manifest, graph, dominator) {
+        let file = File::create(&temp)?;
+        // Held until the file has its final name: see `remove_dead_writes`. A
+        // file system without locks refuses the other side too.
+        let _ = file.lock();
+        if let Err(err) = index::write(&file, &manifest, graph, dominator) {
             let _ = fs::remove_file(&temp);
             return Err(err.into());
         }
@@ -229,6 +234,7 @@ impl SnapshotStore {
             &temp,
             &self.path_for(&index_key(&heap_sha256, graph.heaps.number())),
         )?;
+        drop(file);
         step(1);
         // The cache of builds before the index, no longer read.
         let _ = fs::remove_file(self.root.join(format!("{heap_sha256}.json")));
@@ -396,6 +402,27 @@ impl SnapshotStore {
         Ok(Some(payload))
     }
 
+    /// Delete the temporary files of index writes that never finished. A writer
+    /// holds a lock on its file, and the lock goes with the process, so a file
+    /// that can be locked has no writer.
+    fn remove_dead_writes(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if !is_index_temp(&path) {
+                continue;
+            }
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            // An empty file may be a new writer's, not yet locked.
+            if file.metadata().is_ok_and(|data| data.len() > 0) && file.try_lock().is_ok() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
     fn path_for(&self, key: &str) -> PathBuf {
         self.root.join(format!("{key}.mnidx"))
     }
@@ -423,6 +450,16 @@ fn read_from(payload: &mut SnapshotPayload, heap_path: &str, stamp: Option<value
     let heap = payload.object_graph.heaps.number();
     payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp, heap);
     payload.manifest.heap_path = heap_path.to_string();
+}
+
+/// Whether a file of the cache is an index being written: `<sha256>.….tmp`.
+fn is_index_temp(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "tmp")
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(key, _)| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The key of the index of one heap of a dump. Heap 1, all there is in most
@@ -537,6 +574,30 @@ mod tests {
         file.write_all(bytes).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn save_removes_the_temporary_files_of_dead_writers_only() {
+        let heap_file = write_temp_heap(b"a dump");
+        let root = tempfile::tempdir().unwrap();
+        let name = |end: &str| root.path().join(format!("{}{end}", "a".repeat(64)));
+        let (dead, alive, empty) = (name(".1-0.tmp"), name(".2-0.tmp"), name(".3-0.tmp"));
+        let other = root.path().join("other.tmp");
+        for path in [&dead, &alive, &other] {
+            fs::write(path, b"part of an index").unwrap();
+        }
+        fs::write(&empty, b"").unwrap();
+        let writer = File::open(&alive).unwrap();
+        writer.lock().unwrap();
+
+        let graph = make_graph();
+        let dominator = build_dominator_tree(&graph);
+        SnapshotStore::new(root.path().to_path_buf())
+            .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+
+        assert!(!dead.exists());
+        assert!(alive.exists() && empty.exists() && other.exists());
     }
 
     #[test]
