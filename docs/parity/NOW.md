@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-39, P1-41, P1-42
+**Next three rows:** P1-41, P1-42, P1-43
 **Blocked:** none
 
 ## Last session
+- P1-39 verified: `QueryTable::selection` (count, description, OQL) behind `run --row` and MCP `row`. diff.py `selection_faults`. 20 dumps equal in both modes, Rust 921, session 62, clippy (stable), fmt, harness, UI pass. Proof: target/p1-39/.
+- In our OQL `@objectAddress` is a string ("0x…"), so `= <number>` matches nothing; `@objectId = <number>` works. Belongs to P5-02.
+- P1-41 and P1-42 say "build with the first query that needs it": if none does yet, P1-43 is the next row with something to compare.
+
+## Before that
 - P1-37 verified: `show_retained_set`, set flag `-retained`, `histogram -min_retained_size` (MAT's approximate retained size). diff.py "minimum retained sizes" asks MAT through a report with `derived_data_column`. Proof: target/p1-37-full.log and -keep.log.
 - P1-39 is next.
 

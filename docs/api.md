@@ -563,6 +563,13 @@ filtering happen before `offset` and `limit`, and apply to every level of a
 tree, so `expand` counts rows as shown. `row` picks from the sorted and
 filtered result; the list it opens is in its own order.
 
+With `row`, `selection` says what was opened: `objects` (how many), `description`
+(such as `instances of java.lang.String`), `query` and `row` it came from, and
+`oql`, a select of exactly those objects ending in `;` that `objects` accepts.
+`oql` is `null` where the query language has no such select, for example when
+two classes of one name have instances. `mnemosyne run --row` prints the same
+as `Selection:` and `OQL:` lines.
+
 `mnemosyne run` takes the same as `--sort`, `--filter` (repeated), `--row`,
 `--expand 2,1`, `--offset` and `--limit`, all before the query name; without
 `--limit` it prints every row. Its last line is the totals.

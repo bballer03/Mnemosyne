@@ -1895,11 +1895,32 @@ fn handle_run(args: RunArgs) -> Result<()> {
         .map_err(|err| anyhow::anyhow!(err))?;
     table = expand(table, &args.expand, &arrange, &graph, &dominator)
         .map_err(|err| anyhow::anyhow!(err))?;
+    let mut selection = None;
     if let Some(number) = args.row {
+        selection = Some(
+            table
+                .selection(&graph, number)
+                .map_err(|err| anyhow::anyhow!(err))?,
+        );
         table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     }
     finish_spinner(&pb, "Query complete.");
 
+    if let Some(selection) = selection {
+        println!(
+            "{} {} objects, {} (row {} of {})",
+            bold_label("Selection:"),
+            selection.objects,
+            escape_controls(&selection.description),
+            selection.row,
+            selection.query
+        );
+        println!(
+            "{} {}",
+            bold_label("OQL:"),
+            escape_controls(selection.oql.as_deref().unwrap_or("not available"))
+        );
+    }
     let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
     println!("{} {}", bold_label("Columns:"), names.join(", "));
     println!("{} {}", bold_label("Matched:"), table.rows.len());

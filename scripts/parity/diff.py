@@ -907,7 +907,8 @@ def mat_tables(dump, commands):
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
     """The rows of `run`, after checking that the query's MCP tool gives the same
     and that the totals are the sums of all rows. A cut list ends with its "Not
-    shown" line."""
+    shown" line. With `row`, `our_rows.selection` is what that row stands for,
+    the same from both."""
     out = dump.parent / "query.txt"
     options = ["--row", str(row)] if row else []
     if expand:
@@ -921,6 +922,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
     for criteria in filters:
         options += ["--filter", criteria]
     run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
+    told = dict(line.split(": ", 1) for line in out.read_text().partition("Matched:")[0].splitlines()
+                if line.startswith(("Selection:", "OQL:")))
     lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
     name, *values = arguments
     params = {"heap_path": str(dump), "limit": 10 ** 9 if limit is None else limit}
@@ -947,6 +950,12 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
     if not answer.get("success"):
         raise ToolError(f"run_{name} failed: {answer}")
     result = answer["result"]
+    our_rows.selection = selection = result.get("selection")
+    if row and told != {
+            "Selection": f"{selection['objects']} objects, {selection['description']} "
+                         f"(row {selection['row']} of {selection['query']})",
+            "OQL": selection["oql"] or "not available"}:
+        raise ToolError(f"run and run_{name} differ on the selection: {told} and {selection}")
     def shown(kind, v):
         if kind == "Id":
             return f"0x{v:08X}"
@@ -1159,6 +1168,8 @@ def diff_object_sets(dump, top_level):
         arguments = shlex.split(command.replace(threads, shlex.quote(
             'SELECT * FROM "java.lang.Thread";')))
         ours = [line.split(" | ") for line in our_rows(dump, arguments, row)]
+        if row:
+            rows += selection_faults(dump, f"{command} (row {row})", ours)
         # MAT counts an object twice if two values give it; its list, read by
         # address, holds the set once.
         text = mat_query(dump, same.replace(threads, threads[1:-1]))
@@ -1185,7 +1196,31 @@ def diff_object_sets(dump, top_level):
             differ = sorted((k for k in expected.keys() | actual.keys()
                              if expected.get(k) != actual.get(k)), key=str)
             rows += [(f"{command} (row {row}): {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
+    # The row of one object, in a list and in the tree.
+    for command in (f"list_objects {addresses}", "dominator_tree"):
+        for row in (1, 2):
+            ours = [line.split(" | ") for line in our_rows(dump, shlex.split(command), row)]
+            rows += selection_faults(dump, f"{command} (row {row})", ours)
     return rows
+
+
+def selection_faults(dump, label, ours):
+    """What is wrong with the selection of the row just opened into `ours`: its
+    count, and its OQL text, which must give the same objects. No text is right
+    only when the class's name also stands for other objects."""
+    selection = our_rows.selection
+    if selection["objects"] != len(ours):
+        return [(f"{label}: selection count", len(ours), selection["objects"])]
+    if selection["oql"]:
+        again = [line.split(" | ")
+                 for line in our_rows(dump, ["list_objects", selection["oql"]])]
+        if again != ours:
+            return [(f"{label}: {selection['oql']}", len(ours), len(again))]
+    elif ours:
+        named = our_rows(dump, ["list_objects", ours[0][1]])
+        if len(named) == len(ours):
+            return [(f"{label}: no OQL text", "one", None)]
+    return []
 
 
 def diff_min_retained(dump):

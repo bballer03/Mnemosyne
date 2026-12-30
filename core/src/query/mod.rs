@@ -8,7 +8,7 @@ pub use executor::{execute_query, execute_query_statement, execute_query_with_fu
 pub use parser::{parse_query, parse_query_statement};
 pub use registry::{
     expand, open_row, run_query, Arrange, Column, ColumnKind, FlagSpec, ObjectSet, Objects, Page,
-    QuerySpec, QueryTable, Row, QUERIES,
+    QuerySpec, QueryTable, Row, Selection, QUERIES,
 };
 pub use types::{
     BuiltInField, CellValue, ClassPattern, ComparisonOp, Condition, FieldRef, FromClause,

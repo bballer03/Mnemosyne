@@ -1854,7 +1854,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
             json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
         }));
         params.extend([
-            json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for." }),
+            json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for. selection then says how many they are, what they are, and an OQL text for them (null where there is none)." }),
             json!({ "name": "sort", "type": "string", "required": false, "description": "A column name, with :asc or :desc if wanted. Numbers sort descending and text ascending by default." }),
             json!({ "name": "filter", "type": "array<string>", "required": false, "description": "column=criteria, one per column. Text: a regular expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n, lo..hi, lo.., ..hi; ! before it inverts. A share is a fraction or ends in %." }),
             json!({ "name": "offset", "type": "number", "required": false, "default": 0, "description": "Rows to skip." }),
@@ -1942,7 +1942,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
     table.arrange(&arrange).map_err(invalid)?;
     table = expand(table, &path, &arrange, &graph, &dominator).map_err(invalid)?;
+    let mut selection = None;
     if let Some(number) = row {
+        selection = Some(table.selection(&graph, number).map_err(invalid)?);
         table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
@@ -1950,6 +1952,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
     let mut result =
         json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
+    if let Some(selection) = selection {
+        result["selection"] = serde_json::to_value(selection)?;
+    }
     if let Some(note) = graph.heap_note() {
         result["heap"] = note.into();
     }

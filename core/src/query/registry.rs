@@ -219,8 +219,24 @@ pub struct Row {
     of: RowOf,
 }
 
+/// The set a row stands for, told before any query runs on it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Selection {
+    pub objects: usize,
+    /// What the set is, such as "instances of java.lang.String".
+    pub description: String,
+    /// The query and the row, from 1, that it was taken from.
+    pub query: &'static str,
+    pub row: usize,
+    /// An OQL select of exactly these objects, ending in `;` so that it is a
+    /// value of [`run_query`]. `None` where the language has none.
+    pub oql: Option<String>,
+}
+
 /// The answer to one query.
 pub struct QueryTable {
+    /// The query's name.
+    query: &'static str,
     pub columns: &'static [Column],
     pub tree: bool,
     pub rows: Vec<Row>,
@@ -499,6 +515,60 @@ impl QueryTable {
         }
     }
 
+    /// What row `number` (from 1) stands for.
+    pub fn selection(&self, snapshot: &impl Snapshot, number: usize) -> Result<Selection, String> {
+        let row = row_at(self, number)?;
+        let objects = self.objects(snapshot, row).0.len();
+        let (description, oql) = match row.of {
+            RowOf::Object(at) => {
+                let id = snapshot.object_ids().0[at as usize];
+                let (kind, name) = match snapshot.class(id) {
+                    Some(class) => ("class ", class.name.as_deref()),
+                    None => ("", snapshot.class_name(snapshot.class_of(at))),
+                };
+                let name = name.unwrap_or("<unknown>");
+                let oql = snapshot
+                    .class_name(snapshot.class_of(at))
+                    .and_then(select_from)
+                    .map(|select| format!("{select} WHERE @objectId = {id};"));
+                (format!("{kind}{name} @ 0x{id:08X}"), oql)
+            }
+            RowOf::Class(class) => {
+                let name = snapshot.class_name(class);
+                // A select by name takes every instance of every class of that
+                // name, so it is this set only if the row holds them all.
+                let oql = name
+                    .filter(|name| {
+                        let named: HashSet<ClassId> = snapshot
+                            .classes()
+                            .filter(|c| c.name.as_deref() == Some(*name))
+                            .map(|c| c.class_obj_id)
+                            .collect();
+                        let count = (0..snapshot.object_ids().0.len() as u32)
+                            .filter(|&n| named.contains(&snapshot.class_of(n)))
+                            .count();
+                        count == objects
+                    })
+                    .and_then(select_from)
+                    .map(|select| format!("{select};"));
+                let name = name.unwrap_or("<unknown>");
+                let among = if self.input.is_some() && oql.is_none() {
+                    " among the query's objects"
+                } else {
+                    ""
+                };
+                (format!("instances of {name}{among}"), oql)
+            }
+        };
+        Ok(Selection {
+            objects,
+            description,
+            query: self.query,
+            row: number,
+            oql,
+        })
+    }
+
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
         match row.of {
@@ -518,6 +588,13 @@ impl QueryTable {
     }
 }
 
+/// `SELECT * FROM` a class by its exact name; `None` if the name cannot be
+/// quoted or would be read as a pattern.
+fn select_from(name: &str) -> Option<String> {
+    let quote = ['"', '\''].into_iter().find(|&q| !name.contains(q))?;
+    (!name.contains('*')).then(|| format!("SELECT * FROM {quote}{name}{quote}"))
+}
+
 /// `list_objects` of a set already at hand, such as the one a row stands for.
 fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree) -> QueryTable {
     let source = Source {
@@ -525,6 +602,7 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
         dominator,
     };
     QueryTable {
+        query: "list_objects",
         columns: LIST_COLUMNS,
         tree: false,
         rows: source.list_objects(&set),
@@ -645,6 +723,7 @@ pub fn run_query(
         source.add_min_retained_sizes(&mut rows, input.as_ref());
     }
     Ok(QueryTable {
+        query: query.name,
         columns,
         tree: query.tree,
         rows,
