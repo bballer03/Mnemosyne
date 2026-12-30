@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q70 (2026-12-30) P1-54 split: selects that read values or many columns
+**Choice:** P1-54 is the cases it was measured on (ids, classes, `@gcRootPath`).
+`SELECT @toString` over every object (14 s on the 1 GB dump) and four columns of
+every object (11.5 s, 5.8 GB of memory) are the new row P1-59.
+**Reason:** what is left is the cost of one row in memory per object and of
+reading 5 M strings from the dump; getting under 10 s needs rows that stream or
+are made in parallel, which changes how every query returns. To undo, merge the
+rows back.
+Answer:
+
 ## Q69 (2026-12-30) P1-52 split again: analyze first
 **Choice:** P1-52 is now only cancel of the analyses that `analyze` and an
 open from the UI run. Cancel of the other long operations is P1-57, progress is

@@ -9,12 +9,12 @@ use crate::{
     analysis::string_analysis::extract_string_value,
     graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
     hprof::DUMP_UNAVAILABLE,
-    hprof::{field_types, FieldValue, ObjectId},
+    hprof::{field_types, ClassId, FieldValue, ObjectId},
     operation::stop_asked,
 };
 use regex::Regex;
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Bounded-walk-with-cycle-guard depth for `dominators(...)` chain
 /// resolution. Mirrors the pattern established by M13's
@@ -57,6 +57,12 @@ const PATH_END_OBJECTS: usize = 30;
 /// taking rows.
 const PATH_RESULT_BYTES: usize = 6 * 1024 * 1024;
 
+/// What `SELECT *` shows.
+const SELECT_ALL: [FieldRef; 2] = [
+    FieldRef::BuiltIn(BuiltInField::ObjectId),
+    FieldRef::BuiltIn(BuiltInField::ClassName),
+];
+
 struct Derived<'a> {
     /// Write every GC root path and every row, whatever the size.
     full_paths: bool,
@@ -71,6 +77,11 @@ impl<'a> Derived<'a> {
             dominator,
             gc_root_paths: OnceCell::new(),
         }
+    }
+
+    fn gc_root_paths(&self, graph: &impl Snapshot) -> &GcRootPathIndex {
+        self.gc_root_paths
+            .get_or_init(|| GcRootPathIndex::new(graph))
     }
 }
 
@@ -235,13 +246,13 @@ fn resolve_matched_ids_at_depth(
                 if stop_asked() {
                     break;
                 }
-                if graph.object(object_id).is_none() {
-                    // Dangling reference in the source object's edge list;
-                    // silently skip, consistent with OBJECTS projection's
-                    // handling of unresolved targets elsewhere in this module.
+                // Dangling reference in the source object's edge list:
+                // silently skip, consistent with OBJECTS projection's handling
+                // of unresolved targets elsewhere in this module.
+                let Some(object) = graph.object(object_id) else {
                     continue;
-                }
-                if matches_filter(query, graph, derived, object_id, regexes)? {
+                };
+                if matches_filter(query, graph, derived, object, regexes)? {
                     ids.push(object_id);
                 }
             }
@@ -259,10 +270,10 @@ fn resolve_matched_ids_at_depth(
                 if stop_asked() {
                     break;
                 }
-                if graph.object(object_id).is_none() {
+                let Some(object) = graph.object(object_id) else {
                     continue;
-                }
-                if matches_filter(query, graph, derived, object_id, regexes)? {
+                };
+                if matches_filter(query, graph, derived, object, regexes)? {
                     ids.push(object_id);
                 }
             }
@@ -372,11 +383,15 @@ fn finalize_query_result(
     let total_matched = matched_ids.len();
     let mut rows = Vec::new();
     let (mut bytes, mut paths_cut) = (0, 0);
+    let fields: &[FieldRef] = match select {
+        SelectClause::Fields(fields) => fields,
+        _ => &SELECT_ALL,
+    };
     for object_id in matched_ids {
         if stop_asked() {
             break;
         }
-        let (row, cut) = project_row(select, graph, derived, object_id);
+        let (row, cut) = project_row(fields, graph, derived, object_id);
         if let Some(budget) = budget {
             bytes += row
                 .iter()
@@ -599,7 +614,7 @@ fn execute_objects_projection(
             continue;
         }
 
-        rows.push(project_row(&SelectClause::All, graph, &Derived::new(None), target_id).0);
+        rows.push(project_row(&SELECT_ALL, graph, &Derived::new(None), target_id).0);
     }
 
     let total_before_limit = rows.len();
@@ -850,27 +865,25 @@ fn resolve_class_pattern_candidates(
     patterns: &[ClassPattern],
     regexes: &[Option<Regex>],
 ) -> Result<Vec<ObjectId>, QueryError> {
-    let mut seen: HashSet<ObjectId> = HashSet::new();
+    // Whether a class matches is worked out once for each class, not once for
+    // each of its objects.
+    let mut matching: HashMap<ClassId, bool> = HashMap::new();
     let mut ids = Vec::new();
 
-    for pattern in patterns {
-        for object in graph.objects() {
-            if stop_asked() {
-                break;
-            }
-            let object_id = object.id();
-            if seen.contains(&object_id) {
-                continue;
-            }
-            if !matches_class_pattern(graph, object.class_id(), pattern, query.from.instanceof) {
-                continue;
-            }
-            if !matches_filter(query, graph, derived, object_id, regexes)? {
-                continue;
-            }
-            seen.insert(object_id);
-            ids.push(object_id);
+    for object in graph.objects() {
+        if stop_asked() {
+            break;
         }
+        let class_id = object.class_id();
+        let matches = *matching.entry(class_id).or_insert_with(|| {
+            patterns.iter().any(|pattern| {
+                matches_class_pattern(graph, class_id, pattern, query.from.instanceof)
+            })
+        });
+        if !matches || !matches_filter(query, graph, derived, object, regexes)? {
+            continue;
+        }
+        ids.push(object.id());
     }
 
     Ok(ids)
@@ -901,13 +914,13 @@ fn matches_class_pattern(
 }
 
 fn class_name_matches(graph: &impl Snapshot, class_id: u64, pattern: &ClassPattern) -> bool {
-    let Some(class_name) = graph.class_name(class_id).map(str::to_string) else {
+    let Some(class_name) = graph.class_name(class_id) else {
         return false;
     };
 
     match pattern {
-        ClassPattern::Exact(expected) => class_name == *expected,
-        ClassPattern::Glob(glob) => glob_match(glob, &class_name),
+        ClassPattern::Exact(expected) => class_name == expected,
+        ClassPattern::Glob(glob) => glob_match(glob, class_name),
         // `resolve_matched_ids_at_depth` resolves `ClassPattern::Traversal`
         // and `ClassPattern::Subquery` sources directly (via
         // `resolve_traversal_candidates` / `resolve_subquery_candidates`)
@@ -962,7 +975,7 @@ fn matches_filter(
     query: &Query,
     graph: &impl Snapshot,
     derived: &Derived,
-    object_id: ObjectId,
+    object: Object<'_>,
     regexes: &[Option<Regex>],
 ) -> Result<bool, QueryError> {
     let Some(filter) = &query.filter else {
@@ -973,7 +986,7 @@ fn matches_filter(
         &filter.conditions[0],
         graph,
         derived,
-        object_id,
+        object,
         regexes.first().and_then(Option::as_ref),
     )?;
     for (idx, op) in filter.operators.iter().enumerate() {
@@ -981,7 +994,7 @@ fn matches_filter(
             &filter.conditions[idx + 1],
             graph,
             derived,
-            object_id,
+            object,
             regexes.get(idx + 1).and_then(Option::as_ref),
         )?;
         result = match op {
@@ -996,9 +1009,10 @@ fn evaluate_condition(
     condition: &super::types::Condition,
     graph: &impl Snapshot,
     derived: &Derived,
-    object_id: ObjectId,
+    object: Object<'_>,
     regex: Option<&Regex>,
 ) -> Result<bool, QueryError> {
+    let object_id = object.id();
     if condition.op == ComparisonOp::InstanceOf {
         return Ok(matches_instanceof_condition(
             &condition.field,
@@ -1012,7 +1026,7 @@ fn evaluate_condition(
         return evaluate_null_condition(&condition.field, condition.op, graph, derived, object_id);
     }
 
-    let left = resolve_field_value(&condition.field, graph, derived, object_id);
+    let left = resolve_field_value(&condition.field, graph, derived, object);
     Ok(compare_values(left, condition.op, &condition.value, regex))
 }
 
@@ -1020,11 +1034,9 @@ fn resolve_field_value(
     field: &FieldRef,
     graph: &impl Snapshot,
     derived: &Derived,
-    object_id: ObjectId,
+    object: Object<'_>,
 ) -> CellValue {
-    let Some(object) = graph.object(object_id) else {
-        return CellValue::Null;
-    };
+    let object_id = object.id();
 
     match field {
         FieldRef::BuiltIn(BuiltInField::ObjectId) => CellValue::Id(object_id),
@@ -1061,9 +1073,7 @@ fn resolve_gc_root_path_value(
     object_id: ObjectId,
     end_objects: Option<usize>,
 ) -> (CellValue, bool) {
-    let paths = derived
-        .gc_root_paths
-        .get_or_init(|| GcRootPathIndex::new(graph));
+    let paths = derived.gc_root_paths(graph);
     let Some(path) = paths.shortest_gc_root_path(object_id, usize::MAX) else {
         return (CellValue::Null, false);
     };
@@ -1133,10 +1143,16 @@ fn evaluate_null_condition(
     object_id: ObjectId,
 ) -> Result<bool, QueryError> {
     let matches_null = match field {
-        FieldRef::BuiltIn(_) => matches!(
-            resolve_field_value(field, graph, derived, object_id),
-            CellValue::Null
-        ),
+        // Whether there is a path, without writing it out.
+        FieldRef::BuiltIn(BuiltInField::GcRootPath) => {
+            !derived.gc_root_paths(graph).is_reached(object_id)
+        }
+        FieldRef::BuiltIn(_) => graph.object(object_id).is_none_or(|object| {
+            matches!(
+                resolve_field_value(field, graph, derived, object),
+                CellValue::Null
+            )
+        }),
         FieldRef::InstanceField(field_name) => {
             let Some(object) = graph.object(object_id) else {
                 return Ok(false);
@@ -1286,21 +1302,13 @@ fn like_match(pattern: &str, value: &str) -> bool {
 }
 
 fn project_row(
-    select: &SelectClause,
+    fields: &[FieldRef],
     graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
 ) -> (Vec<CellValue>, bool) {
-    let fields: Vec<FieldRef> = match select {
-        SelectClause::All => vec![
-            FieldRef::BuiltIn(BuiltInField::ObjectId),
-            FieldRef::BuiltIn(BuiltInField::ClassName),
-        ],
-        SelectClause::Fields(fields) => fields.clone(),
-        SelectClause::Objects(_) | SelectClause::DistinctObjects(_) => vec![
-            FieldRef::BuiltIn(BuiltInField::ObjectId),
-            FieldRef::BuiltIn(BuiltInField::ClassName),
-        ],
+    let Some(object) = graph.object(object_id) else {
+        return (vec![CellValue::Null; fields.len()], false);
     };
 
     let mut cut = false;
@@ -1314,7 +1322,7 @@ fn project_row(
                 cut |= shortened;
                 value
             }
-            _ => resolve_field_value(field, graph, derived, object_id),
+            _ => resolve_field_value(field, graph, derived, object),
         })
         .collect();
     (row, cut)

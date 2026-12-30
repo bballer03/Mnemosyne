@@ -1827,9 +1827,7 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
 
     println!("{} {}", bold_label("Columns:"), result.columns.join(", "));
     println!("{} {}", bold_label("Matched:"), result.total_matched);
-    for row in &result.rows {
-        println!("{}", format_query_row(row));
-    }
+    print_query_rows(&result.rows)?;
     if let Some(note) = result.cut_note() {
         println!(
             "{} {note} --full-paths writes everything.",
@@ -3656,20 +3654,45 @@ fn severity_cell(severity: LeakSeverity) -> Cell {
     Cell::new(label).set_alignment(CellAlignment::Left)
 }
 
+fn write_query_cell(out: &mut impl Write, cell: &CellValue) -> std::io::Result<()> {
+    match cell {
+        CellValue::Id(id) => write!(out, "0x{id:08X}"),
+        CellValue::Str(value) => out.write_all(value.as_bytes()),
+        CellValue::Int(value) => write!(out, "{value}"),
+        CellValue::Bool(value) => write!(out, "{value}"),
+        CellValue::Null => out.write_all(b"null"),
+        CellValue::Share(part, whole) => {
+            write!(out, "{:.2}%", *part as f64 * 100.0 / (*whole).max(1) as f64)
+        }
+    }
+}
+
 fn format_query_row(row: &[CellValue]) -> String {
-    row.iter()
-        .map(|cell| match cell {
-            CellValue::Id(id) => format!("0x{id:08X}"),
-            CellValue::Str(value) => value.clone(),
-            CellValue::Int(value) => value.to_string(),
-            CellValue::Bool(value) => value.to_string(),
-            CellValue::Null => "null".into(),
-            CellValue::Share(part, whole) => {
-                format!("{:.2}%", *part as f64 * 100.0 / (*whole).max(1) as f64)
+    let mut line = Vec::new();
+    for (at, cell) in row.iter().enumerate() {
+        if at > 0 {
+            line.extend_from_slice(b" | ");
+        }
+        // Writing to a vector cannot fail.
+        let _ = write_query_cell(&mut line, cell);
+    }
+    String::from_utf8_lossy(&line).into_owned()
+}
+
+/// Writes the rows through one buffer: a result can have millions of them, and
+/// standard output on its own writes each line as it comes.
+fn print_query_rows(rows: &[Vec<CellValue>]) -> std::io::Result<()> {
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    for row in rows {
+        for (at, cell) in row.iter().enumerate() {
+            if at > 0 {
+                out.write_all(b" | ")?;
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
+            write_query_cell(&mut out, cell)?;
+        }
+        out.write_all(b"\n")?;
+    }
+    out.flush()
 }
 
 fn print_full_value_section(title: &str, values: &[(String, String)]) {

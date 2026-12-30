@@ -73,7 +73,7 @@
 mod api;
 pub(crate) mod column;
 mod index;
-pub use api::{Object, Snapshot};
+pub use api::{Object, ObjectIds, Snapshot};
 
 use crate::hprof::heaps::{self, selected_heap};
 use crate::operation::{self, NoopOperationObserver, OperationPhase};

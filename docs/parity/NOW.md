@@ -1,16 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-54, P1-55, P1-56
+**Next three rows:** P1-55, P1-56, P1-48
 **Blocked:** none
 
 ## Last session
+- P1-54 verified, narrowed (Q70): full-heap OQL with ids, classes or `@gcRootPath` answers in under 10 s on the 1 GB dump. P1-59 (`@toString`, four columns) is new. `GcRootPathIndex` works by object number. `query` alone takes no `UNION`: test that through `run <dump> list_objects "…;"`.
+- P1-55 is next.
+
+## Before that
 - P1-53 verified: an index writer locks its `.tmp`; the next save deletes the ones it can lock (`remove_dead_writes`, snapshot/mod.rs). Proof: `scripts/parity/tmpfiles.py target/p1-01/big-1g.hprof <small>`, target/p1-53/full.sh, Rust 924, clippy (stable), fmt. No output or UI changed.
-- P1-54 is next: OQL over all 27 M objects takes 24-57 s (HARD).
 
 ## Before that
 - P1-52 verified, narrowed to the analyses of `analyze` and of a UI open (Q69); P1-57 (other long operations) and P1-58 (progress) are new. A long walk goes through `operation::until_stopped`; an async caller that can cancel uses `cancellable_future`. Proof: `scripts/parity/cancel.py` on the 1 GB dump (about 6 minutes), target/p1-52/full.sh, Rust 923, session 62, clippy (stable), harness, UI.

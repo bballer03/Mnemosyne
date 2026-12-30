@@ -1,6 +1,6 @@
 use crate::operation::stop_asked;
-use crate::snapshot::Snapshot;
-use std::collections::{hash_map::Entry, HashMap, VecDeque};
+use crate::snapshot::{ObjectIds, Snapshot};
+use std::collections::{HashMap, VecDeque};
 
 use crate::hprof::{GcRootKind, GcRootType, ObjectId};
 
@@ -22,39 +22,59 @@ pub fn shortest_gc_root_path(
 /// paths can be read without walking the graph again.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GcRootPathIndex {
-    /// The previous object on a shortest path, for every reachable non-root.
-    parents: HashMap<ObjectId, ObjectId>,
+    /// The addresses of the objects, by object number.
+    ids: ObjectIds,
+    /// The previous object on a shortest path, by object number: the object
+    /// itself for a root, [`NO_PARENT`] when no root reaches it.
+    parents: Vec<u32>,
     gc_roots: HashMap<ObjectId, GcRootKind>,
 }
+
+const NO_PARENT: u32 = u32::MAX;
 
 impl GcRootPathIndex {
     pub(crate) fn new(graph: &impl Snapshot) -> Self {
         let gc_roots = build_gc_root_lookup(graph);
-        let mut parents = HashMap::new();
-        let mut queue: Vec<ObjectId> = gc_roots.keys().copied().collect();
-        // Sorted, so that the choice between equally short paths is stable.
+        let ids = graph.object_ids();
+        let mut parents = vec![NO_PARENT; ids.0.len()];
+        // In address order, so that the choice between equally short paths is
+        // stable. A root without an object leads nowhere.
+        let mut queue: Vec<u32> = gc_roots
+            .keys()
+            .filter_map(|&id| graph.number_of(id))
+            .collect();
         queue.sort_unstable();
+        for &root in &queue {
+            parents[root as usize] = root;
+        }
         let mut queue = VecDeque::from(queue);
 
         while let Some(current) = queue.pop_front() {
             if stop_asked() {
                 break;
             }
-            let Some(object) = graph.object(current) else {
-                continue;
-            };
-            for reference in graph.outgoing(object) {
-                if gc_roots.contains_key(&reference) {
-                    continue;
-                }
-                if let Entry::Vacant(parent) = parents.entry(reference) {
-                    parent.insert(current);
+            for reference in graph.outgoing_numbers(current) {
+                let parent = &mut parents[reference as usize];
+                if *parent == NO_PARENT {
+                    *parent = current;
                     queue.push_back(reference);
                 }
             }
         }
 
-        Self { parents, gc_roots }
+        Self {
+            ids,
+            parents,
+            gc_roots,
+        }
+    }
+
+    /// Whether a path leads from a root to `target`.
+    pub(crate) fn is_reached(&self, target: ObjectId) -> bool {
+        self.gc_roots.contains_key(&target)
+            || self
+                .number(target)
+                .is_some_and(|number| self.parents[number] != NO_PARENT)
     }
 
     /// The path from a root to `target`, or `None` when there is no path of at
@@ -74,13 +94,18 @@ impl GcRootPathIndex {
                 frames.reverse();
                 return Some(GcRootPath { root_kind, frames });
             }
-            current = *self.parents.get(&current)?;
+            let parent = self.parents[self.number(current)?];
+            current = *self.ids.0.get(parent as usize)?;
             frames.push(current);
         }
     }
 
     pub(crate) fn is_gc_root(&self, object_id: ObjectId) -> bool {
         self.gc_roots.contains_key(&object_id)
+    }
+
+    fn number(&self, id: ObjectId) -> Option<usize> {
+        self.ids.0.binary_search(&id).ok()
     }
 }
 

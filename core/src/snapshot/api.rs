@@ -12,6 +12,7 @@ use crate::hprof::{
 use crate::snapshot::column::Column;
 
 /// The addresses of a snapshot's objects, as [`Snapshot::object_ids`] gives them.
+#[derive(Debug, Clone, Default)]
 pub struct ObjectIds(pub(crate) Column<ObjectId>);
 
 /// Read access to a parsed heap.

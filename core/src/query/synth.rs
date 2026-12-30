@@ -9,11 +9,11 @@ pub(crate) fn synth_to_string(graph: &impl Snapshot, object_id: u64) -> CellValu
     let Some(object) = graph.object(object_id) else {
         return CellValue::Null;
     };
-    let Some(class_name) = graph.class_name(object.class_id()).map(str::to_string) else {
+    let Some(class_name) = graph.class_name(object.class_id()) else {
         return CellValue::Null;
     };
 
-    if class_name == "char[]" || TEXT_CLASSES.contains(&class_name.as_str()) {
+    if class_name == "char[]" || TEXT_CLASSES.contains(&class_name) {
         return extract_string_value(graph, object_id)
             .or_else(|| char_array_text(graph, object_id))
             .map(truncate_string)
