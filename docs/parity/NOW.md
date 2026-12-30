@@ -5,7 +5,7 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-17, P1-18, P1-34
+**Next three rows:** P1-17, P1-18, P1-36
 **Blocked:** none
 
 ## Last session
