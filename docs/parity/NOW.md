@@ -1,5 +1,5 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
@@ -10,7 +10,7 @@ NEXT: BUILD phase=1
 
 ## Last session
 - P1-15 verified: `query` results with `@gcRootPath` are cut to a usable size (`PATH_END_OBJECTS`, `PATH_RESULT_BYTES` in query/executor.rs; `--full-paths`, Q63). The harness reads a cut path's length from its marker. UI 513, session 62, Rust 915, clippy (stable), fmt, harness tests pass.
-- P1-16 is next. It changes what inbounds and outbounds give; likely HARD enough to read its spec and P1-01-02-index.md first.
+- P1-16 is next. It changes what inbounds and outbounds give; HARD (new inbound arrays): read its spec and P1-01-02-index.md first.
 - Both full diff.py modes, one after the other with `--jobs 3`, ran in under 20 minutes.
 
 ## Before that
