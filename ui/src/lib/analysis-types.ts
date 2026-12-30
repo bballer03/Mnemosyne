@@ -89,6 +89,8 @@ export type AnalysisArtifact = {
     nodeCount: number;
     edgeCount: number;
     dominatorCount: number;
+    /** How many top-level dominators the heap has; `dominators` may hold fewer. */
+    dominatorRootCount?: number;
     dominators: Array<{
       name: string;
       className: string;
@@ -1120,6 +1122,7 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
       nodeCount: readNumber(input.graph.node_count, "graph.node_count"),
       edgeCount: readNumber(input.graph.edge_count, "graph.edge_count"),
       dominatorCount: dominators.length,
+      dominatorRootCount: readOptionalNumber(input.graph.dominator_root_count, "graph.dominator_root_count"),
       dominators,
     },
     histogram,

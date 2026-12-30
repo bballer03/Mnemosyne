@@ -55,7 +55,7 @@ pub fn evaluate_with_graph(
                     severity: super::Severity::Critical,
                     message: format!(
                         "deep-only predicate `{}` cannot run in explicit overview mode",
-                        rule.id
+                        predicate_name(rule.predicate)
                     ),
                     actual: Value::Null,
                     expected: Value::Null,
@@ -1375,7 +1375,7 @@ mod tests {
         assert_eq!(result.violations[0].severity, Severity::Critical);
         assert_eq!(
             result.violations[0].message,
-            "deep-only predicate `no-critical-leaks` cannot run in explicit overview mode"
+            "deep-only predicate `leak_count` cannot run in explicit overview mode"
         );
     }
 

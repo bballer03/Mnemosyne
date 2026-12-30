@@ -2696,9 +2696,20 @@ fn test_diff_same_file() {
 fn test_fix_succeeds() {
     let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
-    let (mut cmd, _sandbox) = cli_command();
+    let (mut cmd, sandbox) = cli_command();
+    let project_root = sandbox.path().join("repo");
+    let source_dir = project_root.join("src/main/java/com/example");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::write(source_dir.join("BigCache.java"), "class BigCache {}\n").unwrap();
 
-    cmd.args(["fix", fixture_path.as_str()]);
+    cmd.args([
+        "fix",
+        fixture_path.as_str(),
+        "--leak-id",
+        "com.example.BigCache",
+        "--project-root",
+        project_root.to_string_lossy().as_ref(),
+    ]);
     cmd.assert().success().stdout(
         predicate::str::contains("Fix for ")
             .and(predicate::str::contains("Patch:"))
@@ -2775,6 +2786,8 @@ fn test_fix_with_provider_mode_returns_ai_backed_patch() {
             config_path.to_string_lossy().as_ref(),
             "fix",
             fixture_path.as_str(),
+            "--leak-id",
+            "com.example.CacheLeak",
             "--project-root",
             project_root.to_string_lossy().as_ref(),
         ])
@@ -3582,6 +3595,15 @@ fn test_serve_propose_fix_reads_persisted_session_from_stdio() {
     let session = persisted_session_fixture("session-fix-1");
     seed_persisted_ai_session(&sessions_dir, &session);
 
+    let project_root = sandbox.path().join("repo");
+    let source_dir = project_root.join("src/main/java/com/example");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::write(
+        source_dir.join("CacheHolder.java"),
+        "class CacheHolder {}\n",
+    )
+    .unwrap();
+
     let config_path = sandbox.path().join("serve-session-fix.toml");
     fs::write(
         &config_path,
@@ -3597,7 +3619,8 @@ fn test_serve_propose_fix_reads_persisted_session_from_stdio() {
         "method": "propose_fix",
         "params": {
             "session_id": session.session_id,
-            "style": FixStyle::Minimal
+            "style": FixStyle::Minimal,
+            "project_root": project_root
         }
     })
     .to_string()

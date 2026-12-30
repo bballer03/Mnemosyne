@@ -21,6 +21,7 @@ export function HeapDominatorPage() {
       <ExplorerCrossNavActions objectId={selectedObject?.objectId || undefined} leakId={resolvedLeakId} />
       <DominatorExplorerPanel
         rows={artifact.graph.dominators}
+        rootCount={artifact.graph.dominatorRootCount}
         totalSizeBytes={artifact.summary.totalSizeBytes ?? undefined}
         selectedObjectId={selectedObjectId}
         onSelectObjectId={handleLiveObjectSelection}

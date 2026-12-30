@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q65 (2026-12-30) The triage workflow's fix step now says "not available" (P1-18)
+**Choice:** `fix` and `propose_fix` give a patch only for a source file found
+under the project root. The `triage_memory_leak` workflow has no project root
+input, so its `propose_fix` step now returns no suggestion and `not_available`
+with the reason. Adding the input is the new row P1-50.
+**Reason:** its patch was a template for a file nobody had looked for. A new
+step input changes the MCP interface, which is more than this row. To undo,
+revert the commit.
+Answer:
+
 ## Q64 (2026-12-30) Inbound arrays are built on first use, not at parse (P1-16)
 **Choice:** the first question about inbounds makes one pass over all
 references and keeps the arrays for the rest of the process (4 bytes per

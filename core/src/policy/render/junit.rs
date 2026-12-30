@@ -88,19 +88,22 @@ pub fn render_junit_report(context: &PolicyRenderContext<'_>) -> String {
 }
 
 fn detail_text(violation: &Violation) -> String {
-    let mut detail = format!(
-        "actual: {}\nexpected: {} {}",
-        format_value(&violation.actual),
-        comparison_symbol(violation.comparison),
-        format_value(&violation.expected)
-    );
-
-    if let Some(remediation_hint) = violation.remediation_hint.as_deref() {
-        detail.push_str("\nremediation: ");
-        detail.push_str(remediation_hint);
+    let mut lines = Vec::new();
+    // A rule that could not run compared nothing.
+    if !(violation.actual.is_null() && violation.expected.is_null()) {
+        lines.push(format!("actual: {}", format_value(&violation.actual)));
+        lines.push(format!(
+            "expected: {} {}",
+            comparison_symbol(violation.comparison),
+            format_value(&violation.expected)
+        ));
     }
 
-    detail
+    if let Some(remediation_hint) = violation.remediation_hint.as_deref() {
+        lines.push(format!("remediation: {remediation_hint}"));
+    }
+
+    lines.join("\n")
 }
 
 fn format_value(value: &serde_json::Value) -> String {
@@ -479,7 +482,7 @@ mod tests {
                 "      <skipped message=\"deep-only predicate skipped because auto mode resolved to overview\"/>\n",
                 "    </testcase>\n",
                 "    <testcase name=\"mode-mismatch\" classname=\"mnemosyne.policy.retained_size\">\n",
-                "      <error type=\"critical\" message=\"deep-only predicate `mode-mismatch` cannot run in explicit overview mode\"><![CDATA[actual: null\nexpected: == null\nremediation: Use --mode deep]]></error>\n",
+                "      <error type=\"critical\" message=\"deep-only predicate `mode-mismatch` cannot run in explicit overview mode\"><![CDATA[remediation: Use --mode deep]]></error>\n",
                 "    </testcase>\n",
                 "  </testsuite>\n",
                 "</testsuites>\n"

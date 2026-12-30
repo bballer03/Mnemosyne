@@ -3248,6 +3248,11 @@ mod tests {
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(&fixture).unwrap();
 
+        let project = tempfile::tempdir().unwrap();
+        let source_dir = project.path().join("src/main/java/com/example");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("BigCache.java"), "class BigCache {}\n").unwrap();
+
         let mut config = AppConfig::default();
         config.ai.enabled = true;
         config.ai.mode = crate::config::AiMode::Provider;
@@ -3258,6 +3263,8 @@ mod tests {
                 method: "propose_fix".into(),
                 params: json!({
                     "heap_path": file.path().to_string_lossy().into_owned(),
+                    "leak_id": "com.example.BigCache",
+                    "project_root": project.path().to_string_lossy().into_owned(),
                     "style": "Minimal"
                 }),
             },
@@ -3355,6 +3362,7 @@ mod tests {
                 params: json!({
                     "heap_path": file.path().to_string_lossy().into_owned(),
                     "project_root": project.path().to_string_lossy().into_owned(),
+                    "leak_id": "com.example.BigCache",
                     "style": "Minimal"
                 }),
             },

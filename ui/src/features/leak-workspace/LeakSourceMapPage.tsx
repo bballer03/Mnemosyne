@@ -79,7 +79,8 @@ export function LeakSourceMapPage() {
       {showLoading ? <div>Loading source map...</div> : null}
       {showError ? <div>Source map failed: {sourceMap.error ?? "Unknown error."}</div> : null}
       {showUnavailable ? <div>Source map unavailable: {sourceMap.error ?? "No source mapping is available for this leak."}</div> : null}
-      {showFallback ? <div>Mapping fell back to an unmapped placeholder.</div> : null}
+      {showFallback ? <div>Fallback: showing heuristic source mapping.</div> : null}
+      {currentSourceMap?.locations.length === 0 ? <div>Source location not available: no source file was found.</div> : null}
       {currentSourceMap?.locations.map((location) => (
         <article
           key={`${location.file}:${location.line}:${location.symbol}`}

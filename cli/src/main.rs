@@ -1370,12 +1370,19 @@ async fn handle_diff(args: DiffArgs) -> Result<()> {
 }
 
 async fn handle_map(args: MapArgs) -> Result<()> {
+    let subject = args.class.clone().unwrap_or_else(|| args.leak_id.clone());
+    let root = args.project_root.display().to_string();
     let response = map_to_code(&MapToCodeRequest {
         leak_id: args.leak_id,
         class_name: args.class,
         project_root: args.project_root,
         include_git_info: !args.disable_git,
     })?;
+
+    if response.locations.is_empty() {
+        println!("not available: no source file for {subject} under {root}");
+        return Ok(());
+    }
 
     println!("Source candidates for `{}`:", response.leak_id);
     for location in response.locations {
@@ -2166,7 +2173,8 @@ async fn handle_fix(args: FixArgs, cfg: &AppConfig) -> Result<()> {
     finish_spinner(&pb, "Fix generation complete.");
 
     if response.suggestions.is_empty() {
-        println!("No fix suggestions available for the provided criteria.");
+        let reason = response.not_available.as_deref();
+        println!("not available: {}", reason.unwrap_or("no fix suggestion"));
         return Ok(());
     }
 

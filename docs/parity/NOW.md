@@ -1,14 +1,20 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-18, P1-36, P1-37
+**Next three rows:** P1-36, P1-37, P1-39
 **Blocked:** none
 
 ## Last session
+- P1-18 verified: `map`, `fix`, `ci-check` and the artifact dominator page give no made-up places (`FixResponse.not_available`; Q38, Q65). Proof in target/p1-18/. P1-50 is new (workflow fix step).
+- `fix` uses the severity of `leaks` (High): the small test fixtures' suspects are Low, so tests name them with `--leak-id`.
+- Browser test now has two tests; the second needs ARTIFACT and DOMINATORS (see the file header). OBJECTS is `54,059` for generated-compressed.
+- P1-36 is next: memory of the value analyses on the 1 GB dump (HARD).
+
+## Before that
 - P1-49 verified: a cache found by content reads values from the file that was opened (`read_from` in snapshot/mod.rs); without a readable dump `analyze` omits the value sections and says "not available". diff.py section "cache of a removed copy". Proof run: target/p1-49/full.log and full-keep.log, list target/p1-17/dumps.txt.
 
 ## Before that

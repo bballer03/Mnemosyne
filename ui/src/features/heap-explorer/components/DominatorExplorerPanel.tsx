@@ -22,6 +22,7 @@ const ARTIFACT_PREVIEW_LIMIT = 100;
 
 type DominatorExplorerPanelProps = {
   rows: AnalysisArtifact["graph"]["dominators"];
+  rootCount?: number;
   totalSizeBytes?: number;
   selectedObjectId?: string;
   onSelectObjectId?: (objectId: string) => void;
@@ -71,6 +72,7 @@ function mergePages(
 
 export function DominatorExplorerPanel({
   rows,
+  rootCount,
   totalSizeBytes = 0,
   selectedObjectId,
   onSelectObjectId,
@@ -429,6 +431,11 @@ export function DominatorExplorerPanel({
           <div style={{ color: "#fbbf24", fontSize: "0.82rem", letterSpacing: "0.08em", textTransform: "uppercase" }}>
             Artifact-only bounded flat preview
           </div>
+          <p style={{ margin: 0, color: "#94a3b8" }}>
+            {rootCount === undefined
+              ? "Total number of top-level dominators: not available."
+              : `This artifact holds ${rows.length} of ${rootCount} top-level dominators.`}
+          </p>
           {filteredRows.length > ARTIFACT_PREVIEW_LIMIT ? (
             <p style={{ margin: 0, color: "#94a3b8" }}>
               Showing first {ARTIFACT_PREVIEW_LIMIT} of {filteredRows.length} artifact rows.

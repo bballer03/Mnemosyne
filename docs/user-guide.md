@@ -792,10 +792,10 @@ Patch:
 @@ ...
 ```
 
-If nothing matches the requested criteria, the CLI prints:
+A patch needs a source file under `--project-root`. Without one, or when the heap has no suspect at the severity `leaks` uses (`--leak-id` may name a lower one), the CLI says why:
 
 ```text
-No fix suggestions available for the provided criteria.
+not available: no leak suspects detected
 ```
 
 ### `query`

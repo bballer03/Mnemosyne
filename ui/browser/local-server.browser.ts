@@ -6,6 +6,10 @@
  *   DUMP=heap.hprof OBJECTS=54,059 MNEMOSYNE_WEB=path/to/mnemosyne-web bun run test:browser
  *
  * Needs Google Chrome. SCREENSHOT=file.png keeps a picture of the dashboard.
+ *
+ * The second test needs no server: ARTIFACT is `analyze --format json` output
+ * and DOMINATORS its line, for example "12 of 9515". ARTIFACT_SCREENSHOT keeps
+ * a picture of the dominator page.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
@@ -15,6 +19,7 @@ import { request } from "node:http";
 import { chromium } from "playwright-core";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
+const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
 
 function status(url: URL, path: string, headers: Record<string, string>): Promise<number> {
   return new Promise((done, fail) => {
@@ -125,3 +130,35 @@ test("the local server serves the UI on a real dump, to its token only", async (
     await server.exited;
   }
 }, 120_000);
+
+test("the dominator page of an artifact says how many top-level dominators the heap has", async () => {
+  if (!ARTIFACT || !DOMINATORS) {
+    throw new Error("set ARTIFACT and DOMINATORS");
+  }
+  const dist = resolve(import.meta.dir, "../dist");
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(incoming) {
+      const file = Bun.file(dist + new URL(incoming.url).pathname);
+      return new Response((await file.exists()) ? file : Bun.file(`${dist}/index.html`));
+    },
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(server.url.href);
+    await page.locator('input[type="file"]').setInputFiles(resolve(ARTIFACT));
+    await page.waitForURL("**/dashboard**", { timeout: 30_000 });
+    await page.getByRole("link", { name: "Heap Explorer" }).first().click();
+    const count = page.getByText(`This artifact holds ${DOMINATORS} top-level dominators.`);
+    await count.waitFor();
+    if (ARTIFACT_SCREENSHOT) {
+      await count.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: resolve(ARTIFACT_SCREENSHOT) });
+    }
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+}, 60_000);

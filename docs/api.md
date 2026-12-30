@@ -619,7 +619,7 @@ Map a leak identifier to likely source files using lightweight path and symbol h
 }
 ```
 
-If no matching source file is found, Mnemosyne returns a synthetic fallback location under `.mnemosyne/unmapped/...` with `git: null`.
+If no matching source file is found, `locations` is empty.
 
 ## `find_gc_path`
 
@@ -846,7 +846,7 @@ Notes:
 
 ## `propose_fix`
 
-Generate AI-backed fix suggestions for a leak candidate when provider mode and source context are available; otherwise return heuristic fallback guidance.
+Generate AI-backed fix suggestions for a leak candidate when provider mode and source context are available; otherwise return a template patch for the source file. Without a source file under `project_root`, or without a suspect, `suggestions` is empty and `not_available` says why. Without `leak_id`, `heap_path` requests use the same minimum severity as `analyze`.
 
 ### Request
 
