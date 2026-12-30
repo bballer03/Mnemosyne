@@ -1,3 +1,4 @@
+import { formatHostError } from "../../host/format-host-error";
 import {
   parseAnalysisArtifact,
   type AnalysisArtifact,
@@ -11,6 +12,7 @@ import {
 import { getRememberedDesktopHeapSource } from "../artifact-loader/desktop-heap-session";
 import { useArtifactStore } from "../artifact-loader/use-artifact-store";
 import { useInvestigationStore } from "../investigation/investigation-store";
+import { closeLostHeap } from "../investigation/workspace-actions";
 
 export type AnalyzerSelection = {
   strings: boolean;
@@ -115,9 +117,13 @@ export async function runAnalyzerEnrichment(
       provenance: relevantProvenance(enrichedArtifact.provenance),
     };
   } catch (error) {
+    const current = useInvestigationStore.getState();
+    if (current.workspaceId !== workspaceId || current.revision !== revision) {
+      return { status: "stale" };
+    }
     return {
       status: "error",
-      message: error instanceof Error ? error.message : "Analyzer enrichment failed.",
+      message: await closeLostHeap(formatHostError(error, "Analyzer enrichment failed.")),
     };
   }
 }

@@ -17,7 +17,9 @@
  *
  * The fourth test takes DUMP again, and FAILED_SCREENSHOT keeps a picture.
  *
- * The fifth takes DUMP and HUB, the id of an object with more than 100
+ * The fifth takes DUMP again, and ENRICH_SCREENSHOT keeps a picture.
+ *
+ * The sixth takes DUMP and HUB, the id of an object with more than 100
  * referrers, with HUB_REFERRERS, their number as the page writes it.
  * HUB_SCREENSHOT keeps a picture.
  */
@@ -278,6 +280,56 @@ test("a failed \"Open another\" says that no heap is open", async () => {
     expect(await page.getByText("CURRENT HEAP").count()).toBe(0);
     if (process.env.FAILED_SCREENSHOT) {
       await page.screenshot({ path: resolve(process.env.FAILED_SCREENSHOT), fullPage: true });
+    }
+
+    // A good dump opens again.
+    copyFileSync(resolve(DUMP), dump);
+    await page.getByRole("button", { name: "Open heap dump" }).click();
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("a failed analyzer enrichment says that no heap is open", async () => {
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB) {
+    throw new Error("set DUMP, OBJECTS and MNEMOSYNE_WEB");
+  }
+  const target = resolve(import.meta.dir, "../../target");
+  mkdirSync(target, { recursive: true });
+  const directory = mkdtempSync(join(target, "browser-"));
+  const dump = join(directory, "copy.hprof");
+  copyFileSync(resolve(DUMP), dump);
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), dump, "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    writeFileSync(dump, "not a heap dump");
+    await page.getByRole("link", { name: "Artifact Explorer" }).first().click();
+    await page.getByRole("checkbox", { name: /^Classloaders/ }).check();
+    await page.getByRole("button", { name: "Run enrichment" }).click();
+    await page.getByRole("alert").getByText(CLOSED).waitFor({ timeout: 30_000 });
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(await page.getByRole("button", { name: "Open another" }).count()).toBe(0);
+    expect(await page.getByText("CURRENT HEAP").count()).toBe(0);
+    if (process.env.ENRICH_SCREENSHOT) {
+      await page.screenshot({ path: resolve(process.env.ENRICH_SCREENSHOT), fullPage: true });
     }
 
     // A good dump opens again.

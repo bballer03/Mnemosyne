@@ -1,16 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-61, P1-62, P1-63
+**Next three rows:** P1-62, P1-63, P1-64
 **Blocked:** none
 
 ## Last session
+- P1-61 verified: a failed analyzer enrichment closes the workspace and says no heap is open (`closeLostHeap` in workspace-actions.ts). Proof: target/p1-61/browser.sh (6 pass, the new test failed before), enrich.png, UI 515, tsc. No Rust or output changed, so the Rust suite was not run.
+- New row P1-65: mnemosyne-web opens the command-line dump again on every visit to Home.
+
+## Before that
 - P1-60 verified: first `snapshot save` of the 1 GB dump takes 9.2 to 9.7 s (was 10.6 to 11.3). References are numbered on every core, the dump is hashed while the index is written, instance sizes are looked up by class place. Proof: target/p1-60/ (open.sh, same.py, full.sh), tmpfiles.py, Rust 928, clippy (stable), fmt. No output or UI changed.
-- P1-61 is next (a UI row: reproduce first).
 
 ## Before that
 - P1-59 verified: CLI `query` makes rows in batches on every core (`answer_query`, `Rows::write`) instead of holding them all; same bytes out. New row P1-64 (MCP and desktop still hold every row, Q72). Proof: target/p1-59/full.sh, target/p1-59/same.py, progress.py on big-200m, Rust 927, clippy, fmt. UI not touched.

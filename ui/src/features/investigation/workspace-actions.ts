@@ -84,14 +84,22 @@ async function analyzeDesktopHeapSource(
   } catch (error) {
     let message = formatHostError(error, "Failed to open heap dump");
     if (getRememberedDesktopHeapSource()) {
-      // The host drops the loaded heap before it reads the next one.
-      message = `${message.replace(/\.$/, "")}. The previous heap was closed; no heap is open.`;
-      const { recentLoads } = useArtifactStore.getState();
-      await closeInvestigationWorkspace();
-      useArtifactStore.setState({ recentLoads, loadError: message });
+      message = await closeLostHeap(message);
     }
     return { status: "error", message };
   }
+}
+
+/**
+ * The host drops the loaded heap before it reads a dump again, so after a failed
+ * analysis the UI closes its heap too. Returns the message the loader page shows.
+ */
+export async function closeLostHeap(failure: string): Promise<string> {
+  const message = `${failure.replace(/\.$/, "")}. The previous heap was closed; no heap is open.`;
+  const { recentLoads } = useArtifactStore.getState();
+  await closeInvestigationWorkspace();
+  useArtifactStore.setState({ recentLoads, loadError: message });
+  return message;
 }
 
 /** Reopen a session-local recent heap via its opaque host source id. */

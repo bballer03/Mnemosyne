@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { AnalysisArtifact } from "../../lib/analysis-types";
 import {
   clearRememberedDesktopHeapSource,
+  getRememberedDesktopHeapSource,
   rememberDesktopHeapSource,
 } from "../artifact-loader/desktop-heap-session";
 import { useArtifactStore } from "../artifact-loader/use-artifact-store";
@@ -167,6 +168,27 @@ describe("runAnalyzerEnrichment", () => {
     await expect(pending).resolves.toEqual({ status: "stale" });
     expect(useArtifactStore.getState().artifactName).toBe("newer.hprof");
     expect(useArtifactStore.getState().artifact?.summary.totalObjects).toBe(3);
+  });
+
+  it("closes the workspace when the host fails, since it dropped the heap", async () => {
+    window.__MNEMOSYNE_DESKTOP_HEAP_BRIDGE__ = {
+      runDesktopAnalysis: async () => Promise.reject("Not a heap dump."),
+    };
+    const message = "Not a heap dump. The previous heap was closed; no heap is open.";
+
+    await expect(
+      runAnalyzerEnrichment({
+        strings: false,
+        collections: false,
+        duplicateArrays: false,
+        threads: false,
+        referrers: false,
+        classloaders: true,
+      }),
+    ).resolves.toEqual({ status: "error", message });
+    expect(useArtifactStore.getState().artifact).toBeUndefined();
+    expect(useArtifactStore.getState().loadError).toBe(message);
+    expect(getRememberedDesktopHeapSource()).toBeFalsy();
   });
 
   it("returns unavailable without a remembered source or desktop bridge", async () => {
