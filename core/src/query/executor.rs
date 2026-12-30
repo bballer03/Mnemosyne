@@ -67,6 +67,8 @@ const SELECT_ALL: [FieldRef; 2] = [
 struct Derived<'a> {
     /// Write every GC root path and every row, whatever the size.
     full_paths: bool,
+    /// Rows to make; the rest are only counted.
+    max_rows: usize,
     dominator: Option<&'a DominatorTree>,
     gc_root_paths: OnceCell<GcRootPathIndex>,
 }
@@ -75,6 +77,7 @@ impl<'a> Derived<'a> {
     fn new(dominator: Option<&'a DominatorTree>) -> Self {
         Self {
             full_paths: false,
+            max_rows: usize::MAX,
             dominator,
             gc_root_paths: OnceCell::new(),
         }
@@ -94,6 +97,20 @@ pub fn execute_query(
     dominator: Option<&DominatorTree>,
 ) -> Result<QueryResult, QueryError> {
     execute(query, graph, &Derived::new(dominator))
+}
+
+/// Like [`execute_query`], making only the first `max_rows` rows.
+/// `total_matched` still counts them all. For a caller that answers in one
+/// reply.
+pub fn execute_query_capped(
+    query: &Query,
+    graph: &impl Snapshot,
+    dominator: Option<&DominatorTree>,
+    max_rows: usize,
+) -> Result<QueryResult, QueryError> {
+    let mut derived = Derived::new(dominator);
+    derived.max_rows = max_rows;
+    execute(query, graph, &derived)
 }
 
 /// Like [`execute_query`], with every path and row written whole.
@@ -474,10 +491,28 @@ fn finalize_query_result(
 ) -> Result<QueryResult, QueryError> {
     match select {
         SelectClause::Objects(field) => {
-            return execute_objects_projection(limit, graph, field, matched_ids, columns, false);
+            let max = derived.max_rows;
+            return execute_objects_projection(
+                limit,
+                max,
+                graph,
+                field,
+                matched_ids,
+                columns,
+                false,
+            );
         }
         SelectClause::DistinctObjects(field) => {
-            return execute_objects_projection(limit, graph, field, matched_ids, columns, true);
+            let max = derived.max_rows;
+            return execute_objects_projection(
+                limit,
+                max,
+                graph,
+                field,
+                matched_ids,
+                columns,
+                true,
+            );
         }
         SelectClause::All | SelectClause::Fields(_) => {}
     }
@@ -497,7 +532,8 @@ fn finalize_query_result(
         SelectClause::Fields(fields) => fields,
         _ => &SELECT_ALL,
     };
-    for object_id in walk(OperationPhase::Rendering, "rows", matched_ids.into_iter()) {
+    let shown = matched_ids.into_iter().take(derived.max_rows);
+    for object_id in walk(OperationPhase::Rendering, "rows", shown) {
         let (row, cut) = project_row(fields, graph, derived, object_id);
         if let Some(budget) = budget {
             bytes += row
@@ -697,13 +733,16 @@ fn select_references_built_in(select: &SelectClause, built_in: BuiltInField) -> 
 
 fn execute_objects_projection(
     limit: Option<usize>,
+    max_rows: usize,
     graph: &impl Snapshot,
     field: &FieldRef,
     matched_ids: Vec<ObjectId>,
     columns: Vec<String>,
     distinct: bool,
 ) -> Result<QueryResult, QueryError> {
-    let mut rows = Vec::with_capacity(matched_ids.len());
+    let shown = limit.unwrap_or(usize::MAX).min(max_rows);
+    let mut rows = Vec::new();
+    let mut found = 0usize;
     let mut seen_targets: HashSet<ObjectId> = HashSet::new();
 
     for object_id in walk(OperationPhase::Rendering, "rows", matched_ids.into_iter()) {
@@ -718,19 +757,18 @@ fn execute_objects_projection(
             continue;
         }
 
-        rows.push(project_row(&SELECT_ALL, graph, &Derived::new(None), target_id).0);
+        found += 1;
+        if rows.len() < shown {
+            rows.push(project_row(&SELECT_ALL, graph, &Derived::new(None), target_id).0);
+        }
     }
 
-    let total_before_limit = rows.len();
-    if let Some(limit) = limit {
-        rows.truncate(limit);
-    }
-
+    let total_matched = found.min(limit.unwrap_or(found));
     Ok(QueryResult {
         columns,
+        truncated: rows.len() < total_matched || limit.is_some_and(|limit| found > limit),
         rows,
-        total_matched: total_before_limit.min(limit.unwrap_or(total_before_limit)),
-        truncated: limit.is_some_and(|limit| total_before_limit > limit),
+        total_matched,
         paths_cut: 0,
     })
 }

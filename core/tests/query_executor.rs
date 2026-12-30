@@ -8,8 +8,8 @@ use mnemosyne_core::{
     },
     parse_hprof_with_options,
     query::{
-        answer_query, execute_query, execute_query_statement, parse_query, parse_query_statement,
-        Answer, CellValue, QueryError, QueryStatement,
+        answer_query, execute_query, execute_query_capped, execute_query_statement, parse_query,
+        parse_query_statement, Answer, CellValue, QueryError, QueryStatement,
     },
     ParseOptions,
 };
@@ -986,6 +986,34 @@ fn objects_projection_omits_rows_with_unresolved_target() {
 
     assert_eq!(result.total_matched, 0);
     assert!(result.rows.is_empty());
+}
+
+#[test]
+fn capped_query_makes_the_first_rows_and_counts_them_all() {
+    let graph = build_objects_projection_graph();
+    let dominator = build_dominator_tree(&graph);
+    for text in [
+        r#"SELECT @objectId FROM "com.example.Node""#,
+        r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
+        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
+        r#"SELECT @objectId FROM "com.example.Node" LIMIT 2"#,
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let whole = execute_query(&query, &graph, Some(&dominator)).expect("whole result");
+        assert!(whole.rows.len() > 1, "{text}");
+
+        let capped =
+            execute_query_capped(&query, &graph, Some(&dominator), 1).expect("capped result");
+
+        assert_eq!(capped.rows, whole.rows[..1], "{text}");
+        assert_eq!(capped.total_matched, whole.total_matched, "{text}");
+        assert!(capped.truncated, "{text}");
+        assert_eq!(
+            execute_query_capped(&query, &graph, Some(&dominator), whole.rows.len()).unwrap(),
+            whole,
+            "{text}"
+        );
+    }
 }
 
 // MAT SELECT Clause without DISTINCT OBJECTS retains duplicate targets

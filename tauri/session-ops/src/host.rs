@@ -35,7 +35,7 @@ use mnemosyne_core::{
     diff::ObjectDiffReport,
     evaluate, focus_leaks, generate_ai_insights_async, parse_hprof_file_controlled,
     parse_hprof_file_with_options_controlled, parse_hprof_overview_file, propose_fix_with_config,
-    query::{execute_query, parse_query, CellValue},
+    query::{execute_query_capped, parse_query, CellValue},
     render_report,
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     AllPathsRequest, AnalysisMode, FixRequest, FixResponse, FixStyle, GcPathRequest, GcPathResult,
@@ -936,12 +936,15 @@ pub struct HeapQueryInput {
     context: Option<OperationContext>,
 }
 
+/// Most rows of a query the console is sent; its note counts the rest.
+const QUERY_ROW_LIMIT: usize = 1000;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeapQueryResult {
     columns: Vec<String>,
     rows: Vec<Vec<Value>>,
-    /// What was left out to keep GC root paths a usable size.
+    /// What was left out to keep the reply a usable size.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
 }
@@ -1272,7 +1275,7 @@ pub async fn query_heap(
     let result = spawn_blocking(move || -> Result<HeapQueryResult, String> {
         ensure_observer_not_cancelled(&background_observer)?;
         let query = parse_query(&input.query).map_err(|error| error.to_string())?;
-        let run = || execute_query(&query, &graph, Some(&dominator));
+        let run = || execute_query_capped(&query, &graph, Some(&dominator), QUERY_ROW_LIMIT);
         let result = match background_observer.clone() {
             Some(observer) => {
                 cancellable(observer, run).map_err(|_| structured_operation_cancelled_error())?

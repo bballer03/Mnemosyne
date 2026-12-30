@@ -27,8 +27,8 @@ use crate::{
         OperationProgressSnapshot,
     },
     query::{
-        execute_query, expand, open_row, parse_query, run_query, Arrange, Objects, QuerySpec,
-        QUERIES,
+        execute_query_capped, expand, open_row, parse_query, run_query, Arrange, Objects,
+        QuerySpec, QUERIES,
     },
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     snapshot::{SnapshotPayload, SnapshotStore},
@@ -944,6 +944,9 @@ fn default_artifact_read_max() -> u64 {
 struct QueryHeapParams {
     heap_path: String,
     query: String,
+    /// Most rows to return.
+    #[serde(default = "default_query_row_limit")]
+    limit: usize,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present, queries against the cached graph instead of parsing
     /// `heap_path`.
@@ -951,6 +954,10 @@ struct QueryHeapParams {
     snapshot: Option<String>,
     #[serde(default)]
     keep_unreachable: bool,
+}
+
+fn default_query_row_limit() -> usize {
+    QUERY_ROW_LIMIT as usize
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -1721,6 +1728,7 @@ fn tool_catalog() -> Value {
                     keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "query", "type": "string", "required": true, "description": "Query text." },
+                    { "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_matched counts them all; truncated says some are left out." },
                     snapshot_param()
                 ]
             },
@@ -2474,8 +2482,8 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             };
             let query = parse_query(&params.query)
                 .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
-            let result =
-                execute_query(&query, &graph, Some(&dominator)).map_err(CoreError::from)?;
+            let result = execute_query_capped(&query, &graph, Some(&dominator), params.limit)
+                .map_err(CoreError::from)?;
             Ok(serde_json::to_value(result)?)
         }
         "map_to_code" => {
@@ -3232,6 +3240,37 @@ mod tests {
             .and_then(Value::as_array)
             .expect("rows array");
         assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn handle_request_query_heap_cuts_rows_to_the_limit() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&build_graph_fixture()).unwrap();
+
+        for (limit, shown, truncated) in [(Some(0), 0, true), (Some(1), 1, false), (None, 1, false)]
+        {
+            let mut params = json!({
+                "heap_path": file.path().to_string_lossy().into_owned(),
+                "query": r#"SELECT @objectId FROM "com.example.BigCache""#,
+            });
+            if let Some(limit) = limit {
+                params["limit"] = json!(limit);
+            }
+            let result = handle_request(
+                RpcRequest {
+                    id: json!(1),
+                    method: "query_heap".into(),
+                    params,
+                },
+                &AppConfig::default(),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result["rows"].as_array().unwrap().len(), shown);
+            assert_eq!(result["total_matched"], json!(1));
+            assert_eq!(result["truncated"], json!(truncated));
+        }
     }
 
     #[tokio::test]

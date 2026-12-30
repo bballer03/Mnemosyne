@@ -8,7 +8,7 @@ export type HeapQueryCell = string | number | boolean | null;
 export type HeapQueryResult = {
   columns: string[];
   rows: HeapQueryCell[][];
-  /** What was left out to keep GC root paths a usable size. */
+  /** What was left out to keep the reply a usable size. */
   note?: string;
 };
 

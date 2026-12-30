@@ -518,6 +518,7 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
 
 - `heap_path` string, required
 - `query` string, required
+- `limit` number, optional, defaults to `100`; the most rows to return
 - `keep_unreachable` boolean, optional, defaults to `false`; keeps the objects no GC root leads to. Not allowed with `snapshot`
 - `snapshot` string, optional
 
@@ -538,6 +539,11 @@ Execute the OQL-style heap query engine over the parsed object graph, including 
   "truncated": false
 }
 ```
+
+`total_matched` counts every row the query gives (after its own `LIMIT`), and
+`truncated` is `true` when `rows` holds fewer. The desktop console is sent the
+first 1000 rows with a `note` that counts the rest. The CLI `query` command
+writes every row.
 
 `CellValue` uses serde's externally tagged enum encoding. Common cells look like:
 

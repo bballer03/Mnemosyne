@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q73 (2026-12-30) Query replies are cut: 100 rows over MCP, 1000 in the desktop console (P1-64)
+**Choice:** MCP `query_heap` takes an optional `limit` (default 100, as the
+`run_*` queries); `total_matched` still counts every row and `truncated` says
+rows are left out. The desktop and local server console is sent 1000 rows and a
+note, "showing 1000 of N rows.". No paging; the CLI `query` writes everything.
+**Reason:** `SELECT * FROM "java.lang.String"` on the 1 GB dump was one 260 MB
+reply after 116 s with 8 GB of memory. To undo, revert the commit.
+Answer:
+
 ## Q72 (2026-12-30) Only the CLI writes query rows as they are made (P1-59)
 **Choice:** P1-59 is the CLI `query` command, where it was measured. MCP
 `query_oql` and the desktop query still put every row in one reply; that is the

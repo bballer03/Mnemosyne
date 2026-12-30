@@ -22,6 +22,9 @@
  * The sixth takes DUMP and HUB, the id of an object with more than 100
  * referrers, with HUB_REFERRERS, their number as the page writes it.
  * HUB_SCREENSHOT keeps a picture.
+ *
+ * The seventh takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
+ * picture.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
@@ -195,20 +198,23 @@ test("opening a large dump shows its progress and is cancelled from the UI", asy
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
 
-    // The bar's stage and percentage, sampled until the reading stage is part done.
+    // Every percentage of the reading stage the bar shows, recorded in the page:
+    // that stage can be shorter than a few polls from here.
+    await page.addInitScript(() => {
+      const seen: number[] = [];
+      Object.assign(window, { parsingSeen: seen });
+      new MutationObserver(() => {
+        const bar = document.querySelector('[role="progressbar"][aria-label="analyze operation progress"]');
+        const now = bar?.getAttribute("aria-valuenow");
+        if (now && bar?.parentElement?.innerText.startsWith("Parsing") && Number(now) !== seen.at(-1)) {
+          seen.push(Number(now));
+        }
+      }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
     await page.goto(url.href);
     const bar = page.getByRole("progressbar", { name: "analyze operation progress" });
-    const parsing: number[] = [];
-    await bar.waitFor({ timeout: 30_000 });
-    while ((parsing.at(-1) ?? 0) < 20) {
-      const status = await bar.locator("..").innerText();
-      const now = await bar.getAttribute("aria-valuenow");
-      if (status.startsWith("Parsing") && now !== null) {
-        parsing.push(Number(now));
-      }
-      expect(status).not.toContain("Complete");
-      await page.waitForTimeout(100);
-    }
+    await page.waitForFunction(() => ((window as any).parsingSeen.at(-1) ?? 0) >= 20, undefined, { timeout: 30_000 });
+    const parsing: number[] = await page.evaluate(() => (window as any).parsingSeen);
     expect(new Set(parsing).size).toBeGreaterThan(1);
     expect(parsing).toEqual([...parsing].sort((a, b) => a - b));
     if (PROGRESS_SCREENSHOT) {
@@ -376,6 +382,48 @@ test("the object inspector lists the first referrers of a much referenced object
     expect(await section.getByRole("listitem").count()).toBe(100);
     if (HUB_SCREENSHOT) {
       await section.screenshot({ path: resolve(HUB_SCREENSHOT) });
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the query console shows the first 1000 rows of a large result and counts them all", async () => {
+  const { QUERY_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB) {
+    throw new Error("set DUMP, OBJECTS and MNEMOSYNE_WEB");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    // A reload would drop the open heap, so the router is moved in place.
+    await page.evaluate(() => {
+      history.pushState({}, "", "/heap-explorer/query-console");
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await page.getByLabel("Heap query").fill('SELECT @objectId, @className FROM "*"');
+    await page.getByRole("button", { name: "Run Query" }).click();
+    const note = page.getByText(/^showing 1000 of \d+ rows\.$/);
+    await note.waitFor({ timeout: 60_000 });
+    expect(await page.locator("table tbody tr").count()).toBe(1000);
+    if (QUERY_SCREENSHOT) {
+      await note.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: resolve(QUERY_SCREENSHOT) });
     }
     expect(errors).toEqual([]);
   } finally {

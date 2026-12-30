@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-64, P1-65, P1-66
+**Next three rows:** P1-65, P1-66, P1-67
 **Blocked:** none
 
 ## Last session
+- P1-64 verified: MCP `query_heap` sends 100 rows (`limit`), the desktop console 1000 with a note; `total_matched` counts all; CLI unchanged (Q73). Proof: target/p1-64/ (full.sh both modes, browser.sh 7 pass, console.png, mcp.py), Rust 931, session 18, UI 515, clippy, tsc. session-ops clippy has 2 errors on lines this row did not touch (host.rs:579, :870).
+- The large-dump browser test failed because the 1 GB read is now shorter than its polls; it records the bar inside the page instead, same assertions.
+- New row P1-67: `SELECT OBJECTS` over every String of the 1 GB dump takes 12 s.
+
+## Before that
 - P1-63 verified: class and object diffs, flame graphs and the first inbounds question report progress after the parse. Same bytes and times as before. Proof: target/p1-63/ (progress.log, same.py, full.sh), Rust 929, clippy (stable), fmt. No output or UI changed. scripts/parity/progress.py had an out-of-date expectation for `gc-path --by-class` since P1-62 (it counts objects now), corrected.
 - New row P1-66: diffs and flame graphs of the 1 GB dump take 12 to 44 s, and a late cancel of a class diff can take over 1 s (both as before).
 
