@@ -1,3 +1,4 @@
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use std::collections::HashMap;
 
@@ -10,7 +11,7 @@ const JAVA_LANG_OBJECT: &str = "java.lang.Object";
 
 pub fn collapse_class_hierarchy(graph: &impl Snapshot, opts: &CollapseOptions) -> FoldedStacks {
     let mut bytes_per_class: HashMap<ClassId, u64> = HashMap::new();
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         *bytes_per_class.entry(object.class_id()).or_default() += object.shallow_size();
     }
 

@@ -1,3 +1,4 @@
+use crate::operation::stop_asked;
 use crate::snapshot::Snapshot;
 use std::{cmp::Reverse, collections::HashMap};
 
@@ -66,7 +67,7 @@ fn merge_by_class_path(graph: &impl Snapshot, dom: &DominatorTree) -> Vec<Node> 
     let mut merged: HashMap<(usize, ClassId), usize> = HashMap::new();
     let mut pending = vec![(VIRTUAL_ROOT_ID, 0)];
 
-    while let Some((parent_id, parent)) = pending.pop() {
+    while let Some((parent_id, parent)) = pending.pop().filter(|_| !stop_asked()) {
         for object_id in dom.dominated_by(parent_id) {
             let Some(object) = graph.object(object_id) else {
                 continue;

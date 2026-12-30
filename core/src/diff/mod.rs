@@ -1,9 +1,10 @@
 pub mod class;
 pub mod object;
 
+use crate::operation::NoopOperationObserver;
 use crate::{
     errors::{CoreError, CoreResult},
-    graph::build_dominator_tree,
+    graph::build_dominator_tree_controlled,
     hprof::{parse_heap, parse_hprof_file_with_options, HeapDiff, HeapParseJob, ParseOptions},
 };
 
@@ -156,7 +157,7 @@ fn load_object_diff_graph(
         ));
     }
 
-    let dom = build_dominator_tree(&graph);
+    let dom = build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
     if dom.node_count() == 0 {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",

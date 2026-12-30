@@ -4,7 +4,9 @@ cancel over MCP, named queries included (P1-46, P1-51), and of a whole analysis
 (P1-52). MAT headless
 cannot cancel, so there is nothing to compare: this checks Mnemosyne by itself.
 
-    python3 scripts/parity/cancel.py DUMP
+    python3 scripts/parity/cancel.py DUMP [--others]
+
+--others runs only the cases of P1-57.
 
 DUMP should be large (1 GB), so that each query below runs for seconds. Each one is
 cancelled after a while and must answer "cancelled" within a second; then a
@@ -54,6 +56,25 @@ ANALYSIS_DELAYS = [0.2, 2.0, 3.5]
 MCP_ANALYSIS_DELAYS = [0.2, 2.0, 3.5, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0]
 
 
+# The other long operations, over MCP, cancelled this many seconds after the call
+# (P1-57): while the heap is read and in the work after that. Set for the 1 GB
+# dump on the machine the row was proven on.
+OBJECT = hex(31138512896)
+OTHER_CASES = [
+    ("detect_leaks", {}, (5.0, 8.5)),
+    ("find_gc_path", {"object_id": OBJECT}, (8.0, 15.0, 25.0)),
+    ("find_gc_path", {"object_id": OBJECT, "all_paths": True}, (15.0, 40.0)),
+    ("find_gc_path", {"by_class": "java.lang.String", "max_paths": 5}, (8.0, 60.0)),
+    ("generate_flamegraph", {}, (10.5, 13.0)),
+    ("generate_flamegraph", {"root": "class-hierarchy"}, (9.6,)),
+    ("generate_flamegraph", {"root": "gc-root-path"}, (10.5, 13.0)),
+    ("diff_heaps", {"mode": "class"}, (8.0, 20.0, 24.0)),
+    ("diff_heaps", {"mode": "object"}, (8.0, 16.0, 22.0, 30.0, 34.0)),
+    # The first question about inbounds turns all references around.
+    ("inspect_object", {"object_id": OBJECT}, (9.6,)),
+]
+
+
 class Mcp:
     def __init__(self, dump):
         self.dump = str(dump)
@@ -94,6 +115,95 @@ def answer_of(mcp):
         if message.get("method") != "notifications/progress":
             return message, events
         events.append(message["params"])
+
+
+def check_others(dump):
+    faults = 0
+    mcp = Mcp(dump)
+    number = 0
+    try:
+        for tool, args, delays in OTHER_CASES:
+            if tool == "diff_heaps":
+                args = {"before": str(dump), "after": str(dump), **args}
+            for delay in delays:
+                number += 1
+                mcp.call(number, tool, args)
+                sent = time.monotonic()
+                early = None
+                while early is None:
+                    try:
+                        message = mcp.next(max(sent + delay - time.monotonic(), 0))
+                    except queue.Empty:
+                        break
+                    if message.get("method") != "notifications/progress":
+                        early = message
+                name = f"MCP cancel of {tool} {json.dumps(args if tool != 'diff_heaps' else args['mode'])} after {delay} s"
+                if early is not None:
+                    faults += 1
+                    print(f"FAIL {name}: the call ended first: {str(early)[:200]}")
+                    continue
+                asked = time.monotonic()
+                mcp.cancel(number)
+                answer, _ = answer_of(mcp)
+                took = time.monotonic() - asked
+                ok = is_cancelled(answer) and took <= LIMIT_SECONDS
+                faults += not ok
+                print(f"{'ok  ' if ok else 'FAIL'} {name}: answered {took:.2f} s later: "
+                      f"{'cancelled' if is_cancelled(answer) else str(answer)[:200]}", flush=True)
+    finally:
+        mcp.server.stdin.close()
+        mcp.server.wait()
+    return faults
+
+
+# The same work through the local server, which the desktop app shares.
+def check_host(dump):
+    faults = 0
+    server = subprocess.Popen(
+        [str(BIN), str(dump), "--ui", str(REPO / "ui/dist")],
+        stdout=subprocess.PIPE, text=True)
+    try:
+        url, token = server.stdout.readline().strip().split("?token=")
+        source = invoke(url, token, "pick_heap_file", {})["ok"]["sourceId"]
+        loaded = invoke(url, token, "load_heap_from_source",
+                        {"sourceId": source, "context": context(0)})
+        if "ok" not in loaded:
+            sys.exit(f"load failed: {loaded}")
+        cases = [
+            ("find_gc_path", {"objectId": OBJECT, "heapPath": str(dump)}, (8.0, 25.0)),
+            ("find_all_gc_paths", {"objectId": OBJECT}, (3.0, 30.0)),
+            ("generate_desktop_flamegraph", {"input": {"sourceId": source}}, (9.6,)),
+            ("diff_objects", {"input": {"beforeKey": str(dump), "afterKey": str(dump)}}, (8.0, 30.0)),
+        ]
+        number = 0
+        for command, args, delays in cases:
+            for delay in delays:
+                number += 1
+                sent_with = json.loads(json.dumps(args))
+                sent_with.get("input", sent_with)["context"] = context(number)
+                answer = {}
+                thread = threading.Thread(
+                    target=lambda: answer.update(invoke(url, token, command, sent_with)))
+                thread.start()
+                thread.join(delay)
+                if not thread.is_alive():
+                    faults += 1
+                    print(f"FAIL {command} ended before {delay} s: {str(answer)[:200]}")
+                    continue
+                asked = time.monotonic()
+                invoke(url, token, "cancel_operation", {"operationId": f"op-{number}"})
+                thread.join()
+                took = time.monotonic() - asked
+                cancelled = "operation_cancelled" in str(answer.get("error", ""))
+                ok = cancelled and took <= LIMIT_SECONDS
+                faults += not ok
+                print(f"{'ok  ' if ok else 'FAIL'} {command}: cancelled after {delay} s, "
+                      f"answered {took:.2f} s later: "
+                      f"{'cancelled' if cancelled else str(answer)[:200]}", flush=True)
+    finally:
+        server.terminate()
+        server.wait()
+    return faults
 
 
 def is_cancelled(answer):
@@ -269,9 +379,13 @@ def check_open(url, token, source):
 
 
 def main():
-    if len(sys.argv) != 2:
+    others = "--others" in sys.argv
+    paths = [arg for arg in sys.argv[1:] if arg != "--others"]
+    if len(paths) != 1:
         sys.exit(__doc__)
-    dump = Path(sys.argv[1]).resolve()
+    dump = Path(paths[0]).resolve()
+    if others:
+        sys.exit(1 if check_others(dump) + check_host(dump) else 0)
     server = subprocess.Popen(
         [str(BIN), str(dump), "--ui", str(REPO / "ui/dist")],
         stdout=subprocess.PIPE, text=True,
@@ -324,6 +438,7 @@ def main():
         server.terminate()
         server.wait()
     faults += check_mcp(dump)
+    faults += check_others(dump) + check_host(dump)
     sys.exit(1 if faults else 0)
 
 

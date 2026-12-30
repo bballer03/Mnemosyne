@@ -1,3 +1,4 @@
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use std::collections::{BTreeMap, HashMap};
 
@@ -290,7 +291,7 @@ fn collect_fingerprints(
     let mut fingerprints = BTreeMap::new();
     let mut members: Vec<(ObjectId, ObjectFingerprint)> = Vec::new();
 
-    for obj in graph.objects() {
+    for obj in until_stopped(graph.objects()) {
         let obj_id = obj.id();
         let retained_bytes = dom.retained_size(obj_id);
         if retained_bytes < min_retained_bytes {

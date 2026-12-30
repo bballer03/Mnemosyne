@@ -506,16 +506,19 @@ impl DominatorTree {
 
     /// Returns the top N objects by retained size, sorted descending.
     pub fn top_retained(&self, n: usize) -> Vec<(ObjectId, u64)> {
-        let mut entries: Vec<(ObjectId, u64)> = self
-            .ids
+        let mut entries: Vec<(ObjectId, u64)> = self.retained().collect();
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        entries.truncate(n);
+        entries
+    }
+
+    /// Every object the tree holds with its retained size, in address order.
+    pub(crate) fn retained(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
+        self.ids
             .iter()
             .enumerate()
             .filter(|&(index, _)| self.dominators[index + 1] != NONE)
             .map(|(index, &id)| (id, self.retained_sizes[index + 1]))
-            .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        entries.truncate(n);
-        entries
     }
 }
 

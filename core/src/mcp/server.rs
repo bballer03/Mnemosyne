@@ -2178,7 +2178,12 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let title = params.title.clone();
             let store = ArtifactStore::new(default_artifact_dir());
             let response = store.create(format_name, media_type, |writer| {
-                render(&stacks, format, title.as_deref(), writer)
+                render(&stacks, format, title.as_deref(), writer)?;
+                // A cancelled walk gave partial stacks: keep no artifact.
+                if stop_asked() {
+                    return Err(CoreError::OperationCancelled);
+                }
+                Ok(())
             })?;
             Ok(serde_json::to_value(response)?)
         }

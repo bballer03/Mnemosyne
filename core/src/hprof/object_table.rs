@@ -5,6 +5,7 @@
 
 use super::values::{Held, Values};
 use super::{ClassId, ObjectId, ObjectKind};
+use crate::operation::{stop_asked, until_stopped};
 use crate::snapshot::column::{self, Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
@@ -376,16 +377,29 @@ impl ObjectTable {
     }
 
     /// The rows that reference row `row`, each once, ascending: [`Self::outbound`]
-    /// turned around. One pass over all references on the first call.
+    /// turned around. One pass over all references on the first call. Empty
+    /// after a cancel: what was made by then is partial and is not kept.
     pub(crate) fn inbound(&self, row: usize) -> &[u32] {
-        let inbound = self.inbound.get_or_init(|| self.invert());
+        let inbound = match self.inbound.get() {
+            Some(inbound) => inbound,
+            None => {
+                if stop_asked() {
+                    return &[];
+                }
+                let made = self.invert();
+                if stop_asked() {
+                    return &[];
+                }
+                self.inbound.get_or_init(|| made)
+            }
+        };
         &inbound.sources[inbound.starts[row] as usize..inbound.starts[row + 1] as usize]
     }
 
     fn invert(&self) -> Inbound {
         let mut targets = Vec::new();
         let mut each_pair = |visit: &mut dyn FnMut(u32, usize)| {
-            for source in 0..self.len() {
+            for source in until_stopped(0..self.len()) {
                 targets.clear();
                 targets.extend(self.class_object(source));
                 targets.extend(self.target_numbers(source));
@@ -985,6 +999,34 @@ mod tests {
         assert_eq!(references(10), [30, 99]);
         assert_eq!(references(30), [40]);
         assert_eq!(references(40), [10]);
+    }
+
+    #[test]
+    fn a_cancelled_first_question_about_inbounds_keeps_nothing() {
+        use crate::operation::{
+            cancellable, CancellationToken, OperationObserver, OperationProgressSnapshot,
+        };
+
+        struct Cancelled(CancellationToken);
+        impl OperationObserver for Cancelled {
+            fn progress(&self, _event: OperationProgressSnapshot) {}
+            fn is_cancelled(&self) -> bool {
+                self.0.is_cancelled()
+            }
+        }
+
+        let mut table = ObjectTable::default();
+        add(&mut table, 10, &[20]);
+        add(&mut table, 20, &[]);
+        table.number_references(|| false);
+
+        let token = CancellationToken::new();
+        token.cancel();
+        let cancelled = cancellable(std::sync::Arc::new(Cancelled(token)), || {
+            table.inbound(1).len()
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(table.inbound(1), [0]);
     }
 
     #[test]

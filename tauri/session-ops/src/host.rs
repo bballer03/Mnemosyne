@@ -27,10 +27,9 @@ use mnemosyne_core::workflow::WorkflowDescription;
 use mnemosyne_core::workflow::WorkflowStore;
 use mnemosyne_core::{
     analysis::{
-        REFERENCE_LIMIT,
         analyze_heap, analyze_heap_capturing_graph_controlled, analyze_heap_with_graph_controlled,
         analyze_snapshot_from_graph_controlled, validate_leak_id, AnalyzeRequest, AnalyzeResponse,
-        ObjectInspection,
+        ObjectInspection, REFERENCE_LIMIT,
     },
     cancellable, cancellable_future,
     diff::ObjectDiffReport,
@@ -98,6 +97,19 @@ fn ensure_observer_not_cancelled(observer: &SharedOperationObserver) -> Result<(
         Err(structured_operation_cancelled_error())
     } else {
         Ok(())
+    }
+}
+
+/// Run `work` so that a cancel of its operation stops it.
+fn run_cancellable<T>(
+    observer: &SharedOperationObserver,
+    work: impl FnOnce() -> T,
+) -> Result<T, String> {
+    match observer.clone() {
+        Some(observer) => {
+            cancellable(observer, work).map_err(|_| structured_operation_cancelled_error())
+        }
+        None => Ok(work()),
     }
 }
 
@@ -708,22 +720,26 @@ pub async fn generate_desktop_flamegraph(
         .map_err(|_| LOCK_ERROR.to_string())?
         .clone();
 
-    let (mut analysis, graph, dominator) = {
-        analyze_heap_with_graph_controlled(
-            AnalyzeRequest {
-                heap_path: path.clone(),
-                config,
-                leak_options: LeakDetectionOptions::default(),
-                enable_ai: false,
-                keep_unreachable: false,
-                histogram_group_by: HistogramGroupBy::Class,
-                ..AnalyzeRequest::default()
-            },
-            core_observer(&observer),
-        )
-        .await
-        .map_err(map_native_error)?
+    let analyze = analyze_heap_with_graph_controlled(
+        AnalyzeRequest {
+            heap_path: path.clone(),
+            config,
+            leak_options: LeakDetectionOptions::default(),
+            enable_ai: false,
+            keep_unreachable: false,
+            histogram_group_by: HistogramGroupBy::Class,
+            ..AnalyzeRequest::default()
+        },
+        core_observer(&observer),
+    );
+    // The analyses' own walks stop through the thread's observer.
+    let analyzed = match observer.clone() {
+        Some(observer) => cancellable_future(observer, analyze)
+            .await
+            .and_then(|result| result),
+        None => analyze.await,
     };
+    let (mut analysis, graph, dominator) = analyzed.map_err(map_native_error)?;
     analysis.summary.heap_path = display_name;
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
@@ -731,9 +747,12 @@ pub async fn generate_desktop_flamegraph(
     }
 
     emit_indeterminate(&observer, OperationPhase::Rendering, started);
-    let stacks = collapse(root, &graph, &dominator, &CollapseOptions::default());
     let mut buffer = Vec::new();
-    render(&stacks, format, Some("Mnemosyne"), &mut buffer).map_err(map_native_error)?;
+    run_cancellable(&observer, || {
+        let stacks = collapse(root, &graph, &dominator, &CollapseOptions::default());
+        render(&stacks, format, Some("Mnemosyne"), &mut buffer)
+    })?
+    .map_err(map_native_error)?;
     let rendered = String::from_utf8(buffer).map_err(|error| error.to_string())?;
     let mode = serde_json::to_value(analysis.mode).map_err(|error| error.to_string())?;
     let provenance =
@@ -1499,7 +1518,9 @@ pub async fn find_all_gc_paths(
 
     let result = spawn_blocking(move || {
         ensure_observer_not_cancelled(&background_observer)?;
-        let result = find_all_gc_paths_for_session(&graph, &heap_path, &object_id, max_paths)?;
+        let result = run_cancellable(&background_observer, || {
+            find_all_gc_paths_for_session(&graph, &heap_path, &object_id, max_paths)
+        })??;
         ensure_observer_not_cancelled(&background_observer)?;
         Ok::<_, String>(result)
     })
@@ -1539,12 +1560,14 @@ pub async fn find_gc_path(
 
     let result = spawn_blocking(move || {
         ensure_observer_not_cancelled(&background_observer)?;
-        let result = mnemosyne_core::find_gc_path(&GcPathRequest {
-            heap_path: active_heap_path,
-            object_id,
-            max_depth: None,
-            keep_unreachable: false,
-        })
+        let result = run_cancellable(&background_observer, || {
+            mnemosyne_core::find_gc_path(&GcPathRequest {
+                heap_path: active_heap_path,
+                object_id,
+                max_depth: None,
+                keep_unreachable: false,
+            })
+        })?
         .map_err(map_native_error)?;
         ensure_observer_not_cancelled(&background_observer)?;
         Ok::<_, String>(result)
@@ -1606,7 +1629,7 @@ pub async fn diff_objects(
     };
 
     let store = SnapshotStore::new(state.snapshot_root.clone());
-    let result = diff_objects_for_session(
+    let diff = diff_objects_for_session(
         &store,
         DiffObjectsSessionInput {
             before_key: input.before_key,
@@ -1615,8 +1638,14 @@ pub async fn diff_objects(
             top_n: input.top_n,
             cross_reference_leaks: input.cross_reference_leaks,
         },
-    )
-    .await;
+    );
+    let result = match observer.clone() {
+        Some(observer) => cancellable_future(observer, diff)
+            .await
+            .map_err(|_| structured_operation_cancelled_error())
+            .and_then(|result| result),
+        None => diff.await,
+    };
     if result.is_ok() {
         if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
             emit_indeterminate(&observer, OperationPhase::Cancelled, started);

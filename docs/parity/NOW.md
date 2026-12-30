@@ -5,10 +5,13 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-57, P1-58, P1-59
+**Next three rows:** P1-58, P1-59, P1-60
 **Blocked:** none
 
 ## Last session
+- P1-57 verified: the other long operations stop on cancel within 1 s (MCP, desktop, server). New row P1-62 (path searches take 30 to 223 s on the 1 GB dump). A long loop that fills something kept (the inbound arrays) must check `stop_asked()` before storing it. Proof: `scripts/parity/cancel.py DUMP --others` on the 1 GB dump (about 12 minutes; object ids and delays are for that dump), target/p1-57/same.py (old and new binary), target/p1-57/full.sh.
+
+## Before that
 - P1-48 verified: `inspect` and the desktop reference lists hold the first 100 with a total; `inspect --all-references` gives all (Q71). The harness passes that flag and also checks the cut lists. Proof: target/p1-48/full.sh, target/p1-48/browser.sh (five browser tests, builds what it needs), Rust 924, fmt, clippy, UI tests, tsc.
 - `cargo clippy --manifest-path tauri/session-ops/Cargo.toml` (1.91) fails on an old `useless_conversion` at host.rs `after_path` (line 567 before this row); left as it is.
 

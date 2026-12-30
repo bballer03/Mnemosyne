@@ -1,3 +1,4 @@
+use crate::operation::{stop_asked, until_stopped};
 use crate::snapshot::Snapshot;
 use crate::{
     analysis::ProvenanceMarker,
@@ -174,7 +175,7 @@ fn trace_on_object_graph(
     }
 
     let mut found = false;
-    while let Some(node) = queue.pop_front() {
+    while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
         if node == target_id {
             found = true;
             break;
@@ -278,8 +279,10 @@ type PathChain = Vec<u64>;
 
 /// Multi-parent BFS DAG built by [`enumerate_gc_paths`]: for each node, the
 /// incoming parents recorded during the forward
-/// pass (see [`ALT_PARENT_CAP`]).
-type ParentEdges = HashMap<u64, Vec<u64>>;
+/// pass (see [`ALT_PARENT_CAP`]): the first one, then any others. Most nodes
+/// have one, and no list is made for it: freeing millions of lists took seconds
+/// after a cancel.
+type ParentEdges = HashMap<u64, (u64, Vec<u64>)>;
 
 /// Find every GC root path (bounded by `request.max_paths`) for a specific
 /// object id, or for every live instance of a class (M8 Slice 8.A).
@@ -379,7 +382,7 @@ pub fn find_all_gc_paths_in_graph(
     let mut truncated = false;
     let mut budget = request.max_paths;
 
-    for (idx, &instance_id) in instances.iter().enumerate() {
+    for (idx, &instance_id) in until_stopped(instances.iter().enumerate()) {
         if budget == 0 {
             truncated = true;
             break;
@@ -411,8 +414,7 @@ pub fn find_all_gc_paths_in_graph(
 /// prettified class name, e.g. `com.example.Foo`) in the graph, sorted by
 /// ascending object id for deterministic ordering.
 pub fn resolve_live_instances_by_class(graph: &impl Snapshot, class_name: &str) -> Vec<u64> {
-    let mut matches: Vec<u64> = graph
-        .objects()
+    let mut matches: Vec<u64> = until_stopped(graph.objects())
         .filter(|obj| {
             graph
                 .class_name(obj.class_id())
@@ -477,7 +479,7 @@ pub fn enumerate_gc_paths(
     let mut depths: HashMap<u64, usize> = root_ids.iter().map(|&r| (r, 0)).collect();
     let mut parents: ParentEdges = HashMap::new();
 
-    while let Some(node) = queue.pop_front() {
+    while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
         let depth = *depths.get(&node).unwrap_or(&0);
         if depth >= max_depth {
             continue;
@@ -490,13 +492,18 @@ pub fn enumerate_gc_paths(
                 continue;
             }
             if visited.insert(ref_id) {
-                parents.entry(ref_id).or_default().push(node);
+                parents.insert(ref_id, (node, Vec::new()));
                 depths.insert(ref_id, depth + 1);
                 queue.push_back(ref_id);
             } else if depths.get(&ref_id) == Some(&(depth + 1)) {
-                let entry = parents.entry(ref_id).or_default();
-                if entry.len() < ALT_PARENT_CAP && !entry.contains(&node) {
-                    entry.push(node);
+                // A node this deep was found by a parent, so it has one.
+                if let Some((first, others)) = parents.get_mut(&ref_id) {
+                    if others.len() + 1 < ALT_PARENT_CAP
+                        && *first != node
+                        && !others.contains(&node)
+                    {
+                        others.push(node);
+                    }
                 }
             }
         }
@@ -544,8 +551,8 @@ fn build_paths_from_parents(
             continue;
         }
 
-        if let Some(edges) = parents.get(&current) {
-            for parent_id in edges {
+        if let Some((first, others)) = parents.get(&current) {
+            for parent_id in std::iter::once(first).chain(others) {
                 let mut new_chain = chain.clone();
                 new_chain.push(*parent_id);
                 stack.push((*parent_id, new_chain));

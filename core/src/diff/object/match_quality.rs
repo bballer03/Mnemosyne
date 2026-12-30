@@ -1,3 +1,4 @@
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use std::collections::HashMap;
 
@@ -98,7 +99,7 @@ fn compute_collision_stats(
     let mut counts = HashMap::new();
     let mut object_count = 0_u64;
 
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         let obj_id = object.id();
         if dom.retained_size(obj_id) < min_retained_bytes {
             continue;

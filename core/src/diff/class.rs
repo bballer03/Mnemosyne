@@ -1,3 +1,4 @@
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use crate::{
     graph::group_retained_sizes,
@@ -109,7 +110,7 @@ struct ClassLevelStats {
 fn collect_class_level_stats(graph: &impl Snapshot) -> HashMap<String, ClassLevelStats> {
     let mut stats: HashMap<String, ClassLevelStats> = HashMap::new();
 
-    for obj in graph.objects() {
+    for obj in until_stopped(graph.objects()) {
         let class_name = graph
             .class_name(obj.class_id())
             .unwrap_or("<unknown>")
