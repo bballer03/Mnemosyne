@@ -13,6 +13,7 @@ pub mod tags;
 pub mod test_fixtures;
 
 pub use binary_parser::*;
+pub(crate) use heaps::remember as remember_heaps;
 pub use heaps::{last_heap_note, select_heap, Heaps};
 pub use object_graph::*;
 pub use object_table::Object;

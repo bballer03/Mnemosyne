@@ -337,7 +337,7 @@ type GraphBackedAssembly = (
 /// branch -- no behavior change for `analyze_heap`/`analyze_heap_with_graph`
 /// callers. Shared with [`analyze_heap_from_graph`] (M9 Slice 9.C), which
 /// receives an already-loaded pair from a snapshot cache instead of calling
-/// [`try_build_dominator`] itself.
+/// building the dump itself.
 fn assemble_graph_backed_analysis(
     obj_graph: &ObjectGraph,
     dom: &DominatorTree,
@@ -665,8 +665,8 @@ pub async fn analyze_heap_with_graph_controlled(
 /// summary -- is re-derived on load). That scan is a streaming byte pass
 /// over the HPROF file's record tags/lengths, not the expensive part this
 /// seam skips -- the full object-graph parse plus dominator
-/// computation [`try_build_dominator`] would otherwise
-/// perform on every invocation.
+/// computation that would otherwise be
+/// performed on every invocation.
 pub async fn analyze_heap_from_graph(
     request: AnalyzeRequest,
     obj_graph: &ObjectGraph,
@@ -892,40 +892,61 @@ pub async fn diff_heaps(before_path: &str, after_path: &str) -> CoreResult<HeapD
 pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> CoreResult<HeapDiff> {
     info!(%before_path, %after_path, "computing heap diff");
 
-    let before_job = HeapParseJob {
-        path: before_path.into(),
-        include_strings: false,
-        max_objects: None,
+    let (before, after) = operation::both(
+        || class_diff_side(before_path),
+        || class_diff_side(after_path),
+    );
+    let (before, after) = (before?, after?);
+
+    let (Some(before), Some(after)) = (before, after) else {
+        // No totals without both graphs. A missing or unreadable file says so
+        // itself.
+        let parse = |path: &str| {
+            parse_heap(&HeapParseJob {
+                path: path.into(),
+                include_strings: false,
+                max_objects: None,
+            })
+        };
+        return Ok(build_heap_diff(parse(before_path)?, parse(after_path)?));
     };
-    let after_job = HeapParseJob {
-        path: after_path.into(),
-        include_strings: false,
-        max_objects: None,
+    // The note on a file of several heaps is about the second dump.
+    crate::hprof::remember_heaps(&after.heaps);
+
+    let classes = crate::diff::class::diff_class_stats(before.classes, after.classes);
+    Ok(HeapDiff {
+        before: before_path.into(),
+        after: after_path.into(),
+        delta_bytes: size_delta(Some(before.bytes), Some(after.bytes)),
+        delta_objects: object_delta(Some(before.objects), Some(after.objects)),
+        changed_classes: Some(classes.changed),
+        changed_class_total: Some(classes.changed_total),
+        class_diff: Some(classes.deltas),
+        class_diff_total: Some(classes.deltas_total),
+        object_diff: None,
+    })
+}
+
+/// One dump of a class diff.
+struct ClassDiffSide {
+    objects: u64,
+    bytes: u64,
+    heaps: crate::hprof::Heaps,
+    classes: crate::diff::class::ClassStats,
+}
+
+/// `None` if no object graph could be built. No dominator tree is needed.
+fn class_diff_side(heap_path: &str) -> CoreResult<Option<ClassDiffSide>> {
+    let Ok(graph) = try_build_graph_controlled(heap_path, false, &NoopOperationObserver)? else {
+        return Ok(None);
     };
-
-    let mut before_summary = parse_heap(&before_job)?;
-    let mut after_summary = parse_heap(&after_job)?;
-
-    let before_graph = try_build_dominator(before_path)?;
-    let after_graph = try_build_dominator(after_path)?;
-    if let Some((graph, dom)) = &before_graph {
-        set_graph_totals(&mut before_summary, graph, dom);
-    }
-    if let Some((graph, dom)) = &after_graph {
-        set_graph_totals(&mut after_summary, graph, dom);
-    }
-
-    let mut diff = build_heap_diff(before_summary, after_summary);
-    if let (Some((before_graph, _)), Some((after_graph, _))) = (before_graph, after_graph) {
-        let _stages = operation::stages(crate::diff::class::CLASS_DIFF_STAGES);
-        let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
-        diff.changed_classes = Some(classes.changed);
-        diff.changed_class_total = Some(classes.changed_total);
-        diff.class_diff = Some(classes.deltas);
-        diff.class_diff_total = Some(classes.deltas_total);
-    }
-
-    Ok(diff)
+    let _stages = operation::stages(crate::diff::class::CLASS_STATS_STAGES);
+    Ok(Some(ClassDiffSide {
+        objects: graph.object_count() as u64,
+        bytes: graph.total_shallow_size(),
+        heaps: graph.heaps.clone(),
+        classes: crate::diff::class::ClassStats::of(&graph),
+    }))
 }
 
 /// Kick off leak detection without the rest of the analysis pipeline. A dump
@@ -1019,9 +1040,6 @@ impl LeakDetectionOptions {
     }
 }
 
-/// Attempt to parse the HPROF file into an object graph and build a dominator tree.
-/// Returns None if parsing fails (graceful fallback to heuristic path), and
-/// fails if the file has no heap of the chosen number.
 /// The object graph and dominator tree alone, for what needs no analysis
 /// report. A dump with no object graph is an error.
 pub async fn load_graph_and_dominator(heap_path: &str) -> CoreResult<(ObjectGraph, DominatorTree)> {
@@ -1041,21 +1059,36 @@ pub async fn load_graph_and_dominator(heap_path: &str) -> CoreResult<(ObjectGrap
     Ok(built)
 }
 
-pub(crate) fn try_build_dominator(
-    heap_path: &str,
-) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {
-    let built =
-        try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())?;
-    Ok(built.ok())
-}
-
 fn try_build_dominator_controlled(
     heap_path: &str,
     keep_unreachable: bool,
     observer: &dyn OperationObserver,
     started: Instant,
 ) -> CoreResult<Result<(ObjectGraph, DominatorTree), String>> {
-    let empty = || Ok(Err("the dump holds no objects".to_string()));
+    let graph = match try_build_graph_controlled(heap_path, keep_unreachable, observer)? {
+        Ok(graph) => graph,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    ensure_not_cancelled(observer)?;
+    report_indeterminate_phase(observer, OperationPhase::BuildingGraph, started);
+    ensure_not_cancelled(observer)?;
+    report_indeterminate_phase(observer, OperationPhase::ComputingDominators, started);
+    let dom = build_dominator_tree_controlled(&graph, observer)?;
+    if dom.node_count() == 0 {
+        return Ok(Err(NO_OBJECTS.to_string()));
+    }
+    ensure_not_cancelled(observer)?;
+    Ok(Ok((graph, dom)))
+}
+
+const NO_OBJECTS: &str = "the dump holds no objects";
+
+/// The object graph, or why there is none.
+fn try_build_graph_controlled(
+    heap_path: &str,
+    keep_unreachable: bool,
+    observer: &dyn OperationObserver,
+) -> CoreResult<Result<ObjectGraph, String>> {
     match parse_hprof_file_with_options_controlled(
         heap_path,
         ParseOptions {
@@ -1064,21 +1097,8 @@ fn try_build_dominator_controlled(
         },
         observer,
     ) {
-        Ok(graph) => {
-            if graph.object_count() == 0 {
-                return empty();
-            }
-            ensure_not_cancelled(observer)?;
-            report_indeterminate_phase(observer, OperationPhase::BuildingGraph, started);
-            ensure_not_cancelled(observer)?;
-            report_indeterminate_phase(observer, OperationPhase::ComputingDominators, started);
-            let dom = build_dominator_tree_controlled(&graph, observer)?;
-            if dom.node_count() == 0 {
-                return empty();
-            }
-            ensure_not_cancelled(observer)?;
-            Ok(Ok((graph, dom)))
-        }
+        Ok(graph) if graph.object_count() == 0 => Ok(Err(NO_OBJECTS.to_string())),
+        Ok(graph) => Ok(Ok(graph)),
         Err(
             e @ (CoreError::OperationCancelled
             | CoreError::NoSuchHeap { .. }

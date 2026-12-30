@@ -174,6 +174,27 @@ pub(crate) fn stop_asked() -> bool {
     })
 }
 
+/// `first` here and `second` on another thread. A cancel stops both; only
+/// `first` reports progress, as two counts would go back and forth.
+pub(crate) fn both<A, B: Send>(
+    first: impl FnOnce() -> A,
+    second: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    let observer = CANCEL.with(|cancel| cancel.borrow().clone());
+    std::thread::scope(|scope| {
+        let second = scope.spawn(move || {
+            let _cancel = observer.map(watch);
+            MUTED.set(true);
+            second()
+        });
+        let first = first();
+        let second = second
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (first, second)
+    })
+}
+
 /// `items` until a cancel: what a long walk goes over. The walk's result is
 /// then partial, and [`cancellable`] drops it.
 pub(crate) fn until_stopped<T>(items: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -182,6 +203,9 @@ pub(crate) fn until_stopped<T>(items: impl Iterator<Item = T>) -> impl Iterator<
 
 /// Give an event to the operation's observer and to the process's.
 pub(crate) fn report(observer: &dyn OperationObserver, event: OperationProgressSnapshot) {
+    if MUTED.get() {
+        return;
+    }
     if let Some(process) = PROCESS_OBSERVER.get() {
         process.progress(event.clone());
     }
@@ -255,6 +279,8 @@ pub(crate) fn stage_done() {
 
 thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// Set on the second thread of [`both`], which reports nothing.
+    static MUTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// While it lives, walks on this thread report nothing: what is around them

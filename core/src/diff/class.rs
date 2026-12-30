@@ -1,8 +1,8 @@
 use crate::operation::{stage_done, until_stopped};
 use crate::snapshot::Snapshot;
 use crate::{
-    graph::group_retained_sizes,
-    hprof::{ClassDelta, ClassLevelDelta},
+    graph::retained_by_number,
+    hprof::{ClassDelta, ClassId, ClassLevelDelta},
 };
 use std::collections::HashMap;
 
@@ -19,15 +19,29 @@ pub struct ClassLevelDiff {
     pub deltas_total: u64,
 }
 
+/// The [`stage_done`] calls of [`ClassStats::of`].
+pub(crate) const CLASS_STATS_STAGES: u64 = 2;
 /// The [`stage_done`] calls of [`compute_class_level_diff`].
-pub(crate) const CLASS_DIFF_STAGES: u64 = 4;
+pub(crate) const CLASS_DIFF_STAGES: u64 = 2 * CLASS_STATS_STAGES;
 
 pub fn compute_class_level_diff(
     before_graph: &impl Snapshot,
     after_graph: &impl Snapshot,
 ) -> ClassLevelDiff {
-    let before = collect_class_level_stats(before_graph);
-    let after = collect_class_level_stats(after_graph);
+    diff_class_stats(ClassStats::of(before_graph), ClassStats::of(after_graph))
+}
+
+/// What a class diff needs of one dump, so the dump itself can be dropped.
+pub(crate) struct ClassStats(HashMap<String, ClassLevelStats>);
+
+impl ClassStats {
+    pub(crate) fn of(graph: &impl Snapshot) -> Self {
+        Self(collect_class_level_stats(graph))
+    }
+}
+
+pub(crate) fn diff_class_stats(before: ClassStats, after: ClassStats) -> ClassLevelDiff {
+    let (before, after) = (before.0, after.0);
     let mut merged: HashMap<String, ClassLevelDelta> = HashMap::new();
 
     for (class_name, stats) in before {
@@ -111,35 +125,39 @@ struct ClassLevelStats {
 }
 
 fn collect_class_level_stats(graph: &impl Snapshot) -> HashMap<String, ClassLevelStats> {
-    let mut stats: HashMap<String, ClassLevelStats> = HashMap::new();
-
-    for obj in until_stopped(graph.objects()) {
-        let class_name = graph
-            .class_name(obj.class_id())
-            .unwrap_or("<unknown>")
-            .to_string();
-        let entry = stats.entry(class_name).or_default();
+    // Classes of one name are one row. Names are looked up once per class.
+    let mut group_by_class: HashMap<ClassId, u32> = HashMap::new();
+    let mut group_by_name: HashMap<&str, u32> = HashMap::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut stats: Vec<ClassLevelStats> = Vec::new();
+    let count = graph.object_ids().0.len() as u32;
+    let mut groups: Vec<u32> = Vec::with_capacity(count as usize);
+    for number in until_stopped(0..count) {
+        let class_id = graph.class_of(number);
+        let group = *group_by_class.entry(class_id).or_insert_with(|| {
+            let name = graph.class_name(class_id).unwrap_or("<unknown>");
+            *group_by_name.entry(name).or_insert_with(|| {
+                names.push(name);
+                stats.push(ClassLevelStats::default());
+                names.len() as u32 - 1
+            })
+        });
+        let entry = &mut stats[group as usize];
         entry.instances += 1;
-        entry.shallow_bytes += obj.shallow_size();
+        entry.shallow_bytes += graph.shallow_size(number);
+        groups.push(group);
     }
     stage_done();
 
-    let names: Vec<String> = stats.keys().cloned().collect();
-    let group_by_name: HashMap<&str, usize> = names
-        .iter()
-        .enumerate()
-        .map(|(group, name)| (name.as_str(), group))
-        .collect();
-    let retained = group_retained_sizes(graph, names.len(), |object| {
-        let name = graph.class_name(object.class_id()).unwrap_or("<unknown>");
-        group_by_name.get(name).copied()
-    });
-    for (name, retained_bytes) in names.iter().zip(retained) {
-        if let Some(entry) = stats.get_mut(name) {
-            entry.retained_bytes = retained_bytes;
-        }
+    let retained = retained_by_number(
+        graph,
+        names.len(),
+        groups.into_iter().map(|group| Some(group as usize)),
+    );
+    for (entry, retained_bytes) in stats.iter_mut().zip(retained) {
+        entry.retained_bytes = retained_bytes;
     }
     stage_done();
 
-    stats
+    names.into_iter().map(str::to_string).zip(stats).collect()
 }

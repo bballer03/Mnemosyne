@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q74 (2026-12-31) Object diffs split from P1-68
+**Choice:** P1-68 covers class diffs only (27.8 s to 8.9 s on a 1 GB dump
+against itself); object diffs (32 s, 41 s with the leak cross-reference) are
+P1-71. A class diff now reads both dumps at once, so the progress shown is the
+first dump's.
+**Reason:** object mode needs both dominator trees and its own matching pass, a
+much bigger change. To undo, revert the commit.
+Answer:
+
 ## Q73 (2026-12-30) Query replies are cut: 100 rows over MCP, 1000 in the desktop console (P1-64)
 **Choice:** MCP `query_heap` takes an optional `limit` (default 100, as the
 `run_*` queries); `total_matched` still counts every row and `truncated` says

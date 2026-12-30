@@ -1,14 +1,18 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-68, P1-69, P1-44
+**Next three rows:** P1-69, P1-44, P1-70
 **Blocked:** none
 
 ## Last session
+- P1-68 verified, narrowed to class diffs: 27.8 s to 8.9 s on the 1 GB dump against itself, peak 2852 MB to 2189 MB, same bytes. Both dumps are read at once (`operation::both`), without dominator trees. Proof: target/p1-68/ (before.log, after.log, pairs.log, errors.log, full.sh both modes), Rust 932, clippy, fmt, progress.py. No output or UI changed.
+- Object diffs (32 s, 41 s with cross-reference) are new row P1-71 (Q74). P1-69: a cancel 5 to 6 s into a class diff can take 1.6 s.
+
+## Before that
 - P1-67 verified: `SELECT OBJECTS value` over every String of the 1 GB dump takes 7.0 s over MCP (was 12.8 s). MCP `query_heap` builds the dominator tree only for queries that read it. Same bytes. Proof: target/p1-67/ (same.log, full.sh both modes), Rust 932, session 18, clippy, fmt. No output or UI changed.
 - scripts/parity/cancel.py on the 1 GB dump now has stale cases: analyze_heap, flame graph and `FROM "*"` calls end before the cancel is sent (they got faster in P1-62 to P1-66), and the script did not finish in 10 minutes. Not fixed here.
 
