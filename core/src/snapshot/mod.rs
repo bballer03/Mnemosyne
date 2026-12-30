@@ -192,11 +192,12 @@ impl SnapshotStore {
         self.ensure_root()?;
         self.remove_dead_writes();
 
-        let heap_sha256 = sha256_of_file(heap_path)?;
-
-        let manifest = SnapshotManifest {
+        // The dump is hashed while the index is written, which holds this in
+        // place of the hash until then.
+        let unknown = "0".repeat(64);
+        let mut manifest = SnapshotManifest {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
-            heap_sha256: heap_sha256.clone(),
+            heap_sha256: unknown.clone(),
             heap_path: heap_path.to_string(),
             created_at: timestamp_now(),
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -207,7 +208,7 @@ impl SnapshotStore {
         // A name of its own, so that two writers cannot share one file.
         static WRITES: AtomicU64 = AtomicU64::new(0);
         let temp = self.root.join(format!(
-            "{heap_sha256}.{}-{}.tmp",
+            "{unknown}.{}-{}.tmp",
             std::process::id(),
             WRITES.fetch_add(1, Ordering::Relaxed)
         ));
@@ -226,10 +227,21 @@ impl SnapshotStore {
         // Held until the file has its final name: see `remove_dead_writes`. A
         // file system without locks refuses the other side too.
         let _ = file.lock();
-        if let Err(err) = index::write(&file, &manifest, graph, dominator) {
-            let _ = fs::remove_file(&temp);
-            return Err(err.into());
-        }
+        let written = std::thread::scope(|scope| {
+            let hash = scope.spawn(|| sha256_of_file(heap_path));
+            let at = index::write(&file, &manifest, graph, dominator)?;
+            let hash = hash.join().expect("hashing does not panic")?;
+            index::set_hash(&file, at, &hash)?;
+            Ok::<_, CoreError>(hash)
+        });
+        let heap_sha256 = match written {
+            Ok(hash) => hash,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        manifest.heap_sha256 = heap_sha256.clone();
         replace_session_file(
             &temp,
             &self.path_for(&index_key(&heap_sha256, graph.heaps.number())),

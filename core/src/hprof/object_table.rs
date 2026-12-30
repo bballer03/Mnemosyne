@@ -101,6 +101,9 @@ impl<'a> From<&'a super::HeapObject> for Object<'a> {
 /// Marks a target that is not an object number.
 const MISSING: u32 = 1 << 31;
 
+/// Rows that one thread numbers at a time.
+const NUMBERED_PER_THREAD: usize = 65_536;
+
 /// The new number of a row that is removed.
 const REMOVED: u32 = u32::MAX;
 
@@ -571,27 +574,88 @@ impl ObjectTable {
         let mut targets = Vec::with_capacity(self.references.len());
         let mut missing = Vec::new();
         let mut missing_places = HashMap::new();
-        for row in 0..self.len() {
-            if row % 65_536 == 0 && stop() {
+        // Looking an address up is most of the work, so several threads do it,
+        // a batch of rows at a time.
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut starts = Vec::new();
+        for first in (0..self.len()).step_by(threads * NUMBERED_PER_THREAD) {
+            if stop() {
                 return;
             }
-            let start = targets.len();
-            for &id in self.span_of(&self.references, row) {
-                targets.push(match self.number_of(id) {
-                    Some(number) => number as u32,
-                    None => *missing_places.entry(id).or_insert_with(|| {
-                        missing.push(id);
-                        MISSING | (missing.len() - 1) as u32
-                    }),
+            let end = self.len().min(first + threads * NUMBERED_PER_THREAD);
+            // Where the spans of each row and of each thread go.
+            starts.clear();
+            let mut parts = Vec::with_capacity(threads);
+            let mut total = targets.len();
+            for row in first..end {
+                if (row - first).is_multiple_of(NUMBERED_PER_THREAD) {
+                    parts.push(total);
+                }
+                starts.push(place(total));
+                total += self.reference_count(row) as usize;
+            }
+            parts.push(total);
+            let mut rest_of_targets = {
+                let done = targets.len();
+                targets.resize(total, 0);
+                &mut targets[done..]
+            };
+            let unknown: Vec<Vec<(usize, ObjectId)>> = std::thread::scope(|scope| {
+                let workers: Vec<_> = parts
+                    .windows(2)
+                    .zip((first..end).step_by(NUMBERED_PER_THREAD))
+                    .map(|(part, from)| {
+                        let (out, rest) =
+                            std::mem::take(&mut rest_of_targets).split_at_mut(part[1] - part[0]);
+                        rest_of_targets = rest;
+                        let table = &*self;
+                        let rows = from..end.min(from + NUMBERED_PER_THREAD);
+                        scope.spawn(move || table.number_rows(rows, part[0], out))
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().expect("numbering does not panic"))
+                    .collect()
+            });
+            // In one thread, so that missing addresses are listed in the order
+            // of the references.
+            for (at, id) in unknown.into_iter().flatten() {
+                targets[at] = *missing_places.entry(id).or_insert_with(|| {
+                    missing.push(id);
+                    MISSING | (missing.len() - 1) as u32
                 });
             }
-            self.reference_starts.vec()[row] = place(start);
+            self.reference_starts.vec()[first..end].copy_from_slice(&starts);
         }
         self.targets = targets.into();
         self.missing = missing.into();
         self.references = Column::default();
         self.reference_counts = Column::default();
         self.numbered = true;
+    }
+
+    /// Write the numbers of what `rows` refer to into `out`, which begins at
+    /// reference `at`. Returns the references to addresses without an object.
+    fn number_rows(
+        &self,
+        rows: std::ops::Range<usize>,
+        mut at: usize,
+        out: &mut [u32],
+    ) -> Vec<(usize, ObjectId)> {
+        let mut unknown = Vec::new();
+        let mut out = out.iter_mut();
+        for row in rows {
+            for &id in self.span_of(&self.references, row) {
+                let slot = out.next().expect("counted above");
+                match self.number_of(id) {
+                    Some(number) => *slot = number as u32,
+                    None => unknown.push((at, id)),
+                }
+                at += 1;
+            }
+        }
+        unknown
     }
 
     /// Back to addresses, to change a numbered table in a test.
@@ -817,6 +881,15 @@ impl ObjectTable {
         self.class_numbers.vec()[row] = class;
     }
 
+    /// Every class of the table. [`Self::class_place`] is a place in it.
+    pub(crate) fn class_list(&self) -> &[ClassId] {
+        &self.class_ids
+    }
+
+    pub(crate) fn class_place(&self, row: usize) -> usize {
+        self.class_numbers[row] as usize
+    }
+
     pub(crate) fn set_shallow_size(&mut self, row: usize, size: u64) {
         let size = self.packed_size(size);
         self.shallow_sizes.vec()[row] = size;
@@ -982,6 +1055,37 @@ mod tests {
         assert_eq!(table.get(&105).unwrap().references, [7, 8]);
         assert_eq!(table.get(&105).unwrap().field_data(), [105]);
         assert!(table.get(&5).unwrap().references.is_empty());
+    }
+
+    #[test]
+    fn numbering_keeps_the_references_of_rows_numbered_by_different_threads() {
+        // More than one batch on any machine of up to 3 cores, and several
+        // threads on any with more. Every seventh row refers to a missing
+        // address, and each address is missing from two rows far apart.
+        let rows = 3 * NUMBERED_PER_THREAD as u64 + 5;
+        let gone = |n: u64| 1_000_000_000 + n % 100;
+        let wanted = |n: u64| {
+            let next = (n % rows + 1) * 10;
+            if n.is_multiple_of(7) {
+                vec![next, gone(n)]
+            } else {
+                vec![next]
+            }
+        };
+        let mut table = ObjectTable::default();
+        for n in 1..=rows {
+            add(&mut table, n * 10, &wanted(n));
+        }
+        table.number_references(|| false);
+
+        for n in 1..=rows {
+            let object = table.get(&(n * 10)).unwrap();
+            assert_eq!(object.references().collect::<Vec<_>>(), wanted(n));
+        }
+        // Each missing address once, in the order of the references.
+        let mut first_seen: Vec<ObjectId> = (1..=100).map(|i| gone(i * 7)).collect();
+        first_seen.dedup();
+        assert_eq!(table.missing[..], first_seen[..]);
     }
 
     #[test]

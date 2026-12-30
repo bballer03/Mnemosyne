@@ -8,7 +8,7 @@
 
 use std::{
     fs::File,
-    io::{self, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::Arc,
 };
@@ -48,12 +48,13 @@ struct ManifestHeader {
     manifest: SnapshotManifest,
 }
 
+/// Returns where in the file the manifest's hash is, for [`set_hash`].
 pub(super) fn write(
     file: &File,
     manifest: &SnapshotManifest,
     graph: &ObjectGraph,
     dominator: &DominatorTree,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     let table = graph.objects.columns();
     let columns = table.iter().copied().chain(dominator.columns());
 
@@ -80,6 +81,10 @@ pub(super) fn write(
         graph,
         sections,
     })?;
+    let hash = header
+        .windows(manifest.heap_sha256.len())
+        .position(|bytes| bytes == manifest.heap_sha256.as_bytes())
+        .expect("the manifest is in the header");
     let mut writer = BufWriter::new(file);
     writer.write_all(&MAGIC)?;
     writer.write_all(&(header.len() as u64).to_le_bytes())?;
@@ -96,7 +101,14 @@ pub(super) fn write(
         pad(&mut writer, bytes.len())?;
         column.release();
     }
-    writer.flush()
+    writer.flush()?;
+    Ok((PREFIX + hash) as u64)
+}
+
+/// Put `hash`, as long as the one [`write`] was given, in its place.
+pub(super) fn set_hash(mut file: &File, at: u64, hash: &str) -> io::Result<()> {
+    file.seek(SeekFrom::Start(at))?;
+    file.write_all(hash.as_bytes())
 }
 
 fn pad(writer: &mut impl Write, written: usize) -> io::Result<()> {

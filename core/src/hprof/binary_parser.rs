@@ -1061,6 +1061,15 @@ fn set_shallow_sizes(state: &mut ParserState, observer: &dyn OperationObserver) 
         instance_sizes.insert(class_id, size.next_multiple_of(align));
     }
 
+    // By place in the class list: a lookup by id for each object is slow.
+    let sizes: Vec<Option<u64>> = state
+        .graph
+        .objects
+        .class_list()
+        .iter()
+        .map(|class_id| instance_sizes.get(class_id).copied())
+        .collect();
+
     for row in 0..state.graph.objects.len() {
         // Tens of millions of objects take seconds. The caller tells why the
         // sizes are not all there.
@@ -1071,14 +1080,11 @@ fn set_shallow_sizes(state: &mut ParserState, observer: &dyn OperationObserver) 
         let size = match objects.kind(row) {
             // An instance of a class the dump does not describe: all that is
             // known is the length of its data.
-            ObjectKind::Instance => instance_sizes
-                .get(&objects.class_id(row))
-                .copied()
-                .unwrap_or_else(|| {
-                    (header + objects.shallow_size(row))
-                        .next_multiple_of(reference)
-                        .next_multiple_of(align)
-                }),
+            ObjectKind::Instance => sizes[objects.class_place(row)].unwrap_or_else(|| {
+                (header + objects.shallow_size(row))
+                    .next_multiple_of(reference)
+                    .next_multiple_of(align)
+            }),
             ObjectKind::ObjectArray { length } => {
                 (header + 4 + u64::from(length) * reference).next_multiple_of(align)
             }

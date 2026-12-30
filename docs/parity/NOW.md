@@ -5,12 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-60, P1-61, P1-62
+**Next three rows:** P1-61, P1-62, P1-63
 **Blocked:** none
 
 ## Last session
+- P1-60 verified: first `snapshot save` of the 1 GB dump takes 9.2 to 9.7 s (was 10.6 to 11.3). References are numbered on every core, the dump is hashed while the index is written, instance sizes are looked up by class place. Proof: target/p1-60/ (open.sh, same.py, full.sh), tmpfiles.py, Rust 928, clippy (stable), fmt. No output or UI changed.
+- P1-61 is next (a UI row: reproduce first).
+
+## Before that
 - P1-59 verified: CLI `query` makes rows in batches on every core (`answer_query`, `Rows::write`) instead of holding them all; same bytes out. New row P1-64 (MCP and desktop still hold every row, Q72). Proof: target/p1-59/full.sh, target/p1-59/same.py, progress.py on big-200m, Rust 927, clippy, fmt. UI not touched.
-- P1-60 is next: profile the first open of the 1 GB dump (snapshot save was 11.2 s).
 
 ## Before that
 - P1-58 verified: queries, `analyze` and path searches report progress (CLI, MCP, server, desktop). A long loop uses `operation::walk` or `Progress`; loops inside one are silent, and so is anything under `operation::quiet()`. New row P1-63 (diffs, flame graphs, inbounds). Proof: `scripts/parity/progress.py` on target/p1-01/big-200m.hprof (needs both release binaries), target/p1-58/full.sh, target/p1-48/browser.sh, Rust 926, session 62, clippy (stable), fmt.
