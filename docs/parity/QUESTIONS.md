@@ -2,6 +2,25 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Owner note 1 (2026-12-30) Finish phase 1 and start the UI
+**Question:** which rows must be done before phase 2?
+Answer: None of the open ones. Run the phase 1 gate next, then start phase 2.
+Move the other open phase 1 rows by changing only their phase column; keep the
+ids, and lose none. A row that is already done stays where it is:
+- P1-41 and P1-42: the phase of the first query or menu that needs them.
+- P1-44: phase 2, or drop it when the new UI replaces that screen.
+- P1-62: phase 2, before P2-17 (paths to GC roots). P1-65: phase 2.
+- P1-64: phase 5. P1-50 and P1-63: phase 6.
+- Any newer open phase 1 row: by the rule below.
+From now on, in phases 1 to 5, a problem found while building or in a gate joins
+the current phase only when a number is wrong, something crashes or does not
+finish, a result is invented, CI is red, or the next phase cannot work without
+it. Every other finding becomes a row in the later phase it fits, or in phase 6.
+Gates and the proof for each row stay as strict as before.
+Applied 2026-12-31: P1-41, P1-42 (first menu and overview that need them) and
+P1-44 moved to phase 2, P1-71 to phase 5 (compare), P1-50 and P1-70 to phase 6.
+P1-62 to P1-65 were already verified and stay. Phase 1 gate run next.
+
 ## Q74 (2026-12-31) Object diffs split from P1-68
 **Choice:** P1-68 covers class diffs only (27.8 s to 8.9 s on a 1 GB dump
 against itself); object diffs (32 s, 41 s with the leak cross-reference) are
