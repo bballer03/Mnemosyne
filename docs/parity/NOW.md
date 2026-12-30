@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-56, P1-48, P1-57
+**Next three rows:** P1-48, P1-57, P1-58
 **Blocked:** none
 
 ## Last session
+- P1-56 verified: a failed or cancelled open after a host heap closes it in the UI and says so (`analyzeDesktopHeapSource`). New row P1-61 (enrichment). Browser suite now has four tests: target/p1-56/all.sh (needs the release and debug `mnemosyne-web`). Test 3 is timing-sensitive when the dump is in the page cache.
+- Also removed a `SHALLOW` timing print that P1-55 left in the parser (own commit). Rust 924, clippy (stable), fmt, UI tests, tsc pass.
+
+## Before that
 - P1-55 verified: the parse sets shallow sizes by object number. `snapshot save` of the 1 GB dump still takes 11.2 s: new row P1-60. To time a full parse use `snapshot save` with a fresh HOME and XDG_CACHE_HOME (`parse` only reads the overview). Proof: target/p1-55/full.sh (20 dumps, both modes), Rust 924, clippy (stable), fmt. No output or UI changed.
 
 ## Before that

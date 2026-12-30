@@ -152,6 +152,10 @@ export function HeapSessionBar({
     }
     if (result.status === "unavailable" || result.status === "error") {
       setMessage(result.message);
+      // A failed open can close the old heap; the home page then says why.
+      if (!useArtifactStore.getState().artifact) {
+        navigate("/");
+      }
       return;
     }
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);

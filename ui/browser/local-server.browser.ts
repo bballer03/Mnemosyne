@@ -14,10 +14,13 @@
  * The third test needs BIG, a dump that takes many seconds to open (1 GB), and
  * BIG_OBJECTS, its object count as the dashboard writes it.
  * PROGRESS_SCREENSHOT and CANCELLED_SCREENSHOT keep pictures.
+ *
+ * The fourth test takes DUMP again, and FAILED_SCREENSHOT keeps a picture.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { connect } from "node:net";
 import { request } from "node:http";
 import { chromium } from "playwright-core";
@@ -25,6 +28,8 @@ import { chromium } from "playwright-core";
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
 const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
 const { BIG, BIG_OBJECTS, PROGRESS_SCREENSHOT, CANCELLED_SCREENSHOT } = process.env;
+
+const CLOSED = "The previous heap was closed; no heap is open.";
 
 function status(url: URL, path: string, headers: Record<string, string>): Promise<number> {
   return new Promise((done, fail) => {
@@ -222,6 +227,13 @@ test("opening a large dump shows its progress and is cancelled from the UI", asy
     await page.getByRole("button", { name: "Open heap dump" }).click();
     await page.waitForURL("**/dashboard**", { timeout: 120_000 });
     await page.getByText(BIG_OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    // A cancelled "Open another" says that the old heap is gone.
+    await page.getByRole("button", { name: "Open another" }).click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("alert").getByText(`Cancelled. ${CLOSED}`).waitFor({ timeout: 30_000 });
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(await page.getByRole("button", { name: "Open another" }).count()).toBe(0);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -229,3 +241,51 @@ test("opening a large dump shows its progress and is cancelled from the UI", asy
     await server.exited;
   }
 }, 200_000);
+
+test("a failed \"Open another\" says that no heap is open", async () => {
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB) {
+    throw new Error("set DUMP, OBJECTS and MNEMOSYNE_WEB");
+  }
+  const target = resolve(import.meta.dir, "../../target");
+  mkdirSync(target, { recursive: true });
+  const directory = mkdtempSync(join(target, "browser-"));
+  const dump = join(directory, "copy.hprof");
+  copyFileSync(resolve(DUMP), dump);
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), dump, "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    writeFileSync(dump, "not a heap dump");
+    await page.getByRole("button", { name: "Open another" }).click();
+    await page.getByRole("alert").getByText(CLOSED).waitFor({ timeout: 30_000 });
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(await page.getByRole("button", { name: "Open another" }).count()).toBe(0);
+    expect(await page.getByText("CURRENT HEAP").count()).toBe(0);
+    if (process.env.FAILED_SCREENSHOT) {
+      await page.screenshot({ path: resolve(process.env.FAILED_SCREENSHOT), fullPage: true });
+    }
+
+    // A good dump opens again.
+    copyFileSync(resolve(DUMP), dump);
+    await page.getByRole("button", { name: "Open heap dump" }).click();
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 120_000);

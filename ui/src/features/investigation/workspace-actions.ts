@@ -7,6 +7,7 @@ import {
 } from "../artifact-loader/desktop-heap-client";
 import {
   clearRememberedDesktopHeapSource,
+  getRememberedDesktopHeapSource,
   rememberDesktopHeapSource,
 } from "../artifact-loader/desktop-heap-session";
 import { useArtifactStore } from "../artifact-loader/use-artifact-store";
@@ -81,10 +82,15 @@ async function analyzeDesktopHeapSource(
     rememberDesktopHeapSource(sourceId, displayName);
     return { status: "ready", displayName, sourceId, artifact };
   } catch (error) {
-    return {
-      status: "error",
-      message: formatHostError(error, "Failed to open heap dump"),
-    };
+    let message = formatHostError(error, "Failed to open heap dump");
+    if (getRememberedDesktopHeapSource()) {
+      // The host drops the loaded heap before it reads the next one.
+      message = `${message.replace(/\.$/, "")}. The previous heap was closed; no heap is open.`;
+      const { recentLoads } = useArtifactStore.getState();
+      await closeInvestigationWorkspace();
+      useArtifactStore.setState({ recentLoads, loadError: message });
+    }
+    return { status: "error", message };
   }
 }
 
