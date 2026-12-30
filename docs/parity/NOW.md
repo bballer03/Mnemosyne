@@ -1,12 +1,27 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
-**Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
+**Fixes from the failed phase 1 gate (gate 7):**
+1. P1-64: give MCP `limit` (query_heap and run_<name>) a ceiling. With limit
+   1e9 the server aborts on big-200m.hprof; diff.py asks for that in "object
+   sets" and "grouped histograms", so page there. Proof includes a whole
+   diff.py run of target/p1-01/big-200m.hprof. Repro: target/gate7-log/sets.py.
+
+**Phase:** 1 Engine (gate 7: NO-GO)
 **Current row:** none
-**Next three rows:** P1-44, P1-70, P1-71
+**Next three rows:** P1-64, then the phase 1 gate again
 **Blocked:** none
+
+## Gate 7 (on 38bc8d7, clean build, empty cache)
+- Verified: 20 dumps equal to a fresh MAT (default 640 section lines, and --keep-unreachable); new JDK 17 dump with 16 byte alignment, a deadlock and pending finalizers (target/gate7-new/Gate7.java) equal in both modes. Rust, session, UI, Python tests, clippy (stable and 1.101), fmt and CI pass. Browser 7/7 (HUB is now 0x00000000F0407CB8). Progress, tmpfiles, gc-path, flame graph, OQL, diff and leaks timings hold; cold open of 1 GB 9.0 to 9.4 s over 6 quiet runs (10.2 to 10.4 s in the first 2). Cancels sent were answered within 1 s.
+- Sent back: P1-64. Missing: nothing else. cancel.py cases that end before the cancel are P1-70.
+- Worst: (1) a large MCP limit aborts the server; (2) so diff.py cannot finish the 5 M object dump; (3) analyze with every analysis takes 24 s on 1 GB (P1-72).
+- Time and peak memory, Mnemosyne against MAT: 1 GB 9.2 s / 1237 MB against 39 s / 1244 MB; 206 MB 1.7 s / 261 MB against 8.9 s / 1184 MB; 72 MB 0.1 s / 78 MB against 1.7 s / 313 MB.
+- No MAT code or text in the lines added since gate 6. No invented results found.
+- 206 MB / 5 M object dump without those two sections: all 32 other sections equal to MAT.
+- MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
 
 ## Last session
 - P1-69 verified: a cancel late in a class diff of the 1 GB dump is answered within 0.49 s over 33 tries (was 1.61 s). The parser's unreachable-object step now checks for a cancel. Proof: target/p1-69/ (cancel_fine.log, full.sh both modes, progress.log), Rust 932, clippy, fmt. No output or UI changed. P1-44 is a UI row: it needs a screenshot and a browser test.
