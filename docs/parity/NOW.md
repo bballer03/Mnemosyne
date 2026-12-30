@@ -1,14 +1,18 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: BUILD phase=1 HARD
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-58, P1-59, P1-60
+**Next three rows:** P1-59, P1-60, P1-61
 **Blocked:** none
 
 ## Last session
+- P1-58 verified: queries, `analyze` and path searches report progress (CLI, MCP, server, desktop). A long loop uses `operation::walk` or `Progress`; loops inside one are silent, and so is anything under `operation::quiet()`. New row P1-63 (diffs, flame graphs, inbounds). Proof: `scripts/parity/progress.py` on target/p1-01/big-200m.hprof (needs both release binaries), target/p1-58/full.sh, target/p1-48/browser.sh, Rust 926, session 62, clippy (stable), fmt.
+- P1-59 is next and is HARD (rows that stream or are made in parallel): split it first if it grows.
+
+## Before that
 - P1-57 verified: the other long operations stop on cancel within 1 s (MCP, desktop, server). New row P1-62 (path searches take 30 to 223 s on the 1 GB dump). A long loop that fills something kept (the inbound arrays) must check `stop_asked()` before storing it. Proof: `scripts/parity/cancel.py DUMP --others` on the 1 GB dump (about 12 minutes; object ids and delays are for that dump), target/p1-57/same.py (old and new binary), target/p1-57/full.sh.
 
 ## Before that

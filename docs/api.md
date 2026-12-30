@@ -70,8 +70,10 @@ Before the response, the server then writes `notifications/progress` lines:
 ```
 
 `progress` numbers the notifications and only rises. `completed` and `total` are
-those of the stage named by `phase`, and start again with each stage. Not every
-stage of every method reports progress.
+those of the stage named by `phase`, and start again with each stage. After the
+parse, `analyzing` counts objects read, analysis sections (`steps`) or searches
+(`instances`), and `rendering` counts result rows. Not every stage of every
+method reports progress.
 
 To cancel a request that is running or waiting, name its `id`:
 

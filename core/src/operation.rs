@@ -1,6 +1,6 @@
 //! Dependency-neutral progress observation and cooperative cancellation.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::{
@@ -209,6 +209,110 @@ pub(crate) fn report_step(
     );
 }
 
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, walks on this thread report nothing: what is around them
+/// reports its own progress, and two counts in one stage would go back.
+pub(crate) struct Quiet(bool);
+
+pub(crate) fn quiet() -> Quiet {
+    Quiet(QUIET.replace(true))
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.set(self.0);
+    }
+}
+
+/// The progress of one long loop, at most about a hundred events. A loop inside
+/// it reports nothing.
+pub(crate) struct Progress {
+    phase: OperationPhase,
+    unit: &'static str,
+    total: u64,
+    done: u64,
+    next: u64,
+    started: Instant,
+    inner: Quiet,
+}
+
+impl Progress {
+    pub(crate) fn new(phase: OperationPhase, unit: &'static str, total: usize) -> Self {
+        let progress = Self {
+            phase,
+            unit,
+            total: total as u64,
+            done: 0,
+            next: (total as u64 / 100).max(1),
+            started: Instant::now(),
+            inner: quiet(),
+        };
+        progress.send(0);
+        progress
+    }
+
+    pub(crate) fn step(&mut self) {
+        self.done += 1;
+        if self.done >= self.next && self.done < self.total {
+            self.next += (self.total / 100).max(1);
+            self.send(self.done);
+        }
+    }
+
+    /// The loop is over, also when it found what it looked for early. Not
+    /// after a cancel.
+    pub(crate) fn finish(self) {
+        if !stop_asked() {
+            self.send(self.total);
+        }
+    }
+
+    fn send(&self, done: u64) {
+        // `inner.0`: there is a loop around this one.
+        if self.inner.0 {
+            return;
+        }
+        report(
+            &NoopOperationObserver,
+            OperationProgressSnapshot {
+                phase: self.phase,
+                completed: Some(done),
+                total: Some(self.total),
+                unit: Some(self.unit.to_string()),
+                indeterminate: false,
+                elapsed_ms: self.started.elapsed().as_millis() as u64,
+            },
+        );
+    }
+}
+
+/// [`until_stopped`] that reports how many of `items` are done.
+pub(crate) fn walk<I: ExactSizeIterator>(
+    phase: OperationPhase,
+    unit: &'static str,
+    mut items: I,
+) -> impl Iterator<Item = I::Item> {
+    let mut progress = Some(Progress::new(phase, unit, items.len()));
+    let mut first = true;
+    std::iter::from_fn(move || {
+        if stop_asked() {
+            return None;
+        }
+        // An item is done when the next one is asked for.
+        if !std::mem::replace(&mut first, false) {
+            progress.as_mut()?.step();
+        }
+        let item = items.next();
+        if item.is_none() {
+            progress.take()?.finish();
+        }
+        item
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +347,37 @@ mod tests {
             Err(crate::CoreError::OperationCancelled)
         ));
         assert!(!stop_asked());
+    }
+
+    #[derive(Default)]
+    struct Seen(std::sync::Mutex<Vec<(u64, u64)>>);
+
+    impl OperationObserver for Seen {
+        fn progress(&self, event: OperationProgressSnapshot) {
+            let counts = (event.completed.unwrap(), event.total.unwrap());
+            self.0.lock().unwrap().push(counts);
+        }
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_walk_reports_rising_counts_to_its_total_and_no_walk_inside_it() {
+        let seen = Arc::new(Seen::default());
+        let sum: usize = cancellable(seen.clone(), || {
+            walk(OperationPhase::Analyzing, "objects", 0..1000usize)
+                .map(|n| n + walk(OperationPhase::Analyzing, "objects", 0..3usize).count())
+                .sum()
+        })
+        .unwrap();
+        assert_eq!(sum, 499_500 + 3000);
+        let counts = seen.0.lock().unwrap().clone();
+        assert_eq!(counts.first(), Some(&(0, 1000)));
+        assert_eq!(counts.last(), Some(&(1000, 1000)));
+        assert_eq!(counts.len(), 101);
+        assert!(counts.windows(2).all(|two| two[0].0 < two[1].0));
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use crate::operation::{stop_asked, until_stopped};
+use crate::operation::{stop_asked, until_stopped, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 use crate::{
     analysis::ProvenanceMarker,
@@ -175,7 +175,9 @@ fn trace_on_object_graph(
     }
 
     let mut found = false;
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", graph.object_count());
     while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
+        progress.step();
         if node == target_id {
             found = true;
             break;
@@ -195,6 +197,7 @@ fn trace_on_object_graph(
         }
     }
 
+    progress.finish();
     if !found {
         return None;
     }
@@ -382,7 +385,8 @@ pub fn find_all_gc_paths_in_graph(
     let mut truncated = false;
     let mut budget = request.max_paths;
 
-    for (idx, &instance_id) in until_stopped(instances.iter().enumerate()) {
+    let searches = walk(OperationPhase::Analyzing, "instances", instances.iter());
+    for (idx, &instance_id) in searches.enumerate() {
         if budget == 0 {
             truncated = true;
             break;
@@ -479,7 +483,9 @@ pub fn enumerate_gc_paths(
     let mut depths: HashMap<u64, usize> = root_ids.iter().map(|&r| (r, 0)).collect();
     let mut parents: ParentEdges = HashMap::new();
 
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", graph.object_count());
     while let Some(node) = queue.pop_front().filter(|_| !stop_asked()) {
+        progress.step();
         let depth = *depths.get(&node).unwrap_or(&0);
         if depth >= max_depth {
             continue;
@@ -509,6 +515,7 @@ pub fn enumerate_gc_paths(
         }
     }
 
+    progress.finish();
     if !visited.contains(&target_id) {
         return (Vec::new(), false);
     }

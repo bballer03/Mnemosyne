@@ -3131,6 +3131,8 @@ impl OperationObserver for StderrProgress {
             OperationPhase::BuildingGraph => "building the object graph",
             OperationPhase::ComputingDominators => "computing dominators",
             OperationPhase::Committing => "writing the index",
+            OperationPhase::Analyzing => "analyzing",
+            OperationPhase::Rendering => "writing rows",
             _ => return,
         };
         let percent = done.saturating_mul(100).checked_div(total).unwrap_or(100);

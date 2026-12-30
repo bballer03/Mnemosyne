@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Progress and cancel of a real parse (ledger P1-13). MAT prints a bar with no
-numbers, so there is nothing to compare: this checks Mnemosyne by itself.
+"""Progress and cancel of a real parse (ledger P1-13), and the progress of
+queries, analyses and path searches (P1-58). MAT prints a bar with no numbers,
+so there is nothing to compare: this checks Mnemosyne by itself.
 
     python3 scripts/parity/progress.py DUMP
 
-DUMP should take several seconds to parse. The release CLI is used
-($MNEMOSYNE_BIN overrides it).
+DUMP should take several seconds to parse. The release CLI and local server are
+used ($MNEMOSYNE_BIN and $MNEMOSYNE_WEB override them).
 """
 
 import json
@@ -15,10 +16,29 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"))
+WEB = Path(os.environ.get("MNEMOSYNE_WEB", REPO / "tauri/target/release/mnemosyne-web"))
+# (name, arguments after the dump, the stages of the work after the parse as
+# (stage, unit)).
+WORK = [
+    ("histogram", ["run", "DUMP", "histogram"], [("analyzing", "objects")]),
+    ("list_objects", ["run", "DUMP", "list_objects", "java.lang.String"],
+     [("rendering", "rows")]),
+    ("OQL", ["query", "DUMP", 'SELECT @toString FROM "java.lang.String"'],
+     [("analyzing", "objects"), ("rendering", "rows")]),
+    ("OQL union", ["run", "DUMP", "list_objects",
+                   'SELECT * FROM "java.lang.String"', 'SELECT * FROM "java.util.*"'],
+     [("rendering", "rows")]),
+    ("analyze", ["analyze", "DUMP", "--threads", "--strings", "--collections",
+                 "--classloaders", "--top-instances", "--by-referrer"],
+     [("analyzing", "steps")]),
+    ("gc-path by class", ["gc-path", "DUMP", "--by-class", "java.lang.Thread"],
+     [("analyzing", "instances")]),
+]
 PHASES = ["parsing", "building-graph", "computing-dominators", "committing"]
 
 
@@ -48,6 +68,7 @@ def finish(child, out):
 
 
 def check_events(events, size):
+    events = [e for e in events if e["phase"] in PHASES]
     seen = []
     for event in events:
         if event["phase"] not in seen:
@@ -63,6 +84,93 @@ def check_events(events, size):
         if phase == "parsing":
             assert total == size, f"parsing total {total}, file {size}"
             assert len(done) > 20, f"only {len(done)} events while reading"
+
+
+def check_walk(name, events, stages):
+    """The events with counts, after the parse's: in order, rising, to the total."""
+    events = [e for e in events
+              if e["phase"] in ("analyzing", "rendering") and e["total"] is not None]
+    seen = []
+    for event in events:
+        if (event["phase"], event["unit"]) not in seen:
+            seen.append((event["phase"], event["unit"]))
+    assert seen == stages, f"{name}: stages {seen}"
+    for phase, unit in stages:
+        mine = [e for e in events if e["phase"] == phase]
+        done, total = [e["completed"] for e in mine], mine[0]["total"]
+        assert all(e["total"] == total for e in mine), f"{name} {phase}: the total changed"
+        assert done == sorted(done), f"{name} {phase}: progress went back: {done}"
+        assert done[0] == 0, f"{name} {phase}: starts at {done[0]}"
+        assert done[-1] == total, f"{name} {phase}: ends at {done[-1]} of {total}"
+        assert len(mine) <= 102, f"{name} {phase}: {len(mine)} events"
+    print(f"ok   {name}: " + ", ".join(
+        f"{sum(e['phase'] == p for e in events)} events in {p} ({u})" for p, u in stages))
+
+
+def check_work(dump, work):
+    cache = work / "walks"
+    cache.mkdir()
+    env = dict(os.environ, MNEMOSYNE_PROGRESS="json", MNEMOSYNE_SNAPSHOT_DIR=str(cache))
+    for name, arguments, stages in WORK:
+        arguments = [str(dump) if a == "DUMP" else a for a in arguments]
+        run = subprocess.run([str(BIN), *arguments], env=env, capture_output=True, text=True)
+        assert run.returncode == 0, f"{name}: {run.stderr[-500:]}"
+        events = [e for e in map(event_of, run.stderr.splitlines()) if e]
+        check_walk(name, events, stages)
+
+
+def check_mcp(dump):
+    server = subprocess.Popen(
+        [str(BIN), "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True)
+    try:
+        request = {"id": 1, "method": "run_histogram",
+                   "params": {"heap_path": str(dump), "_meta": {"progressToken": 1}}}
+        server.stdin.write(json.dumps(request) + "\n")
+        server.stdin.flush()
+        events = []
+        for line in server.stdout:
+            message = json.loads(line)
+            if message.get("method") != "notifications/progress":
+                break
+            events.append(message["params"])
+        assert "result" in message, f"MCP: {str(message)[:300]}"
+        check_walk("MCP run_histogram", events, [("analyzing", "objects")])
+    finally:
+        server.terminate()
+        server.wait()
+
+
+def check_server(dump):
+    server = subprocess.Popen(
+        [str(WEB), str(dump), "--ui", str(REPO / "ui/dist")],
+        stdout=subprocess.PIPE, text=True)
+    try:
+        url, token = server.stdout.readline().strip().split("?token=")
+
+        def invoke(command, args):
+            request = urllib.request.Request(
+                f"{url}invoke/{command}", data=json.dumps(args).encode(),
+                headers={"x-mnemosyne-token": token})
+            with urllib.request.urlopen(request, timeout=900) as response:
+                return [json.loads(line) for line in response]
+
+        def context(number):
+            return {"workspaceId": "progress", "revision": 1, "operationId": f"op-{number}"}
+
+        source = invoke("pick_heap_file", {})[-1]["ok"]["sourceId"]
+        loaded = invoke("load_heap_from_source", {"sourceId": source, "context": context(0)})[-1]
+        assert "ok" in loaded, f"load: {loaded}"
+        lines = invoke("query_heap", {"input": {
+            "heapPath": str(dump), "query": 'SELECT @toString FROM "java.lang.String"',
+            "context": context(1)}})
+        assert "ok" in lines[-1], f"query_heap: {str(lines[-1])[:300]}"
+        events = [line["progress"] for line in lines if "progress" in line]
+        check_walk("server query_heap", events,
+                   [("analyzing", "objects"), ("rendering", "rows")])
+    finally:
+        server.terminate()
+        server.wait()
 
 
 def indexes(cache):
@@ -81,6 +189,9 @@ def main():
         assert code == 0, f"the whole run failed: {code}"
         check_events(events, dump.stat().st_size)
         print(f"ok   progress: {len(events)} events, {time.monotonic() - began:.1f} s")
+        check_work(dump, work)
+        check_mcp(dump)
+        check_server(dump)
 
         points = [
             ("parsing", lambda e: e["completed"] >= e["total"] * 0.3),

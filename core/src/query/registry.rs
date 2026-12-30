@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::{execute_query_statement, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
-use crate::operation::stop_asked;
+use crate::operation::{quiet, stop_asked, walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -870,6 +870,8 @@ fn object_set(
 ) -> Result<ObjectSet, String> {
     let mut numbers = Vec::new();
     let mut classes: HashSet<ClassId> = HashSet::new();
+    // Each select walks the heap: with several, their counts would go back.
+    let _scans = (values.len() > 1).then(quiet);
     for value in values {
         let value = value.trim();
         if let Some(hex) = value.strip_prefix("0x") {
@@ -1202,9 +1204,8 @@ impl<S: Snapshot> Rows for Source<'_, S> {
                 .take_while(|_| !stop_asked())
                 .for_each(&mut add),
             None => {
-                (0..snapshot.object_ids().0.len() as u32)
-                    .take_while(|_| !stop_asked())
-                    .for_each(&mut add);
+                let count = snapshot.object_ids().0.len() as u32;
+                walk(OperationPhase::Analyzing, "objects", 0..count).for_each(&mut add);
                 // A class still in the heap has a row even with no instances.
                 for class in snapshot.classes() {
                     if snapshot.number_of(class.class_obj_id).is_some() {
@@ -1237,9 +1238,7 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 
     fn list_objects(&self, set: &ObjectSet) -> Vec<Row> {
         let ids = self.snapshot.object_ids().0;
-        set.0
-            .iter()
-            .take_while(|_| !stop_asked())
+        walk(OperationPhase::Rendering, "rows", set.0.iter())
             .map(|&number| self.object_row(number, ids[number as usize]))
             .collect()
     }

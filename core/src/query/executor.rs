@@ -10,7 +10,7 @@ use crate::{
     graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
     hprof::DUMP_UNAVAILABLE,
     hprof::{field_types, ClassId, FieldValue, ObjectId},
-    operation::stop_asked,
+    operation::{quiet, stop_asked, until_stopped, walk, OperationPhase, Progress},
 };
 use regex::Regex;
 use std::cell::OnceCell;
@@ -194,8 +194,10 @@ fn execute_union_query(
     // `resolve_ids_bounded_by_own_limit` validates each side independently
     // (overview-mode feature gates included) before resolving it, so no
     // separate `validate_supported_query` call is needed here.
+    let scans = quiet();
     let left_ids = resolve_ids_bounded_by_own_limit(left, graph, derived, 0)?;
     let right_ids = resolve_ids_bounded_by_own_limit(right, graph, derived, 0)?;
+    drop(scans);
 
     let mut seen: HashSet<ObjectId> = HashSet::with_capacity(left_ids.len() + right_ids.len());
     let mut merged = Vec::with_capacity(left_ids.len() + right_ids.len());
@@ -387,10 +389,7 @@ fn finalize_query_result(
         SelectClause::Fields(fields) => fields,
         _ => &SELECT_ALL,
     };
-    for object_id in matched_ids {
-        if stop_asked() {
-            break;
-        }
+    for object_id in walk(OperationPhase::Rendering, "rows", matched_ids.into_iter()) {
         let (row, cut) = project_row(fields, graph, derived, object_id);
         if let Some(budget) = budget {
             bytes += row
@@ -599,10 +598,7 @@ fn execute_objects_projection(
     let mut rows = Vec::with_capacity(matched_ids.len());
     let mut seen_targets: HashSet<ObjectId> = HashSet::new();
 
-    for object_id in matched_ids {
-        if stop_asked() {
-            break;
-        }
+    for object_id in walk(OperationPhase::Rendering, "rows", matched_ids.into_iter()) {
         // Match MAT-style OBJECTS behavior: null and dangling refs do not emit a row.
         let Some(target_id) = resolve_objects_projection_target(field, graph, object_id)? else {
             continue;
@@ -870,10 +866,10 @@ fn resolve_class_pattern_candidates(
     let mut matching: HashMap<ClassId, bool> = HashMap::new();
     let mut ids = Vec::new();
 
-    for object in graph.objects() {
-        if stop_asked() {
-            break;
-        }
+    let count = graph.object_count();
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", count);
+    for object in until_stopped(graph.objects()) {
+        progress.step();
         let class_id = object.class_id();
         let matches = *matching.entry(class_id).or_insert_with(|| {
             patterns.iter().any(|pattern| {
@@ -885,6 +881,7 @@ fn resolve_class_pattern_candidates(
         }
         ids.push(object.id());
     }
+    progress.finish();
 
     Ok(ids)
 }

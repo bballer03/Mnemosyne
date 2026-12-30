@@ -18,7 +18,7 @@ use crate::{
         HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions, DUMP_UNAVAILABLE,
     },
     operation::{
-        NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
+        self, NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
     },
     plugin::{AnalyzerResult, PluginRegistry},
     snapshot::Snapshot,
@@ -344,15 +344,27 @@ fn assemble_graph_backed_analysis(
     request: &AnalyzeRequest,
     observer: &dyn OperationObserver,
 ) -> CoreResult<GraphBackedAssembly> {
-    ensure_not_cancelled(observer)?;
+    // Progress counts the sections below: none done before the first, all
+    // done after the last.
+    const SECTIONS: u64 = 11;
+    let started = Instant::now();
+    let _sections = operation::quiet();
+    let mut done = 0;
+    let mut step = || {
+        ensure_not_cancelled(observer)?;
+        operation::report_step(observer, OperationPhase::Analyzing, started, done, SECTIONS);
+        done += 1;
+        CoreResult::Ok(())
+    };
+    step()?;
     let graph_metrics = build_graph_metrics_from_dominator(dom, obj_graph);
-    ensure_not_cancelled(observer)?;
+    step()?;
     let graph_leaks = graph_backed_leaks(dom, obj_graph, &request.leak_options);
-    ensure_not_cancelled(observer)?;
+    step()?;
     let histogram = Some(build_histogram(obj_graph, request.histogram_group_by));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let unreachable = Some(obj_graph.unreachable().clone());
-    ensure_not_cancelled(observer)?;
+    step()?;
     // Thread names, strings, array contents and collection sizes are values.
     // Without them these sections would hold made-up names and zeros.
     let asks_values = request.enable_threads
@@ -362,14 +374,14 @@ fn assemble_graph_backed_analysis(
     let values = asks_values && obj_graph.values_available();
     let thread_report = (values && request.enable_threads)
         .then(|| inspect_threads(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let classloader_report = request
         .enable_classloaders
         .then(|| analyze_classloaders(obj_graph, Some(dom)));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let collection_report = (values && request.enable_collections)
         .then(|| inspect_collections(obj_graph, Some(dom), request.min_collection_capacity));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let string_report = (values && request.enable_strings).then(|| {
         analyze_strings(
             obj_graph,
@@ -378,18 +390,18 @@ fn assemble_graph_backed_analysis(
             request.min_duplicate_count,
         )
     });
-    ensure_not_cancelled(observer)?;
+    step()?;
     let array_report = (values && request.enable_duplicate_arrays)
         .then(|| analyze_duplicate_arrays(obj_graph, request.min_duplicate_count));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let top_instances = request
         .enable_top_instances
         .then(|| find_top_instances(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let referrer_report = request
         .enable_by_referrer
         .then(|| analyze_by_referrer(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
+    step()?;
     Ok((
         graph_metrics,
         graph_leaks,
