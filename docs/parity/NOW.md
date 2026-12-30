@@ -1,14 +1,18 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-16, P1-17, P1-18
+**Next three rows:** P1-17, P1-18, P1-34
 **Blocked:** none
 
 ## Last session
+- P1-16 verified: `Snapshot::outbounds`/`inbounds` are MAT's (class first, each once, no missing addresses); inbound arrays are built on first use in `object_table.rs` (Q64). Field names on both directions are not done. P1-48 is new (a class object's inbound list is huge). diff.py section "inbounds and outbounds".
+- Harness tests: `python3 scripts/tests/test_parity_diff.py`. Both diff.py modes with `--jobs 3` took under 30 minutes, one after the other.
+
+## Before that
 - P1-15 verified: `query` results with `@gcRootPath` are cut to a usable size (`PATH_END_OBJECTS`, `PATH_RESULT_BYTES` in query/executor.rs; `--full-paths`, Q63). The harness reads a cut path's length from its marker. UI 513, session 62, Rust 915, clippy (stable), fmt, harness tests pass.
 - P1-16 is next. It changes what inbounds and outbounds give; HARD (new inbound arrays): read its spec and P1-01-02-index.md first.
 - Both full diff.py modes, one after the other with `--jobs 3`, ran in under 20 minutes.

@@ -762,8 +762,8 @@ fn lookup_instance_field_type(
 /// Resolves an `outbounds(id)` / `inbounds(id)` / `dominators(id)` `FROM`
 /// source to its candidate object-id set (M15 Slice 15.C).
 ///
-/// `outbounds`/`inbounds` are the object's own references and
-/// `Snapshot::referrers` -- both return an empty `Vec` for an
+/// `outbounds`/`inbounds` are [`Snapshot::outbounds`] and
+/// [`Snapshot::inbounds`] -- both return an empty `Vec` for an
 /// unknown/nonexistent object id (no new "not found" error path), which
 /// keeps this consistent with how a `FROM <class-pattern>` matching zero
 /// classes already produces an empty-but-valid `QueryResult` rather than a
@@ -778,11 +778,8 @@ fn resolve_traversal_candidates(
     derived: &Derived,
 ) -> Result<Vec<ObjectId>, QueryError> {
     match traversal {
-        TraversalFunction::Outbounds(id) => Ok(graph
-            .object(id)
-            .map(|object| object.references().collect())
-            .unwrap_or_default()),
-        TraversalFunction::Inbounds(id) => Ok(graph.referrers(id)),
+        TraversalFunction::Outbounds(id) => Ok(graph.outbounds(id)),
+        TraversalFunction::Inbounds(id) => Ok(graph.inbounds(id)),
         TraversalFunction::Dominators(id) => match derived.dominator {
             Some(dom) => Ok(resolve_dominator_chain(dom, id, DOMINATOR_CHAIN_MAX_DEPTH)),
             None => Err(QueryError::feature_unavailable_in_overview_mode(

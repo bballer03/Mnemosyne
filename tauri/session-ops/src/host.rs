@@ -1179,9 +1179,8 @@ pub async fn get_references(
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
         let references = graph
-            .object(object_id_num)
+            .outbounds(object_id_num)
             .into_iter()
-            .flat_map(|object| object.references())
             .map(|id| build_reference_entry(&graph, id))
             .collect();
 
@@ -1203,7 +1202,7 @@ pub async fn get_referrers(
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
         let referrers = graph
-            .referrers(object_id_num)
+            .inbounds(object_id_num)
             .into_iter()
             .map(|id| build_reference_entry(&graph, id))
             .collect();

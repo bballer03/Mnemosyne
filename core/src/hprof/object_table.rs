@@ -9,7 +9,7 @@ use crate::snapshot::column::{self, Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// One object of the heap.
@@ -164,6 +164,16 @@ pub(crate) struct ObjectTable {
     /// The object number of each class in `class_ids`, once asked for.
     #[serde(skip)]
     class_objects: OnceLock<Vec<Option<u32>>>,
+    /// Who references each object, built when first asked for.
+    #[serde(skip)]
+    inbound: OnceLock<Inbound>,
+}
+
+/// The sources of object `n` are `sources[starts[n]..starts[n + 1]]`.
+#[derive(Debug, Clone)]
+struct Inbound {
+    starts: Vec<u32>,
+    sources: Vec<u32>,
 }
 
 /// A kind and its array length.
@@ -355,6 +365,59 @@ impl ObjectTable {
         classes[self.class_numbers[row] as usize]
     }
 
+    /// The objects that row `row` references, its class first, each once.
+    pub(crate) fn outbound(&self, row: usize) -> Vec<u32> {
+        let mut seen = HashSet::new();
+        self.class_object(row)
+            .into_iter()
+            .chain(self.target_numbers(row))
+            .filter(|&number| seen.insert(number))
+            .collect()
+    }
+
+    /// The rows that reference row `row`, each once, ascending: [`Self::outbound`]
+    /// turned around. One pass over all references on the first call.
+    pub(crate) fn inbound(&self, row: usize) -> &[u32] {
+        let inbound = self.inbound.get_or_init(|| self.invert());
+        &inbound.sources[inbound.starts[row] as usize..inbound.starts[row + 1] as usize]
+    }
+
+    fn invert(&self) -> Inbound {
+        let mut targets = Vec::new();
+        let mut each_pair = |visit: &mut dyn FnMut(u32, usize)| {
+            for source in 0..self.len() {
+                targets.clear();
+                targets.extend(self.class_object(source));
+                targets.extend(self.target_numbers(source));
+                targets.sort_unstable();
+                targets.dedup();
+                for &target in &targets {
+                    visit(source as u32, target as usize);
+                }
+            }
+        };
+        // Count into the place after each row, sum, then fill.
+        let mut counts = vec![0usize; self.len() + 1];
+        each_pair(&mut |_, target| counts[target + 1] += 1);
+        let mut total = 0;
+        let mut starts: Vec<u32> = counts
+            .into_iter()
+            .map(|count| {
+                total += count;
+                place(total)
+            })
+            .collect();
+        let mut sources = vec![0; total];
+        each_pair(&mut |source, target| {
+            sources[starts[target] as usize] = source;
+            starts[target] += 1;
+        });
+        // Each start is now its row's end, which is the next row's start.
+        starts.rotate_right(1);
+        starts[0] = 0;
+        Inbound { starts, sources }
+    }
+
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.ids.is_empty()
@@ -544,6 +607,7 @@ impl ObjectTable {
     ) {
         let references = self.open;
         self.class_objects.take();
+        self.inbound.take();
         self.ids.vec().push(id);
         let class = self.class_number(class_id);
         self.class_numbers.vec().push(class);
@@ -655,6 +719,7 @@ impl ObjectTable {
     /// Move the rows of every column that has one entry per object.
     fn move_rows(&mut self, rows: &Rows) {
         self.class_objects.take();
+        self.inbound.take();
         rows.apply(&mut self.ids);
         rows.apply(&mut self.class_numbers);
         rows.apply(&mut self.shallow_sizes);
@@ -918,6 +983,23 @@ mod tests {
         assert_eq!(references(10), [30, 99]);
         assert_eq!(references(30), [40]);
         assert_eq!(references(40), [10]);
+    }
+
+    #[test]
+    fn inbound_is_outbound_turned_around_with_each_pair_once() {
+        let mut table = ObjectTable::default();
+        add(&mut table, 10, &[20, 99, 20, 30]);
+        add(&mut table, 20, &[30]);
+        add(&mut table, 30, &[]);
+        // 40 is an instance of the class object 10; the class of the others
+        // has no object.
+        table.push(40, 10, 0, ObjectKind::Instance);
+        table.number_references();
+        assert_eq!(table.outbound(0), [1, 2]);
+        assert_eq!(table.outbound(3), [0]);
+        assert_eq!(table.inbound(0), [3]);
+        assert_eq!(table.inbound(1), [0]);
+        assert_eq!(table.inbound(2), [0, 1]);
     }
 
     fn add(table: &mut ObjectTable, id: ObjectId, references: &[ObjectId]) {

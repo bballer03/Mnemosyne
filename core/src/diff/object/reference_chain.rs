@@ -32,10 +32,7 @@ pub(crate) fn build_reference_chain(graph: &impl Snapshot, obj_id: ObjectId) -> 
             continue;
         }
 
-        let mut referrers = graph.referrers(current);
-        referrers.sort_unstable();
-
-        for referrer in referrers {
+        for referrer in graph.inbounds(current) {
             if seen.insert(referrer) {
                 let mut next_path = path.clone();
                 next_path.push(referrer);

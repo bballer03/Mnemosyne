@@ -58,8 +58,11 @@ pub trait Snapshot {
     fn reference_count(&self) -> usize;
     /// Every object's address, ascending. Shares the snapshot's array if it can.
     fn object_ids(&self) -> ObjectIds;
-    /// The objects whose fields or elements hold `id`. Scans every object.
-    fn referrers(&self, id: ObjectId) -> Vec<ObjectId>;
+    /// What `id` references, its class first, each once. References to
+    /// addresses that have no object are left out.
+    fn outbounds(&self, id: ObjectId) -> Vec<ObjectId>;
+    /// The objects that reference `id`, each once, in address order.
+    fn inbounds(&self, id: ObjectId) -> Vec<ObjectId>;
     /// Whether the dump can still be read. Field values and array contents are
     /// read from it; without it they come back empty.
     fn values_available(&self) -> bool;
@@ -163,8 +166,12 @@ impl Snapshot for ObjectGraph {
         ObjectIds(self.objects.id_column())
     }
 
-    fn referrers(&self, id: ObjectId) -> Vec<ObjectId> {
-        ObjectGraph::referrers(self, id)
+    fn outbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        ObjectGraph::outbounds(self, id)
+    }
+
+    fn inbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        ObjectGraph::inbounds(self, id)
     }
 
     fn values_available(&self) -> bool {

@@ -87,15 +87,14 @@ pub fn inspect_object(
         .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
-    let mut references_out_ids = object.references().collect::<Vec<_>>();
+    let mut references_out_ids = graph.outbounds(object_id);
     references_out_ids.sort_unstable();
     let references_out = references_out_ids
         .into_iter()
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
-    let mut referrers_in_ids = graph.referrers(object_id);
-    referrers_in_ids.sort_unstable();
+    let referrers_in_ids = graph.inbounds(object_id);
     let referrers_in = referrers_in_ids
         .into_iter()
         .map(|id| object_ref(graph, id_size, id))

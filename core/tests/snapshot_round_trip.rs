@@ -115,18 +115,9 @@ fn assert_identical_query_results(
                 .map(|o| o.references().collect::<Vec<_>>()),
             "get_references mismatch for id {id}"
         );
-        // `get_referrers` is recomputed live by scanning `ObjectGraph.objects`
-        // (a `HashMap`), whose iteration order is randomized per-instance and
-        // therefore differs between the original graph and the deserialized
-        // copy even though their contents are identical. Compare as sorted
-        // sets rather than ordered sequences -- order was never part of the
-        // method's contract.
-        let mut original_referrers = original_graph.referrers(id);
-        let mut loaded_referrers = loaded_graph.referrers(id);
-        original_referrers.sort_unstable();
-        loaded_referrers.sort_unstable();
         assert_eq!(
-            original_referrers, loaded_referrers,
+            original_graph.inbounds(id),
+            loaded_graph.inbounds(id),
             "get_referrers mismatch for id {id}"
         );
         assert_eq!(

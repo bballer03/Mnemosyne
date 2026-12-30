@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q64 (2026-12-30) Inbound arrays are built on first use, not at parse (P1-16)
+**Choice:** the first question about inbounds makes one pass over all
+references and keeps the arrays for the rest of the process (4 bytes per
+reference and per object). Nothing is added to the parse or to the cache file.
+The spec says "built once at parse", as MAT does. The object diff's field
+signature still counts fields and elements only, not the class.
+**Reason:** parse peak memory is within 4-16 MB of MAT's limit (P1-01), and
+building them took no measurable time on the 1 GB dump (`inspect` 2.5 s). To
+undo, call it from the parser.
+Answer:
+
 ## Q63 (2026-12-30) Long `@gcRootPath` results are cut by default; `--full-paths` (P1-15)
 **Choice:** in OQL results from `query`, MCP `query_heap` and the desktop, a
 path of more than 60 objects is written as its first and last 30 around

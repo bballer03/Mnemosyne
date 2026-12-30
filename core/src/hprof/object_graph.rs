@@ -535,15 +535,24 @@ impl ObjectGraph {
             })
     }
 
-    /// Returns all objects that reference the given object ID.
-    /// Note: this is O(n) over all objects. For frequent use,
-    /// an inverted index should be built separately.
-    pub(crate) fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
-        self.objects
-            .values()
-            .filter(|object| object.references().any(|id| id == target))
-            .map(|object| object.id)
-            .collect()
+    /// The objects `id` references, its class first, each once: MAT's outbound
+    /// references. Null fields and references to missing objects are left out.
+    pub(crate) fn outbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        self.objects.number_of(id).map_or_else(Vec::new, |number| {
+            let numbers = self.objects.outbound(number).into_iter();
+            numbers.map(|to| self.objects.ids()[to as usize]).collect()
+        })
+    }
+
+    /// The objects that reference `id`, each once, in address order: MAT's
+    /// inbound references. A class object's include its instances.
+    pub(crate) fn inbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        self.objects.number_of(id).map_or_else(Vec::new, |number| {
+            let numbers = self.objects.inbound(number).iter();
+            numbers
+                .map(|&from| self.objects.ids()[from as usize])
+                .collect()
+        })
     }
 
     /// Returns the total number of objects in the graph.

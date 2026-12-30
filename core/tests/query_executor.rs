@@ -2102,20 +2102,14 @@ fn outbounds_matches_direct_get_references_call() {
 }
 
 #[test]
-fn inbounds_matches_direct_get_referrers_call() {
+fn inbounds_lists_each_referrer_once() {
     let graph = build_outbounds_inbounds_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query("SELECT @objectId FROM inbounds(3)").expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
-    let mut expected: Vec<CellValue> = graph.referrers(3).into_iter().map(CellValue::Id).collect();
-    expected.sort_by_key(|cell| match cell {
-        CellValue::Id(id) => *id,
-        _ => unreachable!(),
-    });
     let actual: Vec<CellValue> = result.rows.into_iter().map(|row| row[0].clone()).collect();
-    assert_eq!(actual, expected);
     assert_eq!(actual, vec![CellValue::Id(1), CellValue::Id(4)]);
 }
 

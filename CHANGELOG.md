@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the query registry. Each query has a category.
 
 ### Changed
+- Inbound and outbound references (`inspect`, OQL `inbounds()`/`outbounds()`,
+  the desktop's reference lists, the object diff reference chain) are Eclipse
+  MAT's: they include the class object, list each object once and leave out
+  addresses with no object. Inbounds no longer scan the heap on every call.
 - Fixed: the desktop query console, explain and fix actions refused the loaded
   dump ("does not match requested heap"), because the UI names it by file name.
 - Field values and array contents are read from the dump file when asked, not

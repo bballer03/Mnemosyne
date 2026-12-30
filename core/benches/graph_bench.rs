@@ -22,7 +22,7 @@ fn graph_benches(c: &mut Criterion) {
     });
 
     c.bench_function("graph_get_referrers", |bench| {
-        bench.iter(|| graph.referrers(black_box(0x2000)))
+        bench.iter(|| graph.inbounds(black_box(0x2000)))
     });
 }
 

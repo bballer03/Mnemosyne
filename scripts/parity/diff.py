@@ -1133,6 +1133,54 @@ def diff_object_sets(dump, top_level):
     return rows
 
 
+def diff_references(dump, report, classes):
+    """[(object, MAT, ours)] for what `inspect` lists as pointing from and to some
+    objects and their classes, and for OQL's inbounds and outbounds of one."""
+    asked = [d["object_id"] for d in report["graph"]["dominators"][:3]]
+    asked += [e["object_id"] for e in report["referrer_report"]["entries"][:2]]
+    for name in ("java.lang.Object[]", "java.lang.Thread"):
+        if classes.get(name, (0, 0))[0]:
+            asked += [row[0] for row in mat_table(
+                dump, f"SELECT s.@objectAddress FROM {name} s")[:2]]
+    asked = {int(a, 0) for a in asked}
+    # The class object of each: its inbounds hold every instance.
+    asked |= {int(row[0]) for address in sorted(asked) for row in mat_table(
+        dump, f"SELECT classof(s).@objectAddress FROM OBJECTS {address:#x} s")}
+    asked = sorted(asked)
+    commands = [f'oql "SELECT x.@objectAddress FROM OBJECTS '
+                f'( SELECT OBJECTS {way}(s) FROM OBJECTS {address:#x} s ) x"'
+                for address in asked for way in ("outbounds", "inbounds")]
+    commands += [f'oql "SELECT outbounds(s).@length, inbounds(s).@length FROM OBJECTS {address:#x} s"'
+                 for address in asked]
+    pages = [mat_query(dump, command) for command in commands]
+    rows = []
+    out = dump.parent / "inspect.json"
+    for at, address in enumerate(asked):
+        run([str(BIN), "inspect", str(dump), "--object-id", hex(address), "--format", "json",
+             *KEEP_OURS], out)
+        text = out.read_text()
+        found = json.loads(text[text.index("{"):])
+        lengths = [int(v) for v in csv_rows(pages[2 * len(asked) + at])[0][:2]]
+        for way, key, page, length in (("outbounds", "references_out", pages[2 * at], lengths[0]),
+                                       ("inbounds", "referrers_in", pages[2 * at + 1], lengths[1])):
+            mat = sorted(int(row[0]) for row in csv_rows(page))
+            ours = sorted(int(ref["object_id"], 16) for ref in found[key])
+            if mat != ours or length != len(ours):
+                rows.append((f"{address:#x} {way}", (len(mat), length), len(ours)))
+    # OQL lists the same ones; the object with the most inbounds is enough.
+    address = int(report["referrer_report"]["entries"][0]["object_id"], 16)
+    for at, way in enumerate(("outbounds", "inbounds")):
+        run([str(BIN), "query", str(dump), f"SELECT @objectAddress FROM {way}({address})",
+             *KEEP_OURS], out)
+        ours = sorted(int(a, 16) for a in re.findall(r"^(0x[0-9A-F]+)\s*$", out.read_text(), re.M))
+        mat = sorted(int(row[0]) for row in mat_table(
+            dump, f"SELECT x.@objectAddress FROM OBJECTS ( SELECT OBJECTS {way}(s) "
+                  f"FROM OBJECTS {address:#x} s ) x"))
+        if mat != ours:
+            rows.append((f"oql {way}({address:#x})", len(mat), len(ours)))
+    return rows
+
+
 def diff_referrers(dump, report):
     """[(object, MAT, ours)]: the most referenced objects, how many objects
     reference each and the classes that do so most, as MAT's inbounds give them."""
@@ -1354,6 +1402,7 @@ def compare_dump(source, dump, show):
         ("leak records", None if no_graph else diff_leak_records(dump, report.get("leaks", []))),
         ("class loaders", None if no_graph else diff_loaders(dump, report)),
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
+        ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
         ("column operations", None if no_graph else diff_column_ops(dump)),
