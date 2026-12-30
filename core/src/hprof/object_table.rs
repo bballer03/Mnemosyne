@@ -794,10 +794,6 @@ impl ObjectTable {
         }
     }
 
-    pub(crate) fn id(&self, row: usize) -> ObjectId {
-        self.ids[row]
-    }
-
     pub(crate) fn kind(&self, row: usize) -> ObjectKind {
         unpack(self.kinds[row], self.lengths[row])
     }

@@ -317,7 +317,9 @@ fn parse_hprof_reader<R: Read>(
     step(1);
     classify_primitive_arrays(&mut state.graph);
     add_class_objects(&mut state.graph);
+    let t = Instant::now();
     set_shallow_sizes(&mut state, observer);
+    eprintln!("SHALLOW {:?}", t.elapsed());
     ensure_not_cancelled(observer)?;
     link_thread_locals(&mut state.graph);
     step(2);
@@ -1067,29 +1069,15 @@ fn set_shallow_sizes(state: &mut ParserState, observer: &dyn OperationObserver) 
         if row % 65_536 == 0 && observer.is_cancelled() {
             return;
         }
-        let id = state.graph.objects.id(row);
-        // A class object's size is that of its static fields.
-        if let Some(raw) = state.raw_classes.get(&id) {
-            let statics = raw.static_ref_count * reference + raw.static_primitive_bytes;
-            state
-                .graph
-                .objects
-                .set_shallow_size(row, statics.next_multiple_of(align));
-            continue;
-        }
-        let object = state
-            .graph
-            .objects
-            .get(&id)
-            .expect("an object of the table");
-        let size = match object.kind {
+        let objects = &state.graph.objects;
+        let size = match objects.kind(row) {
             // An instance of a class the dump does not describe: all that is
             // known is the length of its data.
             ObjectKind::Instance => instance_sizes
-                .get(&object.class_id)
+                .get(&objects.class_id(row))
                 .copied()
                 .unwrap_or_else(|| {
-                    (header + object.shallow_size)
+                    (header + objects.shallow_size(row))
                         .next_multiple_of(reference)
                         .next_multiple_of(align)
                 }),
@@ -1104,6 +1092,17 @@ fn set_shallow_sizes(state: &mut ParserState, observer: &dyn OperationObserver) 
             .next_multiple_of(align),
         };
         state.graph.objects.set_shallow_size(row, size);
+    }
+
+    // A class object's size is that of its static fields.
+    for (&class_id, raw) in &state.raw_classes {
+        if let Some(row) = state.graph.objects.number_of(class_id) {
+            let statics = raw.static_ref_count * reference + raw.static_primitive_bytes;
+            state
+                .graph
+                .objects
+                .set_shallow_size(row, statics.next_multiple_of(align));
+        }
     }
 }
 

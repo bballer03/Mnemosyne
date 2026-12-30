@@ -5,10 +5,13 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-55, P1-56, P1-48
+**Next three rows:** P1-56, P1-48, P1-57
 **Blocked:** none
 
 ## Last session
+- P1-55 verified: the parse sets shallow sizes by object number. `snapshot save` of the 1 GB dump still takes 11.2 s: new row P1-60. To time a full parse use `snapshot save` with a fresh HOME and XDG_CACHE_HOME (`parse` only reads the overview). Proof: target/p1-55/full.sh (20 dumps, both modes), Rust 924, clippy (stable), fmt. No output or UI changed.
+
+## Before that
 - P1-54 verified, narrowed (Q70): full-heap OQL with ids, classes or `@gcRootPath` answers in under 10 s on the 1 GB dump. P1-59 (`@toString`, four columns) is new. `GcRootPathIndex` works by object number. `query` alone takes no `UNION`: test that through `run <dump> list_objects "…;"`.
 - P1-55 is next.
 
