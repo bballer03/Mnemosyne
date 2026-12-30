@@ -73,7 +73,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        execute_query, open_row, parse_query, run_query, CellValue, Objects, QueryError, QUERIES,
+        execute_query, expand, open_row, parse_query, run_query, CellValue, Objects, QueryError,
+        QUERIES,
     },
     report::{
         cut_note,
@@ -375,6 +376,16 @@ struct RunArgs {
     /// List the objects that row N (from 1) of the result stands for.
     #[arg(long, value_name = "N")]
     row: Option<usize>,
+    /// Show the level under a row of a tree: one row number (from 1) per
+    /// level, such as `2,1`.
+    #[arg(long, value_name = "N,N", value_delimiter = ',')]
+    expand: Vec<usize>,
+    /// Skip this many rows.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    offset: usize,
+    /// Show at most this many rows, and say what comes after them.
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
     /// The query name, then its objects (class name patterns, addresses
     /// (0x…), OQL selects ending in `;`) and its flags. Options of `run`
     /// itself go before the query name.
@@ -1809,15 +1820,30 @@ fn handle_run(args: RunArgs) -> Result<()> {
     };
     let mut table =
         run_query(&args.command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+    table = expand(table, &args.expand, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     if let Some(number) = args.row {
         table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     }
     finish_spinner(&pb, "Query complete.");
 
-    println!("{} {}", bold_label("Columns:"), table.columns.join(", "));
+    let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    println!("{} {}", bold_label("Columns:"), names.join(", "));
     println!("{} {}", bold_label("Matched:"), table.rows.len());
-    for row in &table.rows {
+    let page = table.page(args.offset, args.limit.unwrap_or(usize::MAX));
+    for row in page.rows {
         println!("{}", format_query_row(&row.cells));
+    }
+    if page.more > 0 {
+        let totals: String = page
+            .more_totals
+            .iter()
+            .map(|(name, sum)| format!(", {name} {sum}"))
+            .collect();
+        println!(
+            "{} {} more rows{totals}",
+            bold_label("Not shown:"),
+            page.more
+        );
     }
     Ok(())
 }
@@ -3472,6 +3498,9 @@ fn format_query_row(row: &[CellValue]) -> String {
             CellValue::Int(value) => value.to_string(),
             CellValue::Bool(value) => value.to_string(),
             CellValue::Null => "null".into(),
+            CellValue::Share(part, whole) => {
+                format!("{:.2}%", *part as f64 * 100.0 / (*whole).max(1) as f64)
+            }
         })
         .collect::<Vec<_>>()
         .join(" | ")

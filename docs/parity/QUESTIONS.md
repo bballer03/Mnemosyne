@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q57 (2026-12-30) P1-08 split: table and tree now, other result kinds with their first query (P1-42)
+**Choice:** P1-08 is typed columns, paging and tree levels. Text, named-property
+and composite results are the new row P1-42: no query gives one yet. Visible
+changes: `run dominator_tree` and `run_dominator_tree` have a `retained_share`
+column; `run` gained `--expand`, `--offset` and `--limit` (default: every row,
+as before); MCP gained `offset` and `expand`, and its `columns` are now
+`{name, type, total}` objects instead of names.
+**Reason:** a result type nothing produces cannot be proved against MAT. To
+undo, revert the commit.
+Answer:
+
 ## Q56 (2026-12-30) One MCP tool per named query (P1-07)
 **Choice:** MCP gained `run_histogram`, `run_list_objects` and
 `run_dominator_tree`, made from the query registry, with a category and typed

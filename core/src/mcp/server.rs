@@ -21,7 +21,7 @@ use crate::{
         new_session_id, timestamp_now, top_leak_ids, McpSessionStore, PersistedAiSession,
         SessionAnalysisSnapshot, SessionConversationSnapshot, MCP_SESSION_VERSION,
     },
-    query::{execute_query, open_row, parse_query, run_query, Objects, QuerySpec, QUERIES},
+    query::{execute_query, expand, open_row, parse_query, run_query, Objects, QuerySpec, QUERIES},
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     snapshot::{SnapshotPayload, SnapshotStore},
     workflow::{WorkflowKind, WorkflowState, WorkflowStore},
@@ -1839,10 +1839,14 @@ fn query_tools() -> impl Iterator<Item = Value> {
         }));
         params.extend([
             json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for." }),
-            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_rows counts them all." }),
+            json!({ "name": "offset", "type": "number", "required": false, "default": 0, "description": "Rows to skip." }),
+            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return. total_rows counts them all; more says what comes after." }),
             snapshot_param(),
             keep_unreachable_param(),
         ]);
+        if query.tree {
+            params.push(json!({ "name": "expand", "type": "array<number>", "required": false, "description": "Show the level under a row of the tree: one row number (from 1) per level." }));
+        }
         json!({
             "name": format!("{QUERY_TOOL_PREFIX}{}", query.name),
             "category": query.category,
@@ -1864,6 +1868,8 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let mut keep_unreachable = false;
     let mut row = None;
     let mut limit = QUERY_ROW_LIMIT;
+    let mut offset = 0u64;
+    let mut path: Vec<usize> = Vec::new();
     let mut command = vec![query.name.to_string()];
     for (name, value) in params {
         match name.as_str() {
@@ -1872,6 +1878,8 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             "keep_unreachable" => keep_unreachable = serde_json::from_value(value)?,
             "row" => row = serde_json::from_value::<Option<usize>>(value)?,
             "limit" => limit = serde_json::from_value(value)?,
+            "offset" => offset = serde_json::from_value(value)?,
+            "expand" if query.tree => path = serde_json::from_value(value)?,
             "objects" if query.objects != Objects::None => {
                 let objects: Vec<String> = serde_json::from_value(value)?;
                 if let Some(flag) = objects.iter().find(|object| object.starts_with('-')) {
@@ -1908,16 +1916,33 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         (graph, dominator)
     };
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
+    table = expand(table, &path, &graph, &dominator).map_err(invalid)?;
     if let Some(number) = row {
         table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
     }
-    let rows: Vec<_> = table
-        .rows
-        .iter()
-        .take(usize::try_from(limit).unwrap_or(usize::MAX))
-        .map(|row| &row.cells)
-        .collect();
-    Ok(json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows }))
+    let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let page = table.page(count(offset), count(limit));
+    let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
+    let mut result =
+        json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
+    if page.more > 0 {
+        let mut more: serde_json::Map<String, Value> = page
+            .more_totals
+            .iter()
+            .map(|&(name, sum)| (name.to_string(), sum.into()))
+            .collect();
+        more.insert("rows".into(), page.more.into());
+        result["more"] = more.into();
+    }
+    if table.tree {
+        result["has_children"] = page
+            .rows
+            .iter()
+            .map(|row| table.has_children(&graph, &dominator, row))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    Ok(result)
 }
 
 async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Value> {

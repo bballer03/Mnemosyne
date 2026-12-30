@@ -194,6 +194,8 @@ pub enum CellValue {
     Int(i64),
     Bool(bool),
     Null,
+    /// A part of a whole, both kept as they are.
+    Share(u64, u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

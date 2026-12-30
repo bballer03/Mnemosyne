@@ -534,11 +534,21 @@ each tool's category, columns and parameters.
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
 selects ending in `;`; not for `run_dominator_tree`, required for
 `run_list_objects`); the query's flags as booleans; `row` (list the objects that
-row N of the result stands for); `limit` (default 100); `snapshot`;
-`keep_unreachable`. An unknown parameter is an error.
+row N of the result stands for); `offset` (default 0) and `limit` (default
+100); `expand` (`run_dominator_tree` only: show the level under a row, one row
+number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
+parameter is an error.
 
 The result is `{ "columns": [...], "total_rows": N, "rows": [[...]] }`, with
-cells as in `query_heap`. `total_rows` counts all rows, also those past `limit`.
+cells as in `query_heap`. A column is `{ "name", "type", "total" }`: `type` is
+`text`, `address`, `count`, `bytes` or `share` (a cell `{"Share": [part,
+whole]}`), and `total` says that rows can be added up. `total_rows` counts all
+rows. When rows come after the ones returned, `more` holds their number
+(`rows`) and the sums of their totalled columns. A tree result also has
+`has_children`, one boolean for each returned row.
+
+`mnemosyne run` takes the same as `--row`, `--expand 2,1`, `--offset` and
+`--limit`; without `--limit` it prints every row.
 
 ## `map_to_code`
 

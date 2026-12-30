@@ -2127,6 +2127,7 @@ fn query_cell_to_value(cell: CellValue, id_size: usize) -> Value {
         CellValue::Int(value) => Value::Number(value.into()),
         CellValue::Bool(value) => Value::Bool(value),
         CellValue::Null => Value::Null,
+        CellValue::Share(part, whole) => serde_json::json!([part, whole]),
     }
 }
 

@@ -836,14 +836,25 @@ def mat_tables(dump, commands):
     return [parse_histogram(pages[i]) for i in range(len(commands))]
 
 
-def our_rows(dump, arguments, row=None):
-    """The rows of `run`, after checking that the query's MCP tool gives the same."""
+def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None):
+    """The rows of `run`, after checking that the query's MCP tool gives the same.
+    A cut list ends with its "Not shown" line."""
     out = dump.parent / "query.txt"
     options = ["--row", str(row)] if row else []
+    if expand:
+        options += ["--expand", ",".join(map(str, expand))]
+    if offset:
+        options += ["--offset", str(offset)]
+    if limit is not None:
+        options += ["--limit", str(limit)]
     run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
     lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
     name, *values = arguments
-    params = {"heap_path": str(dump), "limit": 10 ** 9}
+    params = {"heap_path": str(dump), "limit": 10 ** 9 if limit is None else limit}
+    if expand:
+        params["expand"] = list(expand)
+    if offset:
+        params["offset"] = offset
     objects = [v for v in values if not v.startswith("-")]
     if objects:
         params["objects"] = objects
@@ -859,32 +870,98 @@ def our_rows(dump, arguments, row=None):
     if not answer.get("success"):
         raise ToolError(f"run_{name} failed: {answer}")
     result = answer["result"]
-    tool = [" | ".join(f"0x{v:08X}" if kind == "Id" else str(v)
-                       for cell in cells for kind, v in cell.items())
+    def shown(kind, v):
+        if kind == "Id":
+            return f"0x{v:08X}"
+        if kind == "Share":
+            return f"{v[0] * 100 / max(v[1], 1):.2f}%"
+        return str(v)
+
+    tool = [" | ".join(shown(kind, v) for cell in cells for kind, v in cell.items())
             for cells in result["rows"]]
+    more = result.get("more")
+    if more:
+        totals = "".join(f", {c['name']} {more[c['name']]}" for c in result["columns"] if c["total"])
+        tool.append(f"Not shown: {more['rows']} more rows{totals}")
     # A line of `run` can hold line breaks from a name, so compare the text.
-    if result["total_rows"] != len(tool) or "\n".join(tool).splitlines() != lines:
-        raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row}")
+    complete = not offset and limit is None
+    if (complete and result["total_rows"] != len(tool)) or "\n".join(tool).splitlines() != lines:
+        raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row} {expand}")
     return lines
 
 
 def diff_dominator_tree(dump):
     """[(address, MAT, ours)]: `run dominator_tree` lists the top level of MAT's
-    tree, with the same classes and sizes, largest retained first."""
-    expected = {}
+    tree, with the same classes, sizes and shares of the heap, largest retained
+    first. The levels under its rows hold what MAT says the object dominates,
+    and pages of a level add up to the whole level."""
+    expected, shares = {}, {}
     for row in csv_rows(mat_query(dump, "dominator_tree")):
         name, address = re.match(r"([\s\S]+?) @ (0x[0-9a-f]+)", row[0]).groups()
         # MAT labels an array with its length.
         expected[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(row[1]), int(row[2]))
-    ours = [line.split(" | ") for line in our_rows(dump, ["dominator_tree"])]
+        shares[int(address, 16)] = float(row[3])
+    lines = our_rows(dump, ["dominator_tree"])
+    ours = [line.split(" | ") for line in lines]
     actual = {int(a, 16): (name, int(shallow), int(retained))
-              for a, name, shallow, retained in ours}
+              for a, name, shallow, retained, _ in ours}
     rows = [(hex(a), expected.get(a), actual.get(a))
             for a in sorted(expected.keys() | actual.keys())
             if expected.get(a) != actual.get(a)]
     sizes = [int(line[3]) for line in ours]
     if len(ours) != len(actual) or sizes != sorted(sizes, reverse=True):
         rows.append(("rows", "each object once, largest retained first", len(ours)))
+    # MAT gives the share to five places; we print a percentage to two.
+    heap = sum(sizes)
+    for a, _, _, retained, share in ours:
+        mat = shares.get(int(a, 16))
+        if mat is None:
+            continue
+        exact = int(retained) / max(heap, 1)
+        if abs(exact - mat) > 0.0000051 or share != f"{int(retained) * 100 / max(heap, 1):.2f}%":
+            rows.append((f"{a} share", mat, share))
+
+    def under(address):
+        return {int(r[0]): (int(r[1]), int(r[2])) for r in csv_rows(mat_query(
+            dump, "oql \"SELECT x.@objectAddress, x.@usedHeapSize, x.@retainedHeapSize "
+            f"FROM OBJECTS ( SELECT OBJECTS dominators(s) FROM OBJECTS {hex(address)} s ) x\""))}
+
+    # The three largest rows that have rows under them, each followed one level
+    # further down its own largest child that has any.
+    paths = []
+    for number, line in enumerate(ours[:50], 1):
+        address = int(line[0], 16)
+        if int(line[3]) == int(line[2]):
+            continue
+        children = [c.split(" | ") for c in our_rows(dump, ["dominator_tree"], expand=(number,))]
+        paths.append(((number,), address, children))
+        for below, child in enumerate(children[:20], 1):
+            if int(child[3]) > int(child[2]):
+                paths.append(((number, below), int(child[0], 16), [c.split(" | ") for c in our_rows(
+                    dump, ["dominator_tree"], expand=(number, below))]))
+                break
+        if len(paths) >= 5:
+            break
+    for path, address, children in paths:
+        mat = under(address)
+        got = {int(a, 16): (int(shallow), int(retained)) for a, _, shallow, retained, _ in children}
+        order = [int(line[3]) for line in children]
+        if mat != got or len(got) != len(children) or order != sorted(order, reverse=True):
+            rows.append((f"children of {hex(address)} at {path}", len(mat), len(got)))
+
+    third = len(lines) // 3 + 1
+    paged = []
+    for offset in range(0, len(lines), third):
+        page = our_rows(dump, ["dominator_tree"], offset=offset, limit=third)
+        rest = ours[offset + third:]
+        if rest:
+            want = (f"Not shown: {len(rest)} more rows, shallow_size {sum(int(r[2]) for r in rest)}"
+                    f", retained_size {sum(int(r[3]) for r in rest)}")
+            if page.pop() != want:
+                rows.append((f"page at {offset}", want, "another summary"))
+        paged += page
+    if paged != lines:
+        rows.append(("pages", len(lines), len(paged)))
     return rows
 
 

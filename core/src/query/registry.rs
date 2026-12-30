@@ -1,11 +1,13 @@
 //! Named queries: each declares what it accepts, and every result row stands
 //! for a set of objects that another query can take.
 //!
-//! See docs/parity/specs/P1-07-query-registry.md and P1-06-object-set.md.
+//! See docs/parity/specs/P1-07-query-registry.md, P1-06-object-set.md and
+//! P1-08-result-types.md.
 
 use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
+use serde::Serialize;
 
 use super::{execute_query_statement, parse_query_statement, CellValue};
 use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
@@ -20,7 +22,9 @@ pub struct QuerySpec {
     pub help: &'static str,
     pub flags: &'static [FlagSpec],
     pub objects: Objects,
-    pub columns: &'static [&'static str],
+    pub columns: &'static [Column],
+    /// A row can be opened into the rows under it.
+    pub tree: bool,
     rows: fn(&dyn Rows, Option<&ObjectSet>) -> Vec<Row>,
 }
 
@@ -32,6 +36,31 @@ pub enum Objects {
     /// The whole heap when none are given.
     Optional,
     Required,
+}
+
+/// One column of a result. The cells stay raw values until shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Column {
+    pub name: &'static str,
+    #[serde(rename = "type")]
+    pub kind: ColumnKind,
+    /// The values of different rows can be added up.
+    pub total: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnKind {
+    Text,
+    Address,
+    Count,
+    Bytes,
+    /// A part of a whole, as [`CellValue::Share`].
+    Share,
+}
+
+const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
+    Column { name, kind, total }
 }
 
 /// An on/off argument.
@@ -68,7 +97,12 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count objects and their shallow size by class, for the whole heap or a set",
         flags: SET_FLAGS,
         objects: Objects::Optional,
-        columns: &["class", "objects", "shallow_size"],
+        columns: &[
+            column("class", ColumnKind::Text, false),
+            column("objects", ColumnKind::Count, true),
+            column("shallow_size", ColumnKind::Bytes, true),
+        ],
+        tree: false,
         rows: histogram,
     },
     QuerySpec {
@@ -78,6 +112,7 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: SET_FLAGS,
         objects: Objects::Required,
         columns: LIST_COLUMNS,
+        tree: false,
         rows: list_objects,
     },
     QuerySpec {
@@ -86,12 +121,29 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the objects no other object dominates, largest retained first",
         flags: &[],
         objects: Objects::None,
-        columns: LIST_COLUMNS,
+        columns: TREE_COLUMNS,
+        tree: true,
         rows: dominator_tree,
     },
 ];
 
-const LIST_COLUMNS: &[&str] = &["address", "class", "shallow_size", "retained_size"];
+/// The retained sizes of any set of objects overlap, so they have no total.
+const LIST_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
+/// The rows of one level of the tree retain different objects. `retained_share`
+/// is the retained size out of the whole heap's size.
+const TREE_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+];
 
 /// Objects by their number in the snapshot, ascending and without repeats.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,13 +176,64 @@ pub struct Row {
 
 /// The answer to one query.
 pub struct QueryTable {
-    pub columns: &'static [&'static str],
+    pub columns: &'static [Column],
+    pub tree: bool,
     pub rows: Vec<Row>,
     /// The set the query ran on; `None` is the whole heap.
     input: Option<ObjectSet>,
 }
 
+/// Some rows of a table, and what comes after them.
+pub struct Page<'a> {
+    pub rows: &'a [Row],
+    /// Rows after these.
+    pub more: usize,
+    /// The sums of the totalled columns over those `more` rows.
+    pub more_totals: Vec<(&'static str, i64)>,
+}
+
 impl QueryTable {
+    /// At most `limit` rows, after the first `offset`.
+    pub fn page(&self, offset: usize, limit: usize) -> Page<'_> {
+        let start = offset.min(self.rows.len());
+        let end = start.saturating_add(limit).min(self.rows.len());
+        let after = &self.rows[end..];
+        let more_totals = self
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| column.total && !after.is_empty())
+            .map(|(at, column)| {
+                let sum = after.iter().filter_map(|row| match row.cells[at] {
+                    CellValue::Int(value) => Some(value),
+                    _ => None,
+                });
+                (column.name, sum.sum())
+            })
+            .collect();
+        Page {
+            rows: &self.rows[start..end],
+            more: after.len(),
+            more_totals,
+        }
+    }
+
+    /// Whether `row` of a tree has rows under it.
+    pub fn has_children(
+        &self,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+        row: &Row,
+    ) -> bool {
+        match row.of {
+            RowOf::Object(number) if self.tree => {
+                let id = snapshot.object_ids().0[number as usize];
+                dominator.dominated_by(id).len() > 0
+            }
+            _ => false,
+        }
+    }
+
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
         match row.of {
@@ -158,9 +261,44 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
     };
     QueryTable {
         columns: LIST_COLUMNS,
+        tree: false,
         rows: source.list_objects(&set),
         input: Some(set),
     }
+}
+
+fn row_at(table: &QueryTable, number: usize) -> Result<&Row, String> {
+    number
+        .checked_sub(1)
+        .and_then(|at| table.rows.get(at))
+        .ok_or_else(|| format!("no row {number}: there are {}", table.rows.len()))
+}
+
+/// The level under a row of a tree. `path` holds one row number (from 1) for
+/// each level, starting at `table`; an empty path leaves the table as it is.
+pub fn expand(
+    mut table: QueryTable,
+    path: &[usize],
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+) -> Result<QueryTable, String> {
+    if !path.is_empty() && !table.tree {
+        return Err("this result is not a tree".to_string());
+    }
+    for &number in path {
+        let of = row_at(&table, number)?.of;
+        let source = Source {
+            snapshot,
+            dominator,
+        };
+        table.rows = match of {
+            RowOf::Object(parent) => {
+                source.dominator_level(snapshot.object_ids().0[parent as usize])
+            }
+            RowOf::Class(_) => Vec::new(),
+        };
+    }
+    Ok(table)
 }
 
 /// `list_objects` of what row `number` (from 1) of `table` stands for.
@@ -170,10 +308,7 @@ pub fn open_row(
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
-    let row = number
-        .checked_sub(1)
-        .and_then(|at| table.rows.get(at))
-        .ok_or_else(|| format!("no row {number}: there are {}", table.rows.len()))?;
+    let row = row_at(table, number)?;
     Ok(list_set(table.objects(snapshot, row), snapshot, dominator))
 }
 
@@ -234,6 +369,7 @@ pub fn run_query(
     };
     Ok(QueryTable {
         columns: query.columns,
+        tree: query.tree,
         rows: (query.rows)(&source, input.as_ref()),
         input,
     })
@@ -392,6 +528,27 @@ impl<S: Snapshot> Source<'_, S> {
     }
 }
 
+impl<S: Snapshot> Source<'_, S> {
+    /// The objects `parent` immediately dominates, as tree rows.
+    fn dominator_level(&self, parent: u64) -> Vec<Row> {
+        // The top level's retained sizes add up to the whole heap.
+        let heap: u64 = self
+            .dominator
+            .dominated_by(VIRTUAL_ROOT_ID)
+            .map(|id| self.dominator.retained_size(id))
+            .sum();
+        self.dominator
+            .dominated_by(parent)
+            .filter_map(|id| {
+                let mut row = self.object_row(self.snapshot.number_of(id)?, id);
+                let retained = self.dominator.retained_size(id);
+                row.cells.push(CellValue::Share(retained, heap));
+                Some(row)
+            })
+            .collect()
+    }
+}
+
 impl<S: Snapshot> Rows for Source<'_, S> {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row> {
         let snapshot = self.snapshot;
@@ -444,10 +601,7 @@ impl<S: Snapshot> Rows for Source<'_, S> {
     }
 
     fn dominator_tree(&self) -> Vec<Row> {
-        self.dominator
-            .dominated_by(VIRTUAL_ROOT_ID)
-            .filter_map(|id| Some(self.object_row(self.snapshot.number_of(id)?, id)))
-            .collect()
+        self.dominator_level(VIRTUAL_ROOT_ID)
     }
 }
 
