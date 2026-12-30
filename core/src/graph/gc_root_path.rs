@@ -1,3 +1,4 @@
+use crate::operation::stop_asked;
 use crate::snapshot::Snapshot;
 use std::collections::{hash_map::Entry, HashMap, VecDeque};
 
@@ -36,6 +37,9 @@ impl GcRootPathIndex {
         let mut queue = VecDeque::from(queue);
 
         while let Some(current) = queue.pop_front() {
+            if stop_asked() {
+                break;
+            }
             let Some(object) = graph.object(current) else {
                 continue;
             };

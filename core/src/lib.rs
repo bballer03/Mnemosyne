@@ -59,8 +59,8 @@ pub use hprof::{
 };
 pub use mapper::{CodeLocation, GitMetadata, MapToCodeRequest, SourceMapResult};
 pub use operation::{
-    observe_process, CancellationToken, NoopOperationObserver, OperationObserver, OperationPhase,
-    OperationProgressSnapshot,
+    cancellable, observe_process, CancellationToken, NoopOperationObserver, OperationObserver,
+    OperationPhase, OperationProgressSnapshot,
 };
 pub use plugin::{
     AnalyzerFinding, AnalyzerPlugin, AnalyzerResult, PluginRegistry, ReportFormatterPlugin,

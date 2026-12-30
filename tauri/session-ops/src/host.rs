@@ -31,6 +31,7 @@ use mnemosyne_core::{
         analyze_snapshot_from_graph_controlled, validate_leak_id, AnalyzeRequest, AnalyzeResponse,
         ObjectInspection,
     },
+    cancellable,
     diff::ObjectDiffReport,
     evaluate, focus_leaks, generate_ai_insights_async, parse_hprof_file_controlled,
     parse_hprof_file_with_options_controlled, parse_hprof_overview_file, propose_fix_with_config,
@@ -1234,8 +1235,13 @@ pub async fn query_heap(
     let result = spawn_blocking(move || -> Result<HeapQueryResult, String> {
         ensure_observer_not_cancelled(&background_observer)?;
         let query = parse_query(&input.query).map_err(|error| error.to_string())?;
-        let result =
-            execute_query(&query, &graph, Some(&dominator)).map_err(|error| error.to_string())?;
+        let run = || execute_query(&query, &graph, Some(&dominator));
+        let result = match background_observer.clone() {
+            Some(observer) => cancellable(observer, run)
+                .map_err(|_| structured_operation_cancelled_error())?,
+            None => run(),
+        }
+        .map_err(|error| error.to_string())?;
 
         let response = HeapQueryResult {
             note: result.cut_note(),
@@ -1244,11 +1250,14 @@ pub async fn query_heap(
                 .rows
                 .into_iter()
                 .map(|row| {
-                    row.into_iter()
+                    // A large result takes seconds to convert, too.
+                    ensure_observer_not_cancelled(&background_observer)?;
+                    Ok(row
+                        .into_iter()
                         .map(|cell| query_cell_to_value(cell, graph.identifier_size() as usize))
-                        .collect()
+                        .collect())
                 })
-                .collect(),
+                .collect::<Result<_, String>>()?,
         };
         ensure_observer_not_cancelled(&background_observer)?;
         Ok(response)

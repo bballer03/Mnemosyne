@@ -1,14 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: BUILD phase=1
 
 # Now
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-45, P1-46, P1-47
+**Next three rows:** P1-46 (with P1-51), P1-47, P1-52
 **Blocked:** none
 
 ## Last session
+- P1-45 verified, narrowed to cancel of an OQL query on desktop and local server (Q67). `operation::cancellable(observer, work)` around the work; long loops ask `stop_asked()` and break. Proof: `scripts/parity/cancel.py DUMP` (release mnemosyne-web: `cargo build --release --manifest-path tauri/Cargo.toml -p mnemosyne-desktop-session --bin mnemosyne-web`).
+- P1-46 and P1-51 go together: MCP cancel wraps the tool in `cancellable`; named queries need `stop_asked()` in registry.rs loops and `retained_set`.
+- New: P1-52 (analyses, query progress), P1-53 (.tmp files), P1-54 (OQL speed on the 1 GB dump).
+
+## Before that
 - P1-43 verified: `run histogram -by_superclass|-by_class_loader|-by_package` (Q66), tree rows in `RowOf::Group` (registry.rs). diff.py "grouped histograms". 20 dumps equal in both modes (target/p1-43/full.sh), Rust 921, clippy (stable), fmt, harness tests. No UI or existing output changed, so no UI suite.
 - P1-45 is next and is large (cancel inside every query): split it first, HARD. P1-41 and P1-42 still wait for a query that needs them.
 - diff.py runs dumps in threads: keep per-dump state out of module globals (`LAST`).

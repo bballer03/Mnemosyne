@@ -1,5 +1,6 @@
 //! Dependency-neutral progress observation and cooperative cancellation.
 
+use std::cell::RefCell;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
@@ -84,6 +85,43 @@ pub fn observe_process(observer: Box<dyn OperationObserver>) {
     let _ = PROCESS_OBSERVER.set(observer);
 }
 
+thread_local! {
+    static CANCEL: RefCell<Option<Arc<dyn OperationObserver>>> = const { RefCell::new(None) };
+}
+
+/// Run `work` so that its long loops stop once `observer` cancels, on this
+/// thread. A cancelled operation is an error: what `work` had made by then may
+/// be partial and is dropped.
+pub fn cancellable<T>(
+    observer: Arc<dyn OperationObserver>,
+    work: impl FnOnce() -> T,
+) -> Result<T, crate::CoreError> {
+    struct Restore(Option<Arc<dyn OperationObserver>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CANCEL.with(|cancel| *cancel.borrow_mut() = self.0.take());
+        }
+    }
+
+    let _restore = Restore(CANCEL.with(|cancel| cancel.borrow_mut().replace(observer.clone())));
+    let made = work();
+    if observer.is_cancelled() {
+        return Err(crate::CoreError::OperationCancelled);
+    }
+    Ok(made)
+}
+
+/// What a long loop asks to know whether to stop. Outside [`cancellable`] it is
+/// always false.
+pub(crate) fn stop_asked() -> bool {
+    CANCEL.with(|cancel| {
+        cancel
+            .borrow()
+            .as_ref()
+            .is_some_and(|observer| observer.is_cancelled())
+    })
+}
+
 /// Give an event to the operation's observer and to the process's.
 pub(crate) fn report(observer: &dyn OperationObserver, event: OperationProgressSnapshot) {
     if let Some(process) = PROCESS_OBSERVER.get() {
@@ -111,4 +149,41 @@ pub(crate) fn report_step(
             elapsed_ms: started.elapsed().as_millis() as u64,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Observer(CancellationToken);
+
+    impl OperationObserver for Observer {
+        fn progress(&self, _event: OperationProgressSnapshot) {}
+
+        fn is_cancelled(&self) -> bool {
+            self.0.is_cancelled()
+        }
+    }
+
+    #[test]
+    fn a_cancelled_operation_gives_no_result_and_stops_asking_afterwards() {
+        let token = CancellationToken::new();
+        let observer = Arc::new(Observer(token.clone()));
+        let done = cancellable(observer.clone(), || {
+            assert!(!stop_asked());
+            1
+        });
+        assert_eq!(done.ok(), Some(1));
+
+        let cancelled = cancellable(observer, || {
+            token.cancel();
+            assert!(stop_asked());
+            "partial"
+        });
+        assert!(matches!(
+            cancelled,
+            Err(crate::CoreError::OperationCancelled)
+        ));
+        assert!(!stop_asked());
+    }
 }

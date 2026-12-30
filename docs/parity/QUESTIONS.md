@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q67 (2026-12-30) P1-45 split again; the cancel handle belongs to the running thread
+**Choice:** P1-45 is now cancel of a query on the desktop and local server
+(the only hosts that can cancel one today). Named queries are P1-51, long
+analyses and query progress P1-52, stale .tmp index files P1-53. The handle is
+the existing observer, set for the thread by `operation::cancellable`; long
+loops ask `stop_asked()` and end early, and `cancellable` drops what was made.
+The spec says one handle "passed through the Snapshot API": it is not an
+argument of the Snapshot methods, so no signature changes.
+**Reason:** the row held four pieces, and passing a handle would change every
+query function and caller. Loops must run on the thread that called
+`cancellable`; all queries do. To undo, revert the commit.
+Answer:
+
 ## Q66 (2026-12-30) Histogram grouping is three flags (P1-43)
 **Choice:** `-by_superclass`, `-by_class_loader` and `-by_package` (MCP
 booleans), at most one, where MAT has `-groupBy`. The columns stay `class`,

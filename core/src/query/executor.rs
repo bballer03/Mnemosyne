@@ -10,6 +10,7 @@ use crate::{
     graph::{gc_root_path::GcRootPathIndex, DominatorTree, VIRTUAL_ROOT_ID},
     hprof::DUMP_UNAVAILABLE,
     hprof::{field_types, FieldValue, ObjectId},
+    operation::stop_asked,
 };
 use regex::Regex;
 use std::cell::OnceCell;
@@ -231,6 +232,9 @@ fn resolve_matched_ids_at_depth(
             let candidates = resolve_traversal_candidates(*traversal, graph, derived)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
+                if stop_asked() {
+                    break;
+                }
                 if graph.object(object_id).is_none() {
                     // Dangling reference in the source object's edge list;
                     // silently skip, consistent with OBJECTS projection's
@@ -252,6 +256,9 @@ fn resolve_matched_ids_at_depth(
             let candidates = resolve_subquery_candidates(inner, graph, derived, depth + 1)?;
             let mut ids = Vec::with_capacity(candidates.len());
             for object_id in candidates {
+                if stop_asked() {
+                    break;
+                }
                 if graph.object(object_id).is_none() {
                     continue;
                 }
@@ -366,6 +373,9 @@ fn finalize_query_result(
     let mut rows = Vec::new();
     let (mut bytes, mut paths_cut) = (0, 0);
     for object_id in matched_ids {
+        if stop_asked() {
+            break;
+        }
         let (row, cut) = project_row(select, graph, derived, object_id);
         if let Some(budget) = budget {
             bytes += row
@@ -575,6 +585,9 @@ fn execute_objects_projection(
     let mut seen_targets: HashSet<ObjectId> = HashSet::new();
 
     for object_id in matched_ids {
+        if stop_asked() {
+            break;
+        }
         // Match MAT-style OBJECTS behavior: null and dangling refs do not emit a row.
         let Some(target_id) = resolve_objects_projection_target(field, graph, object_id)? else {
             continue;
@@ -842,6 +855,9 @@ fn resolve_class_pattern_candidates(
 
     for pattern in patterns {
         for object in graph.objects() {
+            if stop_asked() {
+                break;
+            }
             let object_id = object.id();
             if seen.contains(&object_id) {
                 continue;
