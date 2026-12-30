@@ -1,7 +1,13 @@
 //! An array of numbers that is either built in memory or read from the mapped
 //! index file.
 
-use std::{ops::Deref, sync::Arc};
+use std::{
+    fs,
+    io::{self, BufWriter, Write},
+    ops::Deref,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bytemuck::Pod;
 use memmap2::Mmap;
@@ -89,5 +95,60 @@ impl<T: Pod> Stored for Column<T> {
             length: items.len(),
         };
         true
+    }
+}
+
+/// Where [`spill`] may put its file: the snapshot cache, which is on a disk. The
+/// temporary directory is often held in memory, so it is not used.
+pub(crate) fn spill_dir() -> Option<PathBuf> {
+    match std::env::var_os("MNEMOSYNE_SNAPSHOT_DIR") {
+        Some(dir) if !dir.is_empty() => Some(dir.into()),
+        _ => dirs::cache_dir().map(|dir| dir.join("mnemosyne")),
+    }
+}
+
+/// Move columns out of memory: write them to a file in `dir` that has no name,
+/// and map it, so that a page comes back only when it is read. The file goes
+/// when the last column does. On an error the columns stay as they were.
+pub(crate) fn spill<const N: usize>(dir: &Path, columns: [&mut dyn Stored; N]) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut writer = BufWriter::new(tempfile::tempfile_in(dir)?);
+    let mut sections = Vec::with_capacity(N);
+    let mut end = 0;
+    for column in &columns {
+        let bytes = column.bytes();
+        writer.write_all(bytes)?;
+        writer.write_all(&[0; 8][..bytes.len().next_multiple_of(8) - bytes.len()])?;
+        sections.push((end, bytes.len()));
+        end += bytes.len().next_multiple_of(8);
+    }
+    let file = writer.into_inner().map_err(|err| err.into_error())?;
+    // SAFETY: the file has no name and only this map holds it, so nothing
+    // changes it while it is mapped.
+    let map = Arc::new(unsafe { Mmap::map(&file)? });
+    for (column, (start, bytes)) in columns.into_iter().zip(sections) {
+        assert!(column.map(&map, start, bytes), "written above");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spilled_columns_hold_the_same_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut short: Column<u16> = vec![1, 2, 3].into();
+        let mut empty: Column<u64> = Column::default();
+        let mut long: Column<u64> = vec![u64::MAX, 7].into();
+
+        spill(dir.path(), [&mut short, &mut empty, &mut long]).unwrap();
+
+        assert!(matches!(short, Column::Mapped { .. }));
+        assert_eq!(*short, [1, 2, 3]);
+        assert!(empty.is_empty());
+        assert_eq!(*long, [u64::MAX, 7]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

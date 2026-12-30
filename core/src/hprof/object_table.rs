@@ -4,7 +4,7 @@
 //! data are a span of one shared array each.
 
 use super::{ClassId, ObjectId, ObjectKind};
-use crate::snapshot::column::{Column, Stored};
+use crate::snapshot::column::{self, Column, Stored};
 use bytemuck::Pod;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -179,6 +179,23 @@ fn unpack(kind: u16, length: u32) -> ObjectKind {
 }
 
 impl ObjectTable {
+    /// Move the columns that the dominator step does not read out of memory,
+    /// the largest thing held while it runs. They stay if that cannot be done.
+    pub(crate) fn spill(&mut self) {
+        let Some(dir) = column::spill_dir() else {
+            return;
+        };
+        let columns: [&mut dyn Stored; 4] = [
+            &mut self.ids,
+            &mut self.shallow_sizes,
+            &mut self.kinds,
+            &mut self.lengths,
+        ];
+        if let Err(err) = column::spill(&dir, columns) {
+            tracing::warn!("object columns stay in memory, {}: {err}", dir.display());
+        }
+    }
+
     /// Every column, in the order the index holds them.
     pub(crate) fn columns(&self) -> [&dyn Stored; 15] {
         [

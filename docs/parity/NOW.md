@@ -9,6 +9,13 @@ NEXT: BUILD phase=1 HARD
 **Blocked:** none
 
 ## Last session
+- P1-33 verified: addresses, shallow sizes, kinds and lengths are in a mapped scratch file (`column::spill`, Q48) during the dominator step. 1 GB dump, `leaks` peak 1717 to 1407 MB (MAT 1253).
+- Next, P1-01. `leaks` is 154 MB above MAT. The dominator step now peaks near 1380 MB and the parse near 1360 MB (`link_thread_locals`/`number_references`: references as u64 addresses next to the numbered ones; `handle_unreachable`: `remove_all` work arrays), so both need to shrink.
+- `analyze` peaks at 1765 MB after the dominator step, in the analyses; mapped columns are read back there. Probe that before changing anything.
+- Measure with target/p1-01/peak.py and HOME=$PWD/target/p1-01/home; target/p1-01/mnemosyne-before is the binary from before P1-33.
+- Full proof: `TMPDIR=$PWD/target/p1-01/tmp bash target/p1-01/proof.sh`, then cache.sh; about 15 minutes.
+
+## P1-32
 - P1-32 verified: the dominator computation uses three arrays fewer. 1 GB dump peak 2027 to 1717 MB for leaks, 1764 MB for analyze (MAT 1253), time the same.
 - Next, P1-01, about 460-510 MB above MAT. Peak is inside the dominator step, which starts at 808 MB of parsed graph. Largest thing left: class numbers, shallow sizes, kinds and lengths (378 MB) are not read by Lengauer-Tarjan; writing them to a file and mapping it before that step is layout B (Q39). `Column::Mapped` exists; untouched mapped pages cost nothing. The retained-size pass reads shallow sizes, but after the peak.
 - After that the parse sets the peak: `link_thread_locals`/`number_references` 1336 MB (references as u64 addresses next to the numbered ones), `handle_unreachable` 1362 MB (`remove_all` work arrays).

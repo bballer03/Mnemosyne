@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q48 (2026-12-30) Parsing now writes a scratch file in the cache directory (P1-33)
+**Choice:** P1-33 is split from P1-01. After a parse, the object addresses,
+shallow sizes, kinds and array lengths go to a file with no name in the snapshot
+cache directory (`MNEMOSYNE_SNAPSHOT_DIR`, else the user cache directory) and
+are mapped, so they take no memory in the dominator step. This also happens when
+the parse is not cached. If the file cannot be written, they stay in memory.
+`tempfile` became a runtime dependency of core.
+**Reason:** layout B (Q39). The temporary directory is often held in memory, so
+it is not used. To undo, remove the `spill` call in the parser.
+Answer:
+
 ## Q47 (2026-12-30) Dominator work arrays split from P1-01 (P1-32)
 **Choice:** P1-32 takes three arrays out of the dominator computation (done);
 P1-01 keeps the arrays on disk, the inbound arrays and the peak target. No
