@@ -368,7 +368,7 @@ def diff_root_kinds(dump):
         out = dump.parent / f"roots-{first}.txt"
         where = " OR ".join(f'@objectAddress = "0x{a:08X}"' for a in addresses[first:first + 500])
         run([str(BIN), "query", str(dump),
-             f'SELECT @objectAddress, @gcRootPath FROM "*" WHERE {where}', *KEEP_OURS], out)
+             f'SELECT @objectAddress, @gcRootPath FROM "*" WHERE {where}', "--full-paths", *KEEP_OURS], out)
         return re.findall(r"^(0x[0-9A-F]+) \| GcRoot/(.*)$", out.read_text(), re.M)
 
     with ThreadPoolExecutor(8) as pool:
@@ -397,7 +397,10 @@ def our_oql_path_length(dump, name, address):
     query = f'SELECT @gcRootPath FROM "{name}" WHERE @objectAddress = "0x{address:08X}"'
     out = subprocess.run([str(BIN), "query", str(dump), query, *KEEP_OURS], capture_output=True, text=True)
     found = re.search(r"^GcRoot/(.*)$", out.stdout, re.M)
-    return found[1].count(" -> ") if found else 0
+    if not found:
+        return 0
+    cut = re.search(r"\[\d+ of (\d+) objects omitted\]", found[1])  # a long path says its length
+    return int(cut[1]) if cut else found[1].count(" -> ")
 
 
 def deep_target(dump, classes):
@@ -408,7 +411,7 @@ def deep_target(dump, classes):
         query = f'oql "SELECT s.@objectAddress FROM DumpSet$Node s WHERE (s.id = {CHAIN_NODE})"'
         return "DumpSet$Node", int(csv_rows(mat_query(dump, query))[0][0])
     query = 'SELECT @objectAddress, @gcRootPath FROM "*"'
-    out = subprocess.run([str(BIN), "query", str(dump), query, *KEEP_OURS],
+    out = subprocess.run([str(BIN), "query", str(dump), query, "--full-paths", *KEEP_OURS],
                          capture_output=True, text=True, check=True)
     paths = [line for line in out.stdout.splitlines() if " | GcRoot/" in line]
     return "deepest", int(max(paths, key=lambda line: line.count(" -> ")).split()[0], 16)

@@ -75,8 +75,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        execute_query, expand, open_row, parse_query, run_query, Arrange, CellValue, Objects,
-        QueryError, QUERIES,
+        execute_query, execute_query_with_full_paths, expand, open_row, parse_query, run_query,
+        Arrange, CellValue, Objects, QueryError, QUERIES,
     },
     report::{
         cut_note,
@@ -370,6 +370,10 @@ struct InspectArgs {
 struct QueryArgs {
     heap: PathBuf,
     query: String,
+    /// Write every @gcRootPath whole and every row. By default long paths show
+    /// only their ends and rows stop at a total size; this can be gigabytes.
+    #[arg(long)]
+    full_paths: bool,
     #[command(flatten)]
     snapshot_flags: SnapshotFlags,
 }
@@ -1788,7 +1792,12 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         }
     };
     let query = parse_query(&args.query).map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    let result = match execute_query(&query, &graph, Some(&dominator)) {
+    let execute = if args.full_paths {
+        execute_query_with_full_paths
+    } else {
+        execute_query
+    };
+    let result = match execute(&query, &graph, Some(&dominator)) {
         Ok(result) => result,
         Err(err) => exit_query_with_error(err),
     };
@@ -1799,7 +1808,12 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
     for row in &result.rows {
         println!("{}", format_query_row(row));
     }
-    if result.truncated {
+    if let Some(note) = result.cut_note() {
+        println!(
+            "{} {note} --full-paths writes everything.",
+            bold_label("Note:")
+        );
+    } else if result.truncated {
         println!("{} result set truncated by LIMIT", bold_label("Note:"));
     }
 

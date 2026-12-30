@@ -5,10 +5,15 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-15, P1-16, P1-17
+**Next three rows:** P1-16, P1-17, P1-18
 **Blocked:** none
 
 ## Last session
+- P1-15 verified: `query` results with `@gcRootPath` are cut to a usable size (`PATH_END_OBJECTS`, `PATH_RESULT_BYTES` in query/executor.rs; `--full-paths`, Q63). The harness reads a cut path's length from its marker. UI 513, session 62, Rust 915, clippy (stable), fmt, harness tests pass.
+- P1-16 is next. It changes what inbounds and outbounds give; likely HARD enough to read its spec and P1-01-02-index.md first.
+- Both full diff.py modes, one after the other with `--jobs 3`, ran in under 20 minutes.
+
+## Before that
 - P1-14 verified: a `class_pattern` retained_size rule over several classes is the retained set of their instances, equal to MAT. `evaluate_with_graph` takes the graph; `evaluate` still works without one (then "not available"). diff.py `PATTERNS`.
 - A background command that ends with `&` inside braces can lose its exit status: use run_in_background for long diff runs.
 - P1-15 is next.

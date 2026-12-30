@@ -853,6 +853,7 @@ Other query notes:
 - single-quoted string literals now work alongside double-quoted ones
 - `OBJECTS` is intentionally single-hop only in the shipped surface
 - `SELECT @gcRootPath` returns `Null` for matched objects that are unreachable from any GC root
+- A path of more than 60 objects is written as its first and last 30 around `[K of N objects omitted]`, and a result holding paths stops taking rows at about 6 MB of text; a `Note:` says what was left out. `--full-paths` writes everything.
 - M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md)
 
 Expected output pattern:

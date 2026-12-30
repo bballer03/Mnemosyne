@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q63 (2026-12-30) Long `@gcRootPath` results are cut by default; `--full-paths` (P1-15)
+**Choice:** in OQL results from `query`, MCP `query_heap` and the desktop, a
+path of more than 60 objects is written as its first and last 30 around
+`[K of N objects omitted]`, and a result with a path column stops taking rows at
+6 MB of cell text. CLI and UI print a note; JSON has `total_matched`,
+`truncated` and the new `paths_cut`. Paths of 60 objects or fewer are
+unchanged. New CLI flag `query --full-paths` writes everything; MCP and the
+desktop have no such option (`find_gc_path` gives one path whole). `WHERE` still
+matches against the whole path.
+**Reason:** `SELECT @gcRootPath FROM "*"` printed 3.2 GB. To undo, revert the
+commit.
+Answer:
+
 ## Q62 (2026-12-30) P1-13 split; `MNEMOSYNE_PROGRESS=json` for machine-readable progress
 **Choice:** P1-13 is now progress and Ctrl-C for a parse from the CLI. Queries
 are P1-45, MCP P1-46, the UI P1-47. The spinner on a terminal says the stage

@@ -185,6 +185,34 @@ pub struct QueryResult {
     pub rows: Vec<Vec<CellValue>>,
     pub total_matched: usize,
     pub truncated: bool,
+    /// Rows holding a `@gcRootPath` of which only the two ends are written.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub paths_cut: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+impl QueryResult {
+    /// What was left out to keep GC root paths a usable size, if anything.
+    pub fn cut_note(&self) -> Option<String> {
+        let mut note = Vec::new();
+        if self.rows.len() < self.total_matched {
+            note.push(format!(
+                "showing {} of {} rows.",
+                self.rows.len(),
+                self.total_matched
+            ));
+        }
+        if self.paths_cut > 0 {
+            note.push(format!(
+                "{} of the paths shown leave out their middle objects.",
+                self.paths_cut
+            ));
+        }
+        (!note.is_empty()).then(|| note.join(" "))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ mod registry;
 mod synth;
 mod types;
 
-pub use executor::{execute_query, execute_query_statement};
+pub use executor::{execute_query, execute_query_statement, execute_query_with_full_paths};
 pub use parser::{parse_query, parse_query_statement};
 pub use registry::{
     expand, open_row, run_query, Arrange, Column, ColumnKind, FlagSpec, ObjectSet, Objects, Page,

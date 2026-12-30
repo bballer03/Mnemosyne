@@ -56,6 +56,7 @@ describe("QueryConsolePanel", () => {
         return {
           columns: ["object_id"],
           rows: [["0x2a"]],
+          note: "showing 1 of 2 rows.",
         };
       },
     };
@@ -69,6 +70,7 @@ describe("QueryConsolePanel", () => {
 
     expect(calls).toEqual([{ heapPath: "fixture.hprof", query: "SELECT class_name LIMIT 5" }]);
     expect(await panel.findByText(/0x2a/i)).toBeInTheDocument();
+    expect(panel.getByText("showing 1 of 2 rows.")).toBeInTheDocument();
   });
 
   it("renders bridge errors after a failed query run", async () => {

@@ -252,5 +252,34 @@ mod tests {
             panic!("no path: {:?}", result.rows);
         };
         assert_eq!(path.split(" -> ").count(), 1 + 44);
+        assert_eq!(result.paths_cut, 0);
+    }
+
+    #[test]
+    fn a_query_cuts_the_middle_of_a_long_path_unless_asked_for_all_of_it() {
+        let mut graph = synthetic_graph();
+        graph.change_object(3, |object| object.references.push(5000));
+        for id in 5000..5100 {
+            add_object(&mut graph, id, 0x300, 24, &[id + 1]);
+        }
+        add_object(&mut graph, 5100, 0x500, 32, &[]);
+        let dom = crate::graph::build_dominator_tree(&graph);
+        let query = crate::query::parse_query(
+            "SELECT @gcRootPath FROM \"com.example.Unreachable\" WHERE @objectAddress = \"0x000013EC\"",
+        )
+        .unwrap();
+        let text = |result: &crate::query::QueryResult| match &result.rows[0][0] {
+            crate::query::CellValue::Str(path) => path.clone(),
+            other => panic!("no path: {other:?}"),
+        };
+
+        let cut = crate::query::execute_query(&query, &graph, Some(&dom)).unwrap();
+        let full = crate::query::execute_query_with_full_paths(&query, &graph, Some(&dom)).unwrap();
+
+        assert_eq!(text(&full).split(" -> ").count(), 1 + 104);
+        assert!(text(&cut).contains(" -> [44 of 104 objects omitted] -> "));
+        assert_eq!(text(&cut).split(" -> ").count(), 1 + 60 + 1);
+        assert_eq!((cut.paths_cut, full.paths_cut), (1, 0));
+        assert!(cut.cut_note().is_some() && full.cut_note().is_none());
     }
 }

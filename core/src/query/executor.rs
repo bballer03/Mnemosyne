@@ -50,7 +50,15 @@ const TO_STRING_OVERVIEW_HINT: &str =
 
 /// What a query computes from the graph: the dominator tree, when there is one,
 /// and the GC root paths, built the first time a row asks for one.
+/// Objects written at each end of a `@gcRootPath` too long to write whole.
+const PATH_END_OBJECTS: usize = 30;
+/// Cell text a result with a `@gcRootPath` column may hold before it stops
+/// taking rows.
+const PATH_RESULT_BYTES: usize = 6 * 1024 * 1024;
+
 struct Derived<'a> {
+    /// Write every GC root path and every row, whatever the size.
+    full_paths: bool,
     dominator: Option<&'a DominatorTree>,
     gc_root_paths: OnceCell<GcRootPathIndex>,
 }
@@ -58,18 +66,39 @@ struct Derived<'a> {
 impl<'a> Derived<'a> {
     fn new(dominator: Option<&'a DominatorTree>) -> Self {
         Self {
+            full_paths: false,
             dominator,
             gc_root_paths: OnceCell::new(),
         }
     }
 }
 
+/// Runs a query. A result holding `@gcRootPath` is kept to a usable size: long
+/// paths are written as their two ends and rows stop at a total size.
 pub fn execute_query(
     query: &Query,
     graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
 ) -> Result<QueryResult, QueryError> {
-    let derived = &Derived::new(dominator);
+    execute(query, graph, &Derived::new(dominator))
+}
+
+/// Like [`execute_query`], with every path and row written whole.
+pub fn execute_query_with_full_paths(
+    query: &Query,
+    graph: &impl Snapshot,
+    dominator: Option<&DominatorTree>,
+) -> Result<QueryResult, QueryError> {
+    let mut derived = Derived::new(dominator);
+    derived.full_paths = true;
+    execute(query, graph, &derived)
+}
+
+fn execute(
+    query: &Query,
+    graph: &impl Snapshot,
+    derived: &Derived,
+) -> Result<QueryResult, QueryError> {
     validate_supported_query(query, derived)?;
     if query_reads_values(query) && !graph.values_available() {
         return Err(QueryError::Unsupported(DUMP_UNAVAILABLE.to_string()));
@@ -330,16 +359,37 @@ fn finalize_query_result(
         matched_ids.truncate(limit);
     }
 
-    let mut rows = Vec::with_capacity(matched_ids.len());
+    let budget = (!derived.full_paths
+        && select_references_built_in(select, BuiltInField::GcRootPath))
+    .then_some(PATH_RESULT_BYTES);
+    let total_matched = matched_ids.len();
+    let mut rows = Vec::new();
+    let (mut bytes, mut paths_cut) = (0, 0);
     for object_id in matched_ids {
-        rows.push(project_row(select, graph, derived, object_id));
+        let (row, cut) = project_row(select, graph, derived, object_id);
+        if let Some(budget) = budget {
+            bytes += row
+                .iter()
+                .map(|cell| match cell {
+                    CellValue::Str(text) => text.len(),
+                    _ => 16,
+                })
+                .sum::<usize>();
+            if bytes > budget {
+                break;
+            }
+        }
+        paths_cut += usize::from(cut);
+        rows.push(row);
     }
 
     Ok(QueryResult {
         columns,
+        truncated: rows.len() < total_matched
+            || limit.is_some_and(|limit| total_before_limit > limit),
         rows,
-        total_matched: total_before_limit.min(limit.unwrap_or(total_before_limit)),
-        truncated: limit.is_some_and(|limit| total_before_limit > limit),
+        total_matched,
+        paths_cut,
     })
 }
 
@@ -536,12 +586,7 @@ fn execute_objects_projection(
             continue;
         }
 
-        rows.push(project_row(
-            &SelectClause::All,
-            graph,
-            &Derived::new(None),
-            target_id,
-        ));
+        rows.push(project_row(&SelectClause::All, graph, &Derived::new(None), target_id).0);
     }
 
     let total_before_limit = rows.len();
@@ -554,6 +599,7 @@ fn execute_objects_projection(
         rows,
         total_matched: total_before_limit.min(limit.unwrap_or(total_before_limit)),
         truncated: limit.is_some_and(|limit| total_before_limit > limit),
+        paths_cut: 0,
     })
 }
 
@@ -990,7 +1036,7 @@ fn resolve_field_value(
         }
         FieldRef::BuiltIn(BuiltInField::ToString) => synth_to_string(graph, object_id),
         FieldRef::BuiltIn(BuiltInField::GcRootPath) => {
-            resolve_gc_root_path_value(graph, derived, object_id)
+            resolve_gc_root_path_value(graph, derived, object_id, None).0
         }
         FieldRef::InstanceField(name) => resolve_instance_field_value(object, name, graph),
     }
@@ -1000,23 +1046,32 @@ fn resolve_gc_root_path_value(
     graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
-) -> CellValue {
+    end_objects: Option<usize>,
+) -> (CellValue, bool) {
     let paths = derived
         .gc_root_paths
         .get_or_init(|| GcRootPathIndex::new(graph));
     let Some(path) = paths.shortest_gc_root_path(object_id, usize::MAX) else {
-        return CellValue::Null;
+        return (CellValue::Null, false);
     };
 
-    let mut frames = Vec::with_capacity(path.frames.len() + 1);
-    frames.push(format!("GcRoot/{:?}", path.root_kind));
-    frames.extend(
-        path.frames
-            .into_iter()
-            .map(|frame_id| gc_root_path_class_name(graph, frame_id)),
-    );
+    let length = path.frames.len();
+    let cut = end_objects.filter(|ends| length > 2 * ends);
+    let name = |frame_id: &ObjectId| gc_root_path_class_name(graph, *frame_id);
+    let mut frames = vec![format!("GcRoot/{:?}", path.root_kind)];
+    match cut {
+        Some(ends) => {
+            frames.extend(path.frames[..ends].iter().map(name));
+            frames.push(format!(
+                "[{} of {length} objects omitted]",
+                length - 2 * ends
+            ));
+            frames.extend(path.frames[length - ends..].iter().map(name));
+        }
+        None => frames.extend(path.frames.iter().map(name)),
+    }
 
-    CellValue::Str(frames.join(" -> "))
+    (CellValue::Str(frames.join(" -> ")), cut.is_some())
 }
 
 fn gc_root_path_class_name(graph: &impl Snapshot, object_id: ObjectId) -> String {
@@ -1222,7 +1277,7 @@ fn project_row(
     graph: &impl Snapshot,
     derived: &Derived,
     object_id: ObjectId,
-) -> Vec<CellValue> {
+) -> (Vec<CellValue>, bool) {
     let fields: Vec<FieldRef> = match select {
         SelectClause::All => vec![
             FieldRef::BuiltIn(BuiltInField::ObjectId),
@@ -1235,8 +1290,19 @@ fn project_row(
         ],
     };
 
-    fields
+    let mut cut = false;
+    let row = fields
         .iter()
-        .map(|field| resolve_field_value(field, graph, derived, object_id))
-        .collect()
+        .map(|field| match field {
+            FieldRef::BuiltIn(BuiltInField::GcRootPath) => {
+                let ends = (!derived.full_paths).then_some(PATH_END_OBJECTS);
+                let (value, shortened) =
+                    resolve_gc_root_path_value(graph, derived, object_id, ends);
+                cut |= shortened;
+                value
+            }
+            _ => resolve_field_value(field, graph, derived, object_id),
+        })
+        .collect();
+    (row, cut)
 }

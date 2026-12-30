@@ -170,6 +170,7 @@ export function NaturalLanguageInputBar({ heapPath }: NaturalLanguageInputBarPro
 
       {outcome.kind === "query-result" ? (
         <div style={{ overflowX: "auto" }}>
+          {outcome.data.note ? <p role="status">{outcome.data.note}</p> : null}
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ textAlign: "left", color: "#94a3b8" }}>

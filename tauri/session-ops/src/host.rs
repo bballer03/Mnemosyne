@@ -913,6 +913,9 @@ pub struct HeapQueryInput {
 pub struct HeapQueryResult {
     columns: Vec<String>,
     rows: Vec<Vec<Value>>,
+    /// What was left out to keep GC root paths a usable size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1236,6 +1239,7 @@ pub async fn query_heap(
             execute_query(&query, &graph, Some(&dominator)).map_err(|error| error.to_string())?;
 
         let response = HeapQueryResult {
+            note: result.cut_note(),
             columns: result.columns,
             rows: result
                 .rows
