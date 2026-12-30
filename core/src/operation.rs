@@ -1,6 +1,8 @@
 //! Dependency-neutral progress observation and cooperative cancellation.
 
 use std::cell::RefCell;
+use std::future::{poll_fn, Future};
+use std::pin::pin;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
@@ -121,15 +123,40 @@ pub fn cancellable<T>(
     observer: Arc<dyn OperationObserver>,
     work: impl FnOnce() -> T,
 ) -> Result<T, crate::CoreError> {
-    struct Restore(Option<Arc<dyn OperationObserver>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CANCEL.with(|cancel| *cancel.borrow_mut() = self.0.take());
-        }
-    }
-
-    let _restore = Restore(CANCEL.with(|cancel| cancel.borrow_mut().replace(observer.clone())));
+    let restore = watch(observer.clone());
     let made = work();
+    drop(restore);
+    finished(&*observer, made)
+}
+
+/// [`cancellable`] for a future, on whichever threads it is polled.
+pub async fn cancellable_future<T>(
+    observer: Arc<dyn OperationObserver>,
+    work: impl Future<Output = T>,
+) -> Result<T, crate::CoreError> {
+    let mut work = pin!(work);
+    let made = poll_fn(|context| {
+        let _restore = watch(observer.clone());
+        work.as_mut().poll(context)
+    })
+    .await;
+    finished(&*observer, made)
+}
+
+/// Puts back the thread's observer of before.
+struct Restore(Option<Arc<dyn OperationObserver>>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        CANCEL.with(|cancel| *cancel.borrow_mut() = self.0.take());
+    }
+}
+
+fn watch(observer: Arc<dyn OperationObserver>) -> Restore {
+    Restore(CANCEL.with(|cancel| cancel.borrow_mut().replace(observer)))
+}
+
+fn finished<T>(observer: &dyn OperationObserver, made: T) -> Result<T, crate::CoreError> {
     if observer.is_cancelled() {
         return Err(crate::CoreError::OperationCancelled);
     }
@@ -145,6 +172,12 @@ pub(crate) fn stop_asked() -> bool {
             .as_ref()
             .is_some_and(|observer| observer.is_cancelled())
     })
+}
+
+/// `items` until a cancel: what a long walk goes over. The walk's result is
+/// then partial, and [`cancellable`] drops it.
+pub(crate) fn until_stopped<T>(items: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+    items.take_while(|_| !stop_asked())
 }
 
 /// Give an event to the operation's observer and to the process's.
@@ -205,6 +238,24 @@ mod tests {
             assert!(stop_asked());
             "partial"
         });
+        assert!(matches!(
+            cancelled,
+            Err(crate::CoreError::OperationCancelled)
+        ));
+        assert!(!stop_asked());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_future_gives_no_result() {
+        let token = CancellationToken::new();
+        let observer = Arc::new(Observer(token.clone()));
+        let cancelled = cancellable_future(observer, async {
+            tokio::task::yield_now().await;
+            token.cancel();
+            assert!(stop_asked());
+            until_stopped(0..3).count()
+        })
+        .await;
         assert!(matches!(
             cancelled,
             Err(crate::CoreError::OperationCancelled)

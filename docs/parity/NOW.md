@@ -5,12 +5,16 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-52, P1-53, P1-54
+**Next three rows:** P1-53, P1-54, P1-55
 **Blocked:** none
 
 ## Last session
+- P1-52 verified, narrowed to the analyses of `analyze` and of a UI open (Q69); P1-57 (other long operations) and P1-58 (progress) are new. A long walk goes through `operation::until_stopped`; an async caller that can cancel uses `cancellable_future`. Proof: `scripts/parity/cancel.py` on the 1 GB dump (about 6 minutes), target/p1-52/full.sh, Rust 923, session 62, clippy (stable), harness, UI.
+- `analyze` with every section takes 23 s on the 1 GB dump from the cache (over 10 s; 23.0 before this row).
+
+## Before that
 - P1-47 verified: the UI already showed progress and cancelled; a cancel now reads "Cancelled." (`formatHostError`; `invokeOrThrow` keeps the code) and draws no bar. Third browser test needs BIG (1 GB) and BIG_OBJECTS=27,027,185; run all three with target/p1-47/all.sh.
-- P1-52 is next: the analyses of an open take 2.7 s to stop (target/p1-47/stages.py). P1-56 is new.
+- P1-56 is new.
 
 ## Before that
 - P1-46 and P1-51 verified: MCP takes `_meta.progressToken` and `notifications/cancelled` (Q68, docs/api.md). stdin is read on its own thread; each tool runs in `cancellable` on a blocking thread. `NoopOperationObserver` now follows the thread's observer, so unobserved parses report and stop. `build_dominator_tree` never cancels (callers cannot take it): use the controlled one to stop. Proof: `scripts/parity/cancel.py` on the 1 GB dump (server and MCP, about 4 minutes; build both release binaries first).

@@ -36,6 +36,9 @@ pub(crate) fn retained_by_number(
     group_count: usize,
     groups: impl Iterator<Item = Option<usize>>,
 ) -> Vec<u64> {
+    if stop_asked() {
+        return vec![0; group_count];
+    }
     // By object number. An object is in no group or in one.
     let groups: Vec<u32> = groups
         .map(|group| group.map_or(NONE, |group| group as u32))
@@ -57,6 +60,9 @@ pub(crate) fn retained_by_number(
     }
 
     while let Some(number) = queue.pop_front() {
+        if stop_asked() {
+            break;
+        }
         let from = set_of[number as usize] as usize;
         for next in graph.outgoing_numbers(number) {
             let through = sets.with(from, group(next));

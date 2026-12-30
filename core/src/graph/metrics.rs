@@ -1,6 +1,7 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::retained_by_number;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::DiGraph;
@@ -109,7 +110,7 @@ pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> His
     // number, so that only the class and size columns are read.
     let objects = graph.object_ids().0.len() as u32;
     let mut by_class: HashMap<ClassId, (u64, u64)> = HashMap::new();
-    for number in 0..objects {
+    for number in until_stopped(0..objects) {
         let (instances, bytes) = by_class.entry(graph.class_of(number)).or_default();
         *instances += 1;
         *bytes += graph.shallow_size(number);

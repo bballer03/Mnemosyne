@@ -1,6 +1,7 @@
 use crate::analysis::smallest;
 use crate::graph::DominatorTree;
 use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
+use crate::operation::until_stopped;
 use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -42,7 +43,7 @@ pub fn analyze_strings(
     // Each text once, with how often it is there and its largest length.
     let mut grouped: HashMap<Box<str>, (usize, u64)> = HashMap::new();
 
-    let strings = graph.objects().filter_map(|object| {
+    let strings = until_stopped(graph.objects()).filter_map(|object| {
         if graph.class_name(object.class_id()) != Some("java.lang.String") {
             return None;
         }

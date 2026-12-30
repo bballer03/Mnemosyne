@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q69 (2026-12-30) P1-52 split again: analyze first
+**Choice:** P1-52 is now only cancel of the analyses that `analyze` and an
+open from the UI run. Cancel of the other long operations is P1-57, progress is
+P1-58.
+**Reason:** the row held three pieces, and only the first was measured. To
+undo, merge the rows back.
+Answer:
+
 ## Q68 (2026-12-30) Progress and cancel over our line protocol (P1-46)
 **Choice:** the server speaks its own one-line JSON, not full JSON-RPC, so it
 takes MCP's names inside that: `params._meta.progressToken`,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cancel of a running query in the local server (ledger P1-45), and progress and
-cancel over MCP, named queries included (P1-46, P1-51). MAT headless
+cancel over MCP, named queries included (P1-46, P1-51), and of a whole analysis
+(P1-52). MAT headless
 cannot cancel, so there is nothing to compare: this checks Mnemosyne by itself.
 
     python3 scripts/parity/cancel.py DUMP
@@ -42,6 +43,15 @@ RETAINED_SET = ("run_show_retained_set",
 MCP_CASES = [("parsing", 1.0), ("reading done, building the graph", 4.0),
              ("building the graph", 6.0), ("dominators", 9.5),
              ("the query", None)]
+
+
+# A whole analysis with every section, cancelled this long after the dominators
+# are done (P1-52). Over MCP, and as an open from the UI.
+ANALYZE = ("analyze_heap", {f"enable_{name}": True for name in (
+    "classloaders", "threads", "strings", "collections", "top_instances",
+    "by_referrer", "duplicate_arrays")})
+ANALYSIS_DELAYS = [0.2, 2.0, 3.5]
+MCP_ANALYSIS_DELAYS = [0.2, 2.0, 3.5, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0]
 
 
 class Mcp:
@@ -153,6 +163,39 @@ def check_mcp(dump):
                 f"cancel during {stage}: answered {took:.2f} s later: "
                 f"{'cancelled' if is_cancelled(answer) else str(answer)[:200]}")
 
+        number = 30
+        for delay in MCP_ANALYSIS_DELAYS:
+            number += 1
+            mcp.call(number, ANALYZE[0], ANALYZE[1])
+            early = None
+            while early is None:
+                message = mcp.next()
+                if message.get("method") != "notifications/progress":
+                    early = message
+                    continue
+                params = message["params"]
+                if params["phase"] == "computing-dominators" \
+                        and params["completed"] == params["total"]:
+                    break
+            stage = f"analyze_heap {delay} s after the dominators"
+            if early is None:
+                try:
+                    early = mcp.next(delay)
+                    while early.get("method") == "notifications/progress":
+                        early = mcp.next(delay)
+                except queue.Empty:
+                    early = None
+            if early is not None:
+                say(False, f"cancel of {stage}: the call ended first")
+                continue
+            asked = time.monotonic()
+            mcp.cancel(number)
+            answer, _ = answer_of(mcp)
+            took = time.monotonic() - asked
+            say(is_cancelled(answer) and took <= LIMIT_SECONDS,
+                f"cancel of {stage}: answered {took:.2f} s later: "
+                f"{'cancelled' if is_cancelled(answer) else str(answer)[:200]}")
+
         # A request still waiting for its turn is cancelled too.
         mcp.call(20, "run_histogram", {"limit": 3})
         mcp.call(21, "run_histogram", {"limit": 3})
@@ -187,6 +230,42 @@ def invoke(url, token, command, args):
 
 def context(number):
     return {"workspaceId": "cancel", "revision": 1, "operationId": f"op-{number}"}
+
+
+def check_open(url, token, source):
+    """A cancel while an open from the UI is analyzing."""
+    faults = 0
+    for number, delay in enumerate(ANALYSIS_DELAYS):
+        operation = 200 + number
+        request = urllib.request.Request(
+            f"{url}invoke/run_desktop_analysis",
+            data=json.dumps({"input": {"sourceId": source,
+                                       "context": context(operation)}}).encode(),
+            headers={"x-mnemosyne-token": token})
+        sent = []
+
+        def cancel():
+            sent.append(time.monotonic())
+            invoke(url, token, "cancel_operation", {"operationId": f"op-{operation}"})
+
+        timer = None
+        with urllib.request.urlopen(request, timeout=900) as response:
+            for line in response:
+                message = json.loads(line)
+                progress = message.get("progress")
+                if progress and progress["phase"] == "analyzing" and not timer:
+                    timer = threading.Timer(delay, cancel)
+                    timer.start()
+        took = time.monotonic() - sent[0] if sent else None
+        if timer:
+            timer.cancel()
+        cancelled = "operation_cancelled" in str(message.get("error", ""))
+        ok = cancelled and took is not None and took <= LIMIT_SECONDS
+        faults += not ok
+        said = "ended first" if took is None else f"answered {took:.2f} s later"
+        print(f"{'ok  ' if ok else 'FAIL'} open: cancel {delay} s into the analyses, {said}"
+              f"{': cancelled' if cancelled else ''}")
+    return faults
 
 
 def main():
@@ -230,6 +309,11 @@ def main():
             result = "cancelled" if cancelled else str(answer)[:200]
             print(f"{'ok  ' if ok else 'FAIL'} {text}: cancelled after {after} s, "
                   f"answered {took:.2f} s later: {result}")
+
+        faults += check_open(url, token, source)
+        # A cancelled open leaves no heap loaded.
+        invoke(url, token, "load_heap_from_source",
+               {"sourceId": source, "context": context(100)})
 
         answer = query('SELECT @objectId FROM "*" LIMIT 3', 99)
         rows = answer.get("ok", {}).get("data", answer.get("ok", {})).get("rows", [])

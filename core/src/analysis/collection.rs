@@ -1,5 +1,6 @@
 use crate::graph::{group_retained_sizes, DominatorTree};
 use crate::hprof::{FieldValue, ObjectId, ObjectKind};
+use crate::operation::until_stopped;
 use crate::snapshot::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -47,7 +48,7 @@ pub fn inspect_collections(
     let mut collections = Vec::new();
     let mut unread_collections = 0;
 
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         let Some(class_name) = graph.class_name(object.class_id()) else {
             continue;
         };
@@ -158,8 +159,7 @@ pub fn inspect_collections(
 }
 
 fn collect_hashset_backing_maps(graph: &impl Snapshot) -> HashSet<ObjectId> {
-    graph
-        .objects()
+    until_stopped(graph.objects())
         .filter_map(|object| {
             let class_name = graph.class_name(object.class_id())?;
             if class_name != "java.util.HashSet" {

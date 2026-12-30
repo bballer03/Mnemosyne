@@ -8,6 +8,7 @@
 use crate::analysis::smallest;
 use crate::graph::DominatorTree;
 use crate::hprof::ObjectId;
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -112,7 +113,7 @@ pub fn analyze_by_referrer(
 /// references, both by number.
 fn for_each_reference(graph: &impl Snapshot, mut visit: impl FnMut(u32, u32)) {
     let mut targets: Vec<u32> = Vec::new();
-    for source in 0..graph.object_count() as u32 {
+    for source in until_stopped(0..graph.object_count() as u32) {
         targets.clear();
         targets.extend(graph.outgoing_numbers(source));
         targets.sort_unstable();

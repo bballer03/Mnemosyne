@@ -31,7 +31,7 @@ use mnemosyne_core::{
         analyze_snapshot_from_graph_controlled, validate_leak_id, AnalyzeRequest, AnalyzeResponse,
         ObjectInspection,
     },
-    cancellable,
+    cancellable, cancellable_future,
     diff::ObjectDiffReport,
     evaluate, focus_leaks, generate_ai_insights_async, parse_hprof_file_controlled,
     parse_hprof_file_with_options_controlled, parse_hprof_overview_file, propose_fix_with_config,
@@ -356,30 +356,37 @@ pub async fn run_desktop_analysis(
         "run_desktop_analysis: starting (lean Home defaults skip field-data reports unless explicitly enabled)"
     );
 
-    let (response, object_graph, dominator) =
-        match analyze_heap_capturing_graph_controlled(request, core_observer(&observer)).await {
-            Ok(result) => result,
-            Err(error) => {
-                let cancelled = matches!(&error, mnemosyne_core::CoreError::OperationCancelled);
-                emit_indeterminate(
-                    &observer,
-                    if cancelled {
-                        OperationPhase::Cancelled
-                    } else {
-                        OperationPhase::Failed
-                    },
-                    started,
-                );
-                let mapped = map_native_error(error);
-                tracing::error!(
-                    %display_name,
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    error = %mapped,
-                    "run_desktop_analysis: failed"
-                );
-                return Err(mapped);
-            }
-        };
+    let analyze = analyze_heap_capturing_graph_controlled(request, core_observer(&observer));
+    // The analyses' own walks stop through the thread's observer.
+    let analyzed = match observer.clone() {
+        Some(observer) => cancellable_future(observer, analyze)
+            .await
+            .and_then(|result| result),
+        None => analyze.await,
+    };
+    let (response, object_graph, dominator) = match analyzed {
+        Ok(result) => result,
+        Err(error) => {
+            let cancelled = matches!(&error, mnemosyne_core::CoreError::OperationCancelled);
+            emit_indeterminate(
+                &observer,
+                if cancelled {
+                    OperationPhase::Cancelled
+                } else {
+                    OperationPhase::Failed
+                },
+                started,
+            );
+            let mapped = map_native_error(error);
+            tracing::error!(
+                %display_name,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %mapped,
+                "run_desktop_analysis: failed"
+            );
+            return Err(mapped);
+        }
+    };
     if let Err(error) = ensure_operation_can_commit(registration.as_ref()) {
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
         return Err(error);
@@ -1237,8 +1244,9 @@ pub async fn query_heap(
         let query = parse_query(&input.query).map_err(|error| error.to_string())?;
         let run = || execute_query(&query, &graph, Some(&dominator));
         let result = match background_observer.clone() {
-            Some(observer) => cancellable(observer, run)
-                .map_err(|_| structured_operation_cancelled_error())?,
+            Some(observer) => {
+                cancellable(observer, run).map_err(|_| structured_operation_cancelled_error())?
+            }
             None => run(),
         }
         .map_err(|error| error.to_string())?;

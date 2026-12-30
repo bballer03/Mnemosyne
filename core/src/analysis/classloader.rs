@@ -1,5 +1,6 @@
 use crate::graph::{metrics::resolve_class_loader_name, DominatorTree};
 use crate::hprof::{FieldValue, ObjectId};
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -105,7 +106,7 @@ pub fn analyze_classloaders(
             .loaded_class_count += 1;
     }
 
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         let Some(class_info) = graph.class(object.class_id()) else {
             continue;
         };
@@ -119,7 +120,7 @@ pub fn analyze_classloaders(
         .map(|class| class.class_obj_id)
         .filter(|&class_id| is_loader_class(graph, class_id))
         .collect();
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         if loader_classes.contains(&object.class_id()) {
             by_loader.entry(object.id()).or_default();
         }

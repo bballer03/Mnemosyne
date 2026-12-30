@@ -2,6 +2,7 @@ use super::string_analysis::{char_array_text, extract_string_value};
 use crate::graph::group_retained_sizes;
 use crate::graph::DominatorTree;
 use crate::hprof::{FieldValue, GcRootType, ObjectId};
+use crate::operation::{stop_asked, until_stopped};
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,7 +86,7 @@ pub fn inspect_threads(
     let frame_locals = map_frame_locals(graph);
     let mut threads = Vec::new();
 
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         if !is_thread_object(graph, object.class_id()) {
             continue;
         }
@@ -296,7 +297,7 @@ fn dominated_descendants(
     let mut bytes = 0u64;
     let mut stack = dominator.dominated_by(root_id).collect::<Vec<_>>();
 
-    while let Some(object_id) = stack.pop() {
+    while let Some(object_id) = stack.pop().filter(|_| !stop_asked()) {
         count += 1;
         bytes += graph
             .object(object_id)

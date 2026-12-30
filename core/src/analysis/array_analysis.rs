@@ -29,6 +29,7 @@
 //! gap, matching the design doc's own discipline for named exclusions.
 
 use crate::hprof::ObjectKind;
+use crate::operation::until_stopped;
 use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -72,7 +73,7 @@ pub fn analyze_duplicate_arrays(graph: &impl Snapshot, min_duplicate_count: usiz
     // Key: (element_type, length, content_hash) -> (count, max shallow_size seen).
     let mut grouped: HashMap<(u8, usize, u64), (usize, u64)> = HashMap::new();
 
-    for object in graph.objects() {
+    for object in until_stopped(graph.objects()) {
         let ObjectKind::PrimitiveArray {
             element_type,
             length,
