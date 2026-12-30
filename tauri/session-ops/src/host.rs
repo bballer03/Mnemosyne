@@ -27,6 +27,7 @@ use mnemosyne_core::workflow::WorkflowDescription;
 use mnemosyne_core::workflow::WorkflowStore;
 use mnemosyne_core::{
     analysis::{
+        REFERENCE_LIMIT,
         analyze_heap, analyze_heap_capturing_graph_controlled, analyze_heap_with_graph_controlled,
         analyze_snapshot_from_graph_controlled, validate_leak_id, AnalyzeRequest, AnalyzeResponse,
         ObjectInspection,
@@ -940,14 +941,18 @@ pub struct ObjectReferenceEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ObjectReferencesResult {
     object_id: String,
+    /// The first [`REFERENCE_LIMIT`] of `total`.
     references: Vec<ObjectReferenceEntry>,
+    total: usize,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectReferrersResult {
     object_id: String,
+    /// The first [`REFERENCE_LIMIT`] of `total`.
     referrers: Vec<ObjectReferenceEntry>,
+    total: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1186,15 +1191,18 @@ pub async fn get_references(
 
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
-        let references = graph
-            .outbounds(object_id_num)
+        let all = graph.outbounds(object_id_num);
+        let total = all.len();
+        let references = all
             .into_iter()
+            .take(REFERENCE_LIMIT)
             .map(|id| build_reference_entry(&graph, id))
             .collect();
 
         Ok(ObjectReferencesResult {
             object_id: format_object_id(object_id_num, graph.identifier_size() as usize),
             references,
+            total,
         })
     })
     .await
@@ -1209,15 +1217,18 @@ pub async fn get_referrers(
 
     spawn_blocking(move || {
         let object_id_num = parse_object_id(&object_id)?;
-        let referrers = graph
-            .inbounds(object_id_num)
+        let all = graph.inbounds(object_id_num);
+        let total = all.len();
+        let referrers = all
             .into_iter()
+            .take(REFERENCE_LIMIT)
             .map(|id| build_reference_entry(&graph, id))
             .collect();
 
         Ok(ObjectReferrersResult {
             object_id: format_object_id(object_id_num, graph.identifier_size() as usize),
             referrers,
+            total,
         })
     })
     .await

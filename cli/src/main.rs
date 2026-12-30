@@ -52,9 +52,10 @@ use mnemosyne_core::{
     analysis::{
         analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
         analyze_heap_with_graph, detect_leaks_from_graph, detect_leaks_with_graph, focus_leaks,
-        generate_ai_chat_turn_async, generate_ai_insights_async, inspect_object, validate_leak_id,
-        AnalysisMode, AnalyzeRequest, AnalyzeResponse, LeakDetectionOptions, LeakInsight, LeakKind,
-        LeakSeverity, ProvenanceKind, OVERVIEW_AUTO_THRESHOLD_BYTES,
+        generate_ai_chat_turn_async, generate_ai_insights_async, inspect_object_with_limit,
+        validate_leak_id, AnalysisMode, AnalyzeRequest, AnalyzeResponse, LeakDetectionOptions,
+        LeakInsight, LeakKind, LeakSeverity, ProvenanceKind, OVERVIEW_AUTO_THRESHOLD_BYTES,
+        REFERENCE_LIMIT,
     },
     config::{AnalysisProfile, AppConfig, OutputFormat},
     fix::{propose_fix_with_config, FixRequest, FixStyle},
@@ -364,6 +365,9 @@ struct InspectArgs {
     retain_field_data: bool,
     #[arg(long, value_enum, default_value_t = InspectFormatArg::Text)]
     format: InspectFormatArg,
+    /// List every reference, referrer and dominator child, not the first 100
+    #[arg(long)]
+    all_references: bool,
     #[command(flatten)]
     snapshot_flags: SnapshotFlags,
 }
@@ -1720,7 +1724,13 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
     let target_id =
         parse_inspect_object_id(&args.object_id).filter(|id| graph.object(*id).is_some());
 
-    let inspection = target_id.and_then(|id| inspect_object(&graph, Some(&dominator), id));
+    let limit = if args.all_references {
+        usize::MAX
+    } else {
+        REFERENCE_LIMIT
+    };
+    let inspection =
+        target_id.and_then(|id| inspect_object_with_limit(&graph, Some(&dominator), id, limit));
 
     let Some(inspection) = inspection else {
         finish_spinner(&pb, "Object inspection failed.");

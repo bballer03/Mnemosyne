@@ -177,7 +177,7 @@ describe("HeapExplorerLayout", () => {
           references_out: [],
           referrers_in: [],
           dominator_parent: null,
-          dominator_children: [],
+          dominator_children_total: 0, dominator_children: [],
         };
       },
     };

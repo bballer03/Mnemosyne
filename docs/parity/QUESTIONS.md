@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q71 (2026-12-30) Reference lists are cut to 100 by default; `inspect --all-references` (P1-48)
+**Choice:** `inspect` (CLI, MCP `inspect_object`, desktop, the traverse-object-graph
+workflow) lists the first 100 references out, referrers in (by object id) and
+dominator children (by retained size), each beside a `*_total` count. Text output
+says how many are shown. CLI `--all-references` writes everything. The desktop
+`get_references`/`get_referrers` give 100 and `total`. MCP and the desktop have no
+"all" option (OQL `inbounds`/`outbounds` lists all). The workflow's next step can
+only choose from the listed ids.
+**Reason:** a class object has one referrer per instance: 210 MB of output on the
+1 GB dump. To undo, revert the commit.
+Answer:
+
 ## Q70 (2026-12-30) P1-54 split: selects that read values or many columns
 **Choice:** P1-54 is the cases it was measured on (ids, classes, `@gcRootPath`).
 `SELECT @toString` over every object (14 s on the 1 GB dump) and four columns of

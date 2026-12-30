@@ -1750,7 +1750,7 @@ fn tool_catalog() -> Value {
             },
             {
                 "name": "inspect_object",
-                "description": "Field-level inspection of a single heap object: values, refs in/out, dominator context.",
+                "description": "Field-level inspection of a single heap object: values, refs in/out, dominator context. Each list holds its first 100 entries beside a *_total count; query_heap reads whole lists.",
                 "params": [
                     keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },

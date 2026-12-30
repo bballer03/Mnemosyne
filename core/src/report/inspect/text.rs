@@ -32,20 +32,20 @@ pub fn render_text(inspection: &ObjectInspection) -> String {
     let _ = writeln!(
         out,
         "  Dominator children: {}",
-        inspection.dominator_children.len()
+        inspection.dominator_children_total
     );
 
     let _ = writeln!(
         out,
         "  References out ({}): {}",
-        inspection.references_out.len(),
-        join_or_none(&inspection.references_out)
+        inspection.references_out_total,
+        join_or_none(&inspection.references_out, inspection.references_out_total)
     );
     let _ = writeln!(
         out,
         "  Referrers in ({}): {}",
-        inspection.referrers_in.len(),
-        join_or_none(&inspection.referrers_in)
+        inspection.referrers_in_total,
+        join_or_none(&inspection.referrers_in, inspection.referrers_in_total)
     );
 
     if let Some(reason) = &inspection.fields_unavailable {
@@ -65,16 +65,18 @@ pub fn render_text(inspection: &ObjectInspection) -> String {
     out.trim_end_matches('\n').to_string()
 }
 
-fn join_or_none(entries: &[ObjectRef]) -> String {
-    if entries.is_empty() {
-        "(none)".to_string()
-    } else {
-        entries
-            .iter()
-            .map(format_ref)
-            .collect::<Vec<_>>()
-            .join(", ")
+fn join_or_none(entries: &[ObjectRef], total: usize) -> String {
+    if total == 0 {
+        return "(none)".to_string();
     }
+    let mut parts: Vec<String> = entries.iter().map(format_ref).collect();
+    if total > entries.len() {
+        parts.push(format!(
+            "[{} of {total} shown, --all-references shows all]",
+            entries.len()
+        ));
+    }
+    parts.join(", ")
 }
 
 fn format_ref(reference: &ObjectRef) -> String {
@@ -105,9 +107,12 @@ mod tests {
                 value: "0x00002000".into(),
             }]),
             fields_unavailable: None,
+            references_out_total: 1,
             references_out: vec![obj_ref("0x00003000", "java.lang.String")],
+            referrers_in_total: 1,
             referrers_in: vec![obj_ref("0x00004000", "com.example.Cache")],
             dominator_parent: Some(obj_ref("0x00004000", "com.example.Cache")),
+            dominator_children_total: 2,
             dominator_children: vec![
                 obj_ref("0x00005000", "com.example.Item"),
                 obj_ref("0x00005001", "com.example.Item"),
@@ -149,9 +154,12 @@ mod tests {
             retained_size: None,
             fields: None,
             fields_unavailable: None,
+            references_out_total: 0,
             references_out: Vec::new(),
+            referrers_in_total: 0,
             referrers_in: Vec::new(),
             dominator_parent: None,
+            dominator_children_total: 0,
             dominator_children: Vec::new(),
         };
 

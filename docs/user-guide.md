@@ -646,6 +646,7 @@ Flags:
 
 - `--object-id <ID>` — required
 - `--format text|json|toon` — default `text`
+- `--all-references` — list every reference, referrer and dominator child. By default each list holds its first 100, and `references_out_total`, `referrers_in_total` and `dominator_children_total` give the length of the whole list
 - `--snapshot <HASH_OR_PATH>` — load exactly this cached snapshot instead of parsing; errors loudly if missing/corrupt/stale/schema-mismatched
 - `--refresh` — always re-parse and overwrite the snapshot cache entry, even if a fresh one exists
 

@@ -56,11 +56,20 @@ pub struct ObjectInspection {
     /// Why `fields` cannot be given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields_unavailable: Option<String>,
+    /// The first [`REFERENCE_LIMIT`] of each list, with the length of the
+    /// whole list beside it.
     pub references_out: Vec<ObjectRef>,
+    pub references_out_total: usize,
     pub referrers_in: Vec<ObjectRef>,
+    pub referrers_in_total: usize,
     pub dominator_parent: Option<ObjectRef>,
     pub dominator_children: Vec<ObjectRef>,
+    pub dominator_children_total: usize,
 }
+
+/// How many entries of a reference list are given unless all are asked for. A
+/// class object has one referrer for every instance.
+pub const REFERENCE_LIMIT: usize = 100;
 
 /// Inspect a single object: identity/size, refs in/out, dominator context,
 /// and typed field values.
@@ -79,6 +88,16 @@ pub fn inspect_object(
     dominator: Option<&DominatorTree>,
     object_id: ObjectId,
 ) -> Option<ObjectInspection> {
+    inspect_object_with_limit(graph, dominator, object_id, REFERENCE_LIMIT)
+}
+
+/// [`inspect_object`] with lists of up to `limit` entries.
+pub fn inspect_object_with_limit(
+    graph: &impl Snapshot,
+    dominator: Option<&DominatorTree>,
+    object_id: ObjectId,
+    limit: usize,
+) -> Option<ObjectInspection> {
     let object = graph.object(object_id)?;
     let id_size = graph.identifier_size() as usize;
 
@@ -89,17 +108,22 @@ pub fn inspect_object(
 
     let mut references_out_ids = graph.outbounds(object_id);
     references_out_ids.sort_unstable();
+    let references_out_total = references_out_ids.len();
     let references_out = references_out_ids
         .into_iter()
+        .take(limit)
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
     let referrers_in_ids = graph.inbounds(object_id);
+    let referrers_in_total = referrers_in_ids.len();
     let referrers_in = referrers_in_ids
         .into_iter()
+        .take(limit)
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
+    let mut dominator_children_total = 0;
     let (dominator_parent, dominator_children, retained_size) = match dominator {
         Some(dom) => {
             let parent = dom
@@ -109,6 +133,9 @@ pub fn inspect_object(
 
             let children = dom
                 .dominated_by(object_id)
+                .inspect(|_| dominator_children_total += 1)
+                .enumerate()
+                .filter_map(|(at, id)| (at < limit).then_some(id))
                 .map(|id| object_ref(graph, id_size, id))
                 .collect();
 
@@ -143,9 +170,12 @@ pub fn inspect_object(
         fields,
         fields_unavailable,
         references_out,
+        references_out_total,
         referrers_in,
+        referrers_in_total,
         dominator_parent,
         dominator_children,
+        dominator_children_total,
     })
 }
 

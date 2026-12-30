@@ -5,10 +5,14 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-48, P1-57, P1-58
+**Next three rows:** P1-57, P1-58, P1-59
 **Blocked:** none
 
 ## Last session
+- P1-48 verified: `inspect` and the desktop reference lists hold the first 100 with a total; `inspect --all-references` gives all (Q71). The harness passes that flag and also checks the cut lists. Proof: target/p1-48/full.sh, target/p1-48/browser.sh (five browser tests, builds what it needs), Rust 924, fmt, clippy, UI tests, tsc.
+- `cargo clippy --manifest-path tauri/session-ops/Cargo.toml` (1.91) fails on an old `useless_conversion` at host.rs `after_path` (line 567 before this row); left as it is.
+
+## Before that
 - P1-56 verified: a failed or cancelled open after a host heap closes it in the UI and says so (`analyzeDesktopHeapSource`). New row P1-61 (enrichment). Browser suite now has four tests: target/p1-56/all.sh (needs the release and debug `mnemosyne-web`). Test 3 is timing-sensitive when the dump is in the page cache.
 - Also removed a `SHALLOW` timing print that P1-55 left in the parser (own commit). Rust 924, clippy (stable), fmt, UI tests, tsc pass.
 

@@ -810,7 +810,7 @@ def diff_dominated(dump, report):
             rows.append((address, len(mat), d["dominates"]))
         out = dump.parent / "inspect.json"
         run([str(BIN), "inspect", str(dump), "--object-id", address, "--format", "json",
-             *KEEP_OURS], out)
+             "--all-references", *KEEP_OURS], out)
         text = out.read_text()
         ours = [int(child["object_id"], 16) for child in
                 json.loads(text[text.index("{"):])["dominator_children"]]
@@ -1415,10 +1415,18 @@ def diff_references(dump, report, classes):
     rows = []
     out = dump.parent / "inspect.json"
     for at, address in enumerate(asked):
-        run([str(BIN), "inspect", str(dump), "--object-id", hex(address), "--format", "json",
-             *KEEP_OURS], out)
-        text = out.read_text()
-        found = json.loads(text[text.index("{"):])
+        found, cut = [], []
+        for flags, into in ((["--all-references"], found), ([], cut)):
+            run([str(BIN), "inspect", str(dump), "--object-id", hex(address), "--format",
+                 "json", *flags, *KEEP_OURS], out)
+            text = out.read_text()
+            into.append(json.loads(text[text.index("{"):]))
+        found, cut = found[0], cut[0]
+        # Without the flag: the first 100 of each list, and the length of all of it.
+        for key in ("references_out", "referrers_in", "dominator_children"):
+            if (cut[key], cut[f"{key}_total"]) != (found[key][:100], len(found[key])):
+                rows.append((f"{address:#x} first {key}", len(found[key]),
+                             (len(cut[key]), cut[f"{key}_total"])))
         lengths = [int(v) for v in csv_rows(pages[2 * len(asked) + at])[0][:2]]
         for way, key, page, length in (("outbounds", "references_out", pages[2 * at], lengths[0]),
                                        ("inbounds", "referrers_in", pages[2 * at + 1], lengths[1])):

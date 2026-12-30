@@ -16,6 +16,10 @@
  * PROGRESS_SCREENSHOT and CANCELLED_SCREENSHOT keep pictures.
  *
  * The fourth test takes DUMP again, and FAILED_SCREENSHOT keeps a picture.
+ *
+ * The fifth takes DUMP and HUB, the id of an object with more than 100
+ * referrers, with HUB_REFERRERS, their number as the page writes it.
+ * HUB_SCREENSHOT keeps a picture.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
@@ -287,5 +291,44 @@ test("a failed \"Open another\" says that no heap is open", async () => {
     server.kill();
     await server.exited;
     rmSync(directory, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("the object inspector lists the first referrers of a much referenced object and counts them all", async () => {
+  const { HUB, HUB_REFERRERS, HUB_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !HUB || !HUB_REFERRERS) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB, HUB and HUB_REFERRERS");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    // A reload would drop the open heap, so the router is moved in place.
+    await page.evaluate((id) => {
+      history.pushState({}, "", `/heap-explorer/object-inspector?objectId=${id}`);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, HUB);
+    const section = page.locator("section", { has: page.getByRole("heading", { name: "Referrers (incoming)" }) }).last();
+    await section.getByText(`Showing first 100 of ${HUB_REFERRERS}`, { exact: true }).waitFor({ timeout: 60_000 });
+    expect(await section.getByRole("listitem").count()).toBe(100);
+    if (HUB_SCREENSHOT) {
+      await section.screenshot({ path: resolve(HUB_SCREENSHOT) });
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
   }
 }, 120_000);

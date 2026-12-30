@@ -149,7 +149,7 @@ describe("ObjectInspectorPanel", () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xcafebabe",
-        references: [
+        total: 1, references: [
           {
             objectId: "worker queue/0x1",
             className: "java.lang.String",
@@ -160,7 +160,7 @@ describe("ObjectInspectorPanel", () => {
       }),
       getReferrers: async () => ({
         objectId: "0xcafebabe",
-        referrers: [
+        total: 1, referrers: [
           {
             objectId: "owner/0x2",
             className: "com.example.CacheOwner",
@@ -197,11 +197,11 @@ describe("ObjectInspectorPanel", () => {
     });
   });
 
-  it("bounds outgoing and incoming relations to 100 rendered rows with returned-count disclosure", async () => {
+  it("bounds outgoing and incoming relations to 100 rendered rows with the whole count", async () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xcafebabe",
-        references: Array.from({ length: 125 }, (_, index) => ({
+        total: 125, references: Array.from({ length: 125 }, (_, index) => ({
           objectId: `0x${(index + 1).toString(16)}`,
           className: `outgoing.Ref${index}`,
           shallowSize: 8,
@@ -209,7 +209,7 @@ describe("ObjectInspectorPanel", () => {
       }),
       getReferrers: async () => ({
         objectId: "0xcafebabe",
-        referrers: Array.from({ length: 117 }, (_, index) => ({
+        total: 117, referrers: Array.from({ length: 117 }, (_, index) => ({
           objectId: `0x${(index + 1000).toString(16)}`,
           className: `incoming.Ref${index}`,
           shallowSize: 16,
@@ -227,19 +227,19 @@ describe("ObjectInspectorPanel", () => {
       expect(within(outgoingSection as HTMLElement).getAllByRole("link")).toHaveLength(100);
       expect(within(incomingSection as HTMLElement).getAllByRole("link")).toHaveLength(100);
     });
-    expect(within(outgoingSection as HTMLElement).getByText("Showing first 100 of 125 returned")).toBeInTheDocument();
-    expect(within(incomingSection as HTMLElement).getByText("Showing first 100 of 117 returned")).toBeInTheDocument();
+    expect(within(outgoingSection as HTMLElement).getByText("Showing first 100 of 125")).toBeInTheDocument();
+    expect(within(incomingSection as HTMLElement).getByText("Showing first 100 of 117")).toBeInTheDocument();
   });
 
   it("shows empty messages when the bridge returns empty relations", async () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xdeadbeef",
-        references: [],
+        total: 0, references: [],
       }),
       getReferrers: async () => ({
         objectId: "0xdeadbeef",
-        referrers: [],
+        total: 0, referrers: [],
       }),
     });
 
@@ -258,7 +258,7 @@ describe("ObjectInspectorPanel", () => {
       },
       getReferrers: async () => ({
         objectId: "0xcafebabe",
-        referrers: [],
+        total: 0, referrers: [],
       }),
     });
 
@@ -271,8 +271,8 @@ describe("ObjectInspectorPanel", () => {
 
   it("renders today's view unchanged when the bridge lacks inspectObject (regression gate)", () => {
     setHeapExplorerBridge({
-      getReferences: async () => ({ objectId: "0xcafebabe", references: [] }),
-      getReferrers: async () => ({ objectId: "0xcafebabe", referrers: [] }),
+      getReferences: async () => ({ objectId: "0xcafebabe", total: 0, references: [] }),
+      getReferrers: async () => ({ objectId: "0xcafebabe", total: 0, referrers: [] }),
     });
 
     const view = renderPanel(1);
@@ -295,7 +295,7 @@ describe("ObjectInspectorPanel", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: { object_id: "0xdeadbeef", class_name: "com.example.cache.LruCache" },
-        dominator_children: [{ object_id: "0xfeedface", class_name: "com.example.jobs.Job" }],
+        dominator_children_total: 1, dominator_children: [{ object_id: "0xfeedface", class_name: "com.example.jobs.Job" }],
       }),
     });
 
@@ -320,7 +320,7 @@ describe("ObjectInspectorPanel", () => {
     });
   });
 
-  it("bounds dominator children to 100 rendered chips with returned-count disclosure", async () => {
+  it("bounds dominator children to 100 rendered chips with the whole count", async () => {
     setHeapExplorerBridge({
       inspectObject: async () => ({
         object_id: "0xcafebabe",
@@ -330,7 +330,7 @@ describe("ObjectInspectorPanel", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: null,
-        dominator_children: Array.from({ length: 108 }, (_, index) => ({
+        dominator_children_total: 108, dominator_children: Array.from({ length: 108 }, (_, index) => ({
           object_id: `0x${(index + 1).toString(16)}`,
           class_name: `com.example.Child${index}`,
         })),
@@ -343,7 +343,7 @@ describe("ObjectInspectorPanel", () => {
 
     expect(childrenContainer).not.toBeNull();
     expect(within(childrenContainer as HTMLElement).getAllByRole("link")).toHaveLength(100);
-    expect(within(childrenContainer as HTMLElement).getByText("Showing first 100 of 108 returned")).toBeInTheDocument();
+    expect(within(childrenContainer as HTMLElement).getByText("Showing first 100 of 108")).toBeInTheDocument();
   });
 
   it("renders honest empty dominator-context messages when inspectObject returns none", async () => {
@@ -356,7 +356,7 @@ describe("ObjectInspectorPanel", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: null,
-        dominator_children: [],
+        dominator_children_total: 0, dominator_children: [],
       }),
     });
 
@@ -379,7 +379,7 @@ describe("ObjectInspectorPanel", () => {
           references_out: [],
           referrers_in: [],
           dominator_parent: null,
-          dominator_children: [],
+          dominator_children_total: 0, dominator_children: [],
         };
       },
     });
@@ -417,7 +417,7 @@ describe("ObjectInspectorPanel", () => {
           references_out: [],
           referrers_in: [],
           dominator_parent: null,
-          dominator_children: [],
+          dominator_children_total: 0, dominator_children: [],
         };
       },
     });
@@ -460,7 +460,7 @@ describe("ObjectInspectorPanel", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: null,
-        dominator_children: [],
+        dominator_children_total: 0, dominator_children: [],
       }),
     });
 
