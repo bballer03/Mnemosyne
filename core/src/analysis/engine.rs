@@ -398,7 +398,11 @@ fn assemble_graph_backed_analysis(
         array_report,
         top_instances,
         referrer_report,
-        Vec::new(),
+        obj_graph
+            .heap_note()
+            .map(|note| ProvenanceMarker::new(ProvenanceKind::Partial, note))
+            .into_iter()
+            .collect(),
     ))
 }
 
@@ -881,8 +885,8 @@ pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> Cor
     let mut before_summary = parse_heap(&before_job)?;
     let mut after_summary = parse_heap(&after_job)?;
 
-    let before_graph = try_build_dominator(before_path);
-    let after_graph = try_build_dominator(after_path);
+    let before_graph = try_build_dominator(before_path)?;
+    let after_graph = try_build_dominator(after_path)?;
     if let Some((graph, dom)) = &before_graph {
         set_graph_totals(&mut before_summary, graph, dom);
     }
@@ -994,11 +998,14 @@ impl LeakDetectionOptions {
 }
 
 /// Attempt to parse the HPROF file into an object graph and build a dominator tree.
-/// Returns None if parsing fails (graceful fallback to heuristic path).
-pub(crate) fn try_build_dominator(heap_path: &str) -> Option<(ObjectGraph, DominatorTree)> {
-    try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())
-        .expect("the no-op observer cannot cancel graph construction")
-        .ok()
+/// Returns None if parsing fails (graceful fallback to heuristic path), and
+/// fails if the file has no heap of the chosen number.
+pub(crate) fn try_build_dominator(
+    heap_path: &str,
+) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {
+    let built =
+        try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())?;
+    Ok(built.ok())
 }
 
 fn try_build_dominator_controlled(
@@ -1010,7 +1017,10 @@ fn try_build_dominator_controlled(
     let empty = || Ok(Err("the dump holds no objects".to_string()));
     match parse_hprof_file_with_options_controlled(
         heap_path,
-        ParseOptions { keep_unreachable },
+        ParseOptions {
+            keep_unreachable,
+            ..Default::default()
+        },
         observer,
     ) {
         Ok(graph) => {
@@ -1028,7 +1038,11 @@ fn try_build_dominator_controlled(
             ensure_not_cancelled(observer)?;
             Ok(Ok((graph, dom)))
         }
-        Err(CoreError::OperationCancelled) => Err(CoreError::OperationCancelled),
+        Err(
+            e @ (CoreError::OperationCancelled
+            | CoreError::NoSuchHeap { .. }
+            | CoreError::ConfigError { .. }),
+        ) => Err(e),
         Err(e) => {
             info!(error = %e, "HPROF object graph parsing failed");
             Ok(Err(e.to_string()))

@@ -1,4 +1,4 @@
-use super::{Object, ObjectTable};
+use super::{Heaps, Object, ObjectTable};
 use crate::graph::UnreachableSet;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,10 @@ pub struct ObjectGraph {
     /// The objects no GC root led to. They are gone from `objects` unless the
     /// parse was asked to keep them.
     pub(crate) unreachable: UnreachableSet,
+
+    /// The heaps of the file, and which one this graph is.
+    #[serde(default)]
+    pub(crate) heaps: Heaps,
 
     /// The identifier size from the HPROF header (4 or 8 bytes).
     pub(crate) identifier_size: u8,
@@ -403,6 +407,7 @@ impl ObjectGraph {
             unreachable: UnreachableSet::default(),
             identifier_size,
             reference_size: identifier_size,
+            heaps: Heaps::default(),
             utf16_big_endian: false,
         }
     }

@@ -27,6 +27,9 @@ pub enum CoreError {
         suggestion: Option<String>,
     },
 
+    #[error("the file holds {count} heap dump(s); there is no heap #{number}")]
+    NoSuchHeap { number: u32, count: usize },
+
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 

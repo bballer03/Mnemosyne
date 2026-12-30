@@ -75,6 +75,7 @@ pub(crate) mod column;
 mod index;
 pub use api::{Object, Snapshot};
 
+use crate::hprof::heaps::{self, selected_heap};
 use std::{
     fmt::Write as _,
     fs::{self, File},
@@ -211,7 +212,10 @@ impl SnapshotStore {
             let _ = fs::remove_file(&temp);
             return Err(err.into());
         }
-        replace_session_file(&temp, &self.path_for(&heap_sha256))?;
+        replace_session_file(
+            &temp,
+            &self.path_for(&index_key(&heap_sha256, graph.heaps.number())),
+        )?;
         // The cache of builds before the index, no longer read.
         let _ = fs::remove_file(self.root.join(format!("{heap_sha256}.json")));
 
@@ -263,7 +267,14 @@ impl SnapshotStore {
     /// exactly the distinction the design doc's exit-code table (§7, codes
     /// 11/12) requires for explicit `--snapshot` usage.
     pub fn load_checked(&self, key: &str, heap_path: &str) -> CoreResult<SnapshotPayload> {
-        let mut payload = self.load(key)?;
+        // A key names the dump; the index of the chosen heap may be beside it.
+        let chosen = index_key(key, selected_heap()?);
+        let held = if self.path_for(&chosen).exists() {
+            chosen.as_str()
+        } else {
+            key
+        };
+        let mut payload = self.load(held)?;
 
         let stamp = values::stamp(Path::new(heap_path));
         let current_sha256 = sha256_of_file(heap_path)?;
@@ -275,7 +286,15 @@ impl SnapshotStore {
                 ),
             ));
         }
-        payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp);
+        let heap = payload.object_graph.heaps.number();
+        if heap != selected_heap()? {
+            return Err(snapshot_error(
+                "snapshot_stale_source",
+                format!("snapshot '{key}' holds heap #{heap} of the file, not the one chosen"),
+            ));
+        }
+        heaps::remember(&payload.object_graph.heaps);
+        payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp, heap);
 
         Ok(payload)
     }
@@ -345,7 +364,8 @@ impl SnapshotStore {
     pub fn find_fresh_for_heap(&self, heap_path: &str) -> CoreResult<Option<SnapshotPayload>> {
         let current_sha256 = sha256_of_file(heap_path)?;
 
-        let payload = match self.load(&current_sha256) {
+        let key = index_key(&current_sha256, selected_heap()?);
+        let payload = match self.load(&key) {
             Ok(payload) => payload,
             // Absent, unreadable or from other code: a miss, not an error.
             Err(_) => return Ok(None),
@@ -355,6 +375,7 @@ impl SnapshotStore {
             return Ok(None);
         }
 
+        heaps::remember(&payload.object_graph.heaps);
         Ok(Some(payload))
     }
 
@@ -377,6 +398,15 @@ impl SnapshotStore {
 pub(crate) fn test_snapshot_env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// The key of the index of one heap of a dump. Heap 1, all there is in most
+/// files, is under the dump's hash alone.
+fn index_key(sha256: &str, heap: u32) -> String {
+    match heap {
+        1 => sha256.to_string(),
+        heap => format!("{sha256}.heap{heap}"),
+    }
 }
 
 /// Hex SHA-256 of a file, read in pieces: a dump is too large to hold.

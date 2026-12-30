@@ -1,5 +1,6 @@
 pub mod binary_parser;
 mod gzip;
+pub mod heaps;
 pub mod object_graph;
 mod object_table;
 pub(crate) mod values;
@@ -12,6 +13,7 @@ pub mod tags;
 pub mod test_fixtures;
 
 pub use binary_parser::*;
+pub use heaps::{last_heap_note, select_heap, Heaps};
 pub use object_graph::*;
 pub use object_table::Object;
 pub(crate) use object_table::ObjectTable;

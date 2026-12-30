@@ -1,3 +1,4 @@
+use crate::snapshot::Snapshot as _;
 use crate::{
     analysis::{
         analyze_heap, analyze_heap_from_graph, analyze_heap_with_graph, detect_duplicate_classes,
@@ -196,6 +197,11 @@ impl RpcErrorDetails {
                     "detail": detail,
                     "suggestion": suggestion,
                 })),
+            },
+            CoreError::NoSuchHeap { number, count } => Self {
+                code: "no_such_heap",
+                message,
+                details: Some(json!({ "number": number, "heaps": count })),
             },
             CoreError::InvalidInput(detail) => Self {
                 code: "invalid_input",
@@ -1918,7 +1924,10 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     } else {
         let graph = crate::hprof::parse_hprof_file_with_options(
             &heap_path,
-            ParseOptions { keep_unreachable },
+            ParseOptions {
+                keep_unreachable,
+                ..Default::default()
+            },
         )?;
         let dominator = crate::graph::build_dominator_tree(&graph);
         (graph, dominator)
@@ -1934,6 +1943,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
     let mut result =
         json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
+    if let Some(note) = graph.heap_note() {
+        result["heap"] = note.into();
+    }
     let summary = |sums: &[(&str, i64)], rows: usize| {
         let mut map: serde_json::Map<String, Value> = sums
             .iter()
@@ -2315,6 +2327,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         keep_unreachable: params.keep_unreachable,
+                        ..Default::default()
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2422,6 +2435,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     &params.heap_path,
                     ParseOptions {
                         keep_unreachable: params.keep_unreachable,
+                        ..Default::default()
                     },
                 )?;
                 let dominator = crate::graph::build_dominator_tree(&graph);

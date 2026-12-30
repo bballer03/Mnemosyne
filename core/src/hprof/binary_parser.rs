@@ -4,6 +4,7 @@
 //! and populates the `object_graph` types directly.
 
 use super::gzip::DumpReader;
+use super::heaps::{self, HeapCounter};
 use super::object_graph::{
     field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, GcRoot, GcRootType,
     LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
@@ -23,7 +24,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::warn;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const CANCELLATION_CHECK_INTERVAL: usize = 1024;
@@ -40,6 +40,9 @@ fn ensure_not_cancelled(observer: &dyn OperationObserver) -> CoreResult<()> {
 pub struct ParseOptions {
     /// Keep the objects no GC root leads to, instead of removing them.
     pub keep_unreachable: bool,
+    /// The heap to read in a file that holds several, from 1. `None` reads
+    /// the one chosen for the process.
+    pub heap_number: Option<u32>,
 }
 
 /// Parse an HPROF binary from a byte slice into an [`ObjectGraph`].
@@ -68,7 +71,7 @@ pub fn parse_hprof_with_options_controlled(
 ) -> CoreResult<ObjectGraph> {
     let mut cursor = Cursor::new(data);
     let mut graph = parse_hprof_reader(&mut cursor, options, observer, data.len() as u64, None)?;
-    graph.objects.values = Values::memory(data);
+    graph.objects.values = Values::memory(data, graph.heaps.number());
     Ok(graph)
 }
 
@@ -102,7 +105,7 @@ pub fn parse_hprof_file_with_options_controlled(
     let total_bytes = reader.file_length;
     let packed_read = reader.packed_read.clone();
     let mut graph = parse_hprof_reader(&mut reader, options, observer, total_bytes, packed_read)?;
-    graph.objects.values = Values::file(Path::new(path), stamp);
+    graph.objects.values = Values::file(Path::new(path), stamp, graph.heaps.number());
     Ok(graph)
 }
 
@@ -126,6 +129,8 @@ struct RawFieldDescriptor {
 struct ParserState {
     graph: ObjectGraph,
     raw_classes: HashMap<ClassId, RawClassInfo>,
+    /// The name string of each class object, from the LOAD_CLASS records.
+    class_names: HashMap<ClassId, u64>,
     /// Cache of fully-resolved field layouts, in instance dump order.
     layout_cache: HashMap<ClassId, Vec<RawFieldDescriptor>>,
     /// Address and uncompressed end of the last object array read.
@@ -242,6 +247,7 @@ fn parse_hprof_reader<R: Read>(
     let mut state = ParserState {
         graph: ObjectGraph::new(id_size),
         raw_classes: HashMap::new(),
+        class_names: HashMap::new(),
         layout_cache: HashMap::new(),
         previous_array: (0, 0),
         compressed_oops: false,
@@ -250,7 +256,11 @@ fn parse_hprof_reader<R: Read>(
     };
 
     // ── Top-level record loop ──────────────────────────────────────
-    let mut first_dump_read = false;
+    let wanted = match options.heap_number {
+        Some(number) => number,
+        None => heaps::selected_heap()?,
+    };
+    let mut counter = HeapCounter::new(wanted);
     loop {
         ensure_not_cancelled(observer)?;
         let tag = match reader.read_u8() {
@@ -258,27 +268,27 @@ fn parse_hprof_reader<R: Read>(
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e.into()),
         };
-        let _time_delta = reader.read_u32::<BigEndian>()?;
+        let time_delta = reader.read_u32::<BigEndian>()?;
         let length = reader.read_u32::<BigEndian>()?;
 
         match tag {
-            TAG_STRING_IN_UTF8 => read_string(reader, &mut state, length)?,
-            TAG_LOAD_CLASS => read_load_class(reader, &mut state, id_size)?,
-            TAG_STACK_FRAME => read_stack_frame(reader, &mut state, id_size, length)?,
-            TAG_STACK_TRACE => read_stack_trace(reader, &mut state, id_size, length)?,
-            // A file can hold several heap dumps, taken at different times. Like
-            // MAT we read the first: a HEAP_DUMP record, or segments up to
-            // HEAP_DUMP_END.
-            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT if first_dump_read => {
-                warn!("the file holds more than one heap dump; only the first is read");
-                skip_bytes(reader, length as u64)?;
+            TAG_STRING_IN_UTF8 => read_string(reader, &mut state, length, counter.passed())?,
+            TAG_LOAD_CLASS => read_load_class(reader, &mut state, id_size, counter.passed())?,
+            TAG_STACK_FRAME => {
+                read_stack_frame(reader, &mut state, id_size, length, counter.passed())?
+            }
+            TAG_STACK_TRACE => {
+                read_stack_trace(reader, &mut state, id_size, length, counter.passed())?
             }
             TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
-                read_heap_dump(reader, &mut state, id_size, length, observer)?;
-                first_dump_read = tag == TAG_HEAP_DUMP;
+                if counter.dump_record(tag, time_delta) {
+                    read_heap_dump(reader, &mut state, id_size, length, observer)?;
+                } else {
+                    skip_bytes(reader, length as u64)?;
+                }
             }
             TAG_HEAP_DUMP_END => {
-                first_dump_read = true;
+                counter.end_record();
                 skip_bytes(reader, length as u64)?;
             }
             _ => skip_bytes(reader, length as u64)?,
@@ -287,6 +297,7 @@ fn parse_hprof_reader<R: Read>(
         progress.report(completed_bytes, false);
     }
 
+    state.graph.heaps = counter.finish()?;
     state.graph.objects.sort();
     decode_pending_instances(&mut state);
 
@@ -312,7 +323,22 @@ fn parse_hprof_reader<R: Read>(
 
 // ── Top-level record readers ───────────────────────────────────────
 
-fn read_string<R: Read>(reader: &mut R, state: &mut ParserState, length: u32) -> CoreResult<()> {
+/// Put a record's value under its id. A record after the wanted heap does not
+/// replace one read before it.
+fn put<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: K, value: V, passed: bool) {
+    if passed {
+        map.entry(key).or_insert(value);
+    } else {
+        map.insert(key, value);
+    }
+}
+
+fn read_string<R: Read>(
+    reader: &mut R,
+    state: &mut ParserState,
+    length: u32,
+    passed: bool,
+) -> CoreResult<()> {
     let id_size = state.graph.identifier_size;
     if length < u32::from(id_size) {
         return Err(CoreError::InvalidInput(
@@ -324,7 +350,7 @@ fn read_string<R: Read>(reader: &mut R, state: &mut ParserState, length: u32) ->
     let mut buf = vec![0u8; str_len];
     reader.read_exact(&mut buf)?;
     let value = String::from_utf8_lossy(&buf).into_owned();
-    state.graph.strings.insert(id, value);
+    put(&mut state.graph.strings, id, value, passed);
     Ok(())
 }
 
@@ -332,19 +358,19 @@ fn read_load_class<R: Read>(
     reader: &mut R,
     state: &mut ParserState,
     id_size: u8,
+    passed: bool,
 ) -> CoreResult<()> {
     let serial = reader.read_u32::<BigEndian>()?;
     let class_obj_id = read_id(reader, id_size)?;
     let _stack_serial = reader.read_u32::<BigEndian>()?;
     let name_string_id = read_id(reader, id_size)?;
-    state.graph.loaded_classes.insert(
+    put(&mut state.class_names, class_obj_id, name_string_id, passed);
+    let class = LoadedClass {
         serial,
-        LoadedClass {
-            serial,
-            class_obj_id,
-            name_string_id,
-        },
-    );
+        class_obj_id,
+        name_string_id,
+    };
+    put(&mut state.graph.loaded_classes, serial, class, passed);
     Ok(())
 }
 
@@ -353,6 +379,7 @@ fn read_stack_frame<R: Read>(
     state: &mut ParserState,
     id_size: u8,
     length: u32,
+    passed: bool,
 ) -> CoreResult<()> {
     let mut body = vec![0u8; length as usize];
     reader.read_exact(&mut body)?;
@@ -384,7 +411,8 @@ fn read_stack_frame<R: Read>(
         state.graph.strings.get(&source_file_id).cloned()
     };
 
-    state.graph.stack_frames.insert(
+    put(
+        &mut state.graph.stack_frames,
         frame_id,
         StackFrame {
             frame_id,
@@ -393,6 +421,7 @@ fn read_stack_frame<R: Read>(
             source_file,
             line_number,
         },
+        passed,
     );
 
     Ok(())
@@ -403,6 +432,7 @@ fn read_stack_trace<R: Read>(
     state: &mut ParserState,
     id_size: u8,
     length: u32,
+    passed: bool,
 ) -> CoreResult<()> {
     let mut body = vec![0u8; length as usize];
     reader.read_exact(&mut body)?;
@@ -416,13 +446,15 @@ fn read_stack_trace<R: Read>(
         frame_ids.push(read_id(&mut cursor, id_size)?);
     }
 
-    state.graph.stack_traces.insert(
+    put(
+        &mut state.graph.stack_traces,
         serial,
         StackTrace {
             serial,
             thread_serial,
             frame_ids,
         },
+        passed,
     );
 
     Ok(())
@@ -845,14 +877,14 @@ fn resolve_class_names(
     state: &mut ParserState,
     observer: &dyn OperationObserver,
 ) -> CoreResult<()> {
-    // Build a map: class_obj_id → name string from loaded_classes + string table.
+    // Build a map: class_obj_id → name, from the LOAD_CLASS records.
     let mut class_names: HashMap<ClassId, String> = HashMap::new();
-    for (index, lc) in state.graph.loaded_classes.values().enumerate() {
+    for (index, (&class_id, name_id)) in state.class_names.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             ensure_not_cancelled(observer)?;
         }
-        if let Some(name) = state.graph.strings.get(&lc.name_string_id) {
-            class_names.insert(lc.class_obj_id, java_class_name(name));
+        if let Some(name) = state.graph.strings.get(name_id) {
+            class_names.insert(class_id, java_class_name(name));
         }
     }
 
@@ -1171,6 +1203,7 @@ mod tests {
             data,
             ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
     }
@@ -1244,6 +1277,7 @@ mod tests {
 
         let options = ParseOptions {
             keep_unreachable: true,
+            ..Default::default()
         };
         let controlled = parse_hprof_with_options_controlled(&data, options, &observer)
             .expect("controlled parse should succeed");
@@ -1424,6 +1458,7 @@ mod tests {
 
         let options = ParseOptions {
             keep_unreachable: true,
+            ..Default::default()
         };
         let graph = parse_hprof_with_options(&builder.build(), options).unwrap();
 
@@ -1457,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_heap_dump_of_a_file_is_read() {
+    fn one_heap_dump_of_a_file_is_read_the_first_by_default() {
         let dump = |id: u64| {
             let mut heap = HeapDumpBuilder::new(4);
             heap.add_gc_root_sticky_class(id)
@@ -1476,10 +1511,43 @@ mod tests {
         second.add_heap_dump_segment(dump(0x2000));
         segments.extend(&second.build()[HprofBuilder::new(4).build().len()..]);
 
+        let choose = |number| ParseOptions {
+            heap_number: Some(number),
+            ..ParseOptions::default()
+        };
         for data in [records.build(), segments] {
-            let graph = parse_hprof(&data).unwrap();
-            assert!(graph.objects.contains_key(&0x1000));
-            assert!(!graph.objects.contains_key(&0x2000));
+            for (number, held, other) in [(1, 0x1000, 0x2000), (2, 0x2000, 0x1000)] {
+                let graph = parse_hprof_with_options(&data, choose(number)).unwrap();
+                assert!(graph.objects.contains_key(&held));
+                assert!(!graph.objects.contains_key(&other));
+                assert!(graph.heaps.note().is_some());
+            }
+            assert!(parse_hprof_with_options(&data, choose(3)).is_err());
+        }
+    }
+
+    /// A later dump of the same file can give a class's address to another.
+    #[test]
+    fn a_later_dump_does_not_rename_a_class_of_the_heap_read() {
+        let dump = |string: u64, name: &str| {
+            let mut builder = HprofBuilder::new(4);
+            builder.add_string(string, name);
+            builder.add_load_class(1, 0x100, 0, string);
+            let mut heap = HeapDumpBuilder::new(4);
+            heap.add_class_dump(0x100, 0, 0, &[]);
+            builder.add_heap_dump(heap.build());
+            builder.build()
+        };
+        let mut data = dump(1, "First");
+        data.extend(&dump(2, "Second")[HprofBuilder::new(4).build().len()..]);
+
+        for (number, name) in [(1, "First"), (2, "Second")] {
+            let options = ParseOptions {
+                heap_number: Some(number),
+                ..ParseOptions::default()
+            };
+            let graph = parse_hprof_with_options(&data, options).unwrap();
+            assert_eq!(graph.classes[&0x100].name.as_deref(), Some(name));
         }
     }
 
@@ -1540,6 +1608,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
         .expect("parse should succeed");
@@ -1594,6 +1663,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
         .expect("parse should succeed");
@@ -1613,6 +1683,7 @@ mod tests {
             &builder.build(),
             ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
         .expect("parse should succeed");

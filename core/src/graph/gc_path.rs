@@ -58,6 +58,7 @@ pub fn find_gc_path(request: &GcPathRequest) -> CoreResult<GcPathResult> {
         &request.heap_path,
         ParseOptions {
             keep_unreachable: request.keep_unreachable,
+            ..Default::default()
         },
     )?;
     find_gc_path_in_graph(
@@ -301,6 +302,7 @@ pub fn find_all_gc_paths(request: &AllPathsRequest) -> CoreResult<GcPathResult> 
         &request.heap_path,
         ParseOptions {
             keep_unreachable: request.keep_unreachable,
+            ..Default::default()
         },
     )?;
     find_all_gc_paths_in_graph(&graph, request)

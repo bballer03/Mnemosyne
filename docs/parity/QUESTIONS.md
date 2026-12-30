@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q61 (2026-12-30) A file with several heaps opens at heap 1, `--heap-number` chooses (P1-12)
+**Choice:** a new global CLI flag `--heap-number N` and the variable
+`MNEMOSYNE_HEAP_NUMBER` (for `serve`, `mnemosyne-web` and the desktop app). The
+choice holds for the whole process, so `diff` reads heap N of both files. With
+`run`, give the flag before the query name. Without it heap 1 is read and a
+note says what else the file holds; MAT instead refuses until told. A number
+the file does not have is an error (MCP code `no_such_heap`). Each heap has its
+own snapshot cache entry. The note is on stderr, in `analyze` provenance and in
+MCP `run_*` results (`heap`).
+**Reason:** an addition; files with one heap behave as before. To undo, revert
+the commit.
+Answer:
+
 ## Q60 (2026-12-30) Gzip dumps: field values come from an unpacked temporary file (P1-11)
 **Choice:** the parse streams the `.gz`. The first question about field values
 unpacks the whole dump into a file with no name in the snapshot cache folder

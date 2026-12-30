@@ -4,6 +4,7 @@
 Usage: scripts/parity/diff.py [options] DUMP.hprof [DUMP.hprof ...]
 
 --keep-unreachable makes both tools keep the unreachable objects.
+--heap N compares heap N of a file that holds several.
 --jobs N compares N dumps at the same time (default 4).
 --fresh-mat asks MAT again instead of using its earlier answers.
 
@@ -515,11 +516,12 @@ def diff_policy(dump, classes, top_level, leaks):
 
 
 def tiny_dump(path):
-    """An HPROF with one rooted byte[0]: the smallest dump with an object graph."""
+    """An HPROF with one rooted byte[0]: the smallest dump with an object graph.
+    It holds as many heaps as --heap asks for, so that one can be chosen."""
     record = lambda tag, body: struct.pack(">BII", tag, 0, len(body)) + body
     heap = (struct.pack(">BI", 0xFF, 1)  # ROOT_UNKNOWN
             + struct.pack(">BIIIB", 0x23, 1, 0, 0, 8))  # byte[0]
-    path.write_bytes(b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 4, 0) + record(0x0C, heap))
+    path.write_bytes(b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 4, 0) + record(0x0C, heap) * int(os.environ.get("MNEMOSYNE_HEAP_NUMBER", 1)))
 
 
 def diff_object_diff(dump, classes):
@@ -1160,6 +1162,11 @@ def mat_class_sets(dump, classes):
 def run(command, log):
     with open(log, "w") as out:
         status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT).returncode
+    # On stderr with a file of several heaps; the checks read what comes on stdout.
+    text = Path(log).read_text(errors="surrogateescape")
+    if "note: the file holds " in text:
+        Path(log).write_text(re.sub(r"(?m)^note: the file holds .*\n", "", text),
+                             errors="surrogateescape")
     if status:
         raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
 
@@ -1382,6 +1389,7 @@ def compare_one(source, fresh_mat):
 def main(args):
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("--keep-unreachable", action="store_true")
+    parser.add_argument("--heap", type=int)
     parser.add_argument("--fresh-mat", action="store_true")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("dumps", nargs="+", type=Path)
@@ -1390,6 +1398,10 @@ def main(args):
         # MAT indexes the dump on its first run, so every run gets the option.
         KEEP_MAT.append("-keep_unreachable_objects")
         KEEP_OURS.append("--keep-unreachable")
+    if args.heap:
+        # In KEEP_MAT, so that each heap has MAT indexes and answers of its own.
+        KEEP_MAT.append(f"-snapshot_identifier=#{args.heap}")
+        os.environ["MNEMOSYNE_HEAP_NUMBER"] = str(args.heap)
     different = 0
     failed = []
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:

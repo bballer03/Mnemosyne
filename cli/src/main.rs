@@ -27,6 +27,7 @@ fn write_or_ignore_closed_pipe(mut stream: impl std::io::Write, text: std::fmt::
     }
 }
 
+use mnemosyne_core::hprof::{last_heap_note, select_heap};
 use std::{
     fs,
     io::{BufWriter, Write},
@@ -108,6 +109,10 @@ struct Cli {
     /// Explicit config file path
     #[arg(short = 'c', long = "config", value_name = "FILE", global = true)]
     config: Option<PathBuf>,
+
+    /// In a file that holds several heaps, the one to read, from 1 [default: 1]
+    #[arg(long, value_name = "N", global = true, value_parser = clap::value_parser!(u32).range(1..))]
+    heap_number: Option<u32>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -765,6 +770,10 @@ async fn run() -> Result<()> {
     let cli = Cli::parse();
     let loaded_config = load_app_config(cli.config.as_deref()).map_err(map_config_error)?;
 
+    if let Some(number) = cli.heap_number {
+        select_heap(number);
+    }
+
     match cli.command {
         Commands::Parse(args) => handle_parse(args, &loaded_config.data).await?,
         Commands::Leaks(args) => handle_leaks(args, &loaded_config.data).await?,
@@ -783,6 +792,10 @@ async fn run() -> Result<()> {
         Commands::Serve(args) => handle_serve(args, &loaded_config.data).await?,
         Commands::Snapshot(cmd) => handle_snapshot(cmd).await?,
         Commands::Config => handle_config(&loaded_config)?,
+    }
+
+    if let Some(note) = last_heap_note() {
+        eprintln!("note: {note}");
     }
 
     Ok(())
@@ -1659,6 +1672,7 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
         },
     ) {
         Ok(pair) => pair,
@@ -1756,6 +1770,7 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
         },
     ) {
         Ok(pair) => pair,
@@ -1816,6 +1831,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
         args.snapshot_flags.refresh,
         ParseOptions {
             keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
         },
     ) {
         Ok(pair) => pair,

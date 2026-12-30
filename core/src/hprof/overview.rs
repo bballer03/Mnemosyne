@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::gzip::DumpReader;
+use super::heaps::{self, HeapCounter};
 use super::{
     binary_parser::read_id,
     object_graph::{field_types, field_value_size},
@@ -413,6 +414,10 @@ impl OverviewAccumulators {
             .insert(class_id, java_class_name(&class_name.into()));
     }
 
+    fn has_class_name(&self, class_id: u64) -> bool {
+        self.class_names.contains_key(&class_id)
+    }
+
     pub(crate) fn add_class_instance(&mut self, class_id: u64, approx_shallow_bytes: u64) {
         self.total_instances += 1;
         self.classes.add(class_id, approx_shallow_bytes);
@@ -467,7 +472,7 @@ pub fn parse_hprof_overview<R: Read>(
     let mut class_name_string_ids_by_serial = HashMap::new();
     let mut stack_frames = HashMap::new();
 
-    let mut first_dump_read = false;
+    let mut counter = HeapCounter::new(heaps::selected_heap()?);
     loop {
         let tag = match reader.read_u8() {
             Ok(tag) => tag,
@@ -475,7 +480,7 @@ pub fn parse_hprof_overview<R: Read>(
             Err(err) => return Err(err.into()),
         };
 
-        let _time_delta = reader.read_u32::<BigEndian>()?;
+        let time_delta = reader.read_u32::<BigEndian>()?;
         let length = reader.read_u32::<BigEndian>()?;
         total_bytes_processed += 9 + u64::from(length);
         total_record_count += 1;
@@ -488,6 +493,7 @@ pub fn parse_hprof_overview<R: Read>(
                 &mut strings,
                 &mut pending_class_ids_by_string_id,
                 &mut accumulators,
+                counter.passed(),
             )?,
             TAG_LOAD_CLASS => parse_load_class_record(
                 &mut reader,
@@ -496,6 +502,7 @@ pub fn parse_hprof_overview<R: Read>(
                 &mut pending_class_ids_by_string_id,
                 &mut class_name_string_ids_by_serial,
                 &mut accumulators,
+                counter.passed(),
             )?,
             TAG_STACK_FRAME => {
                 parse_stack_frame_record(&mut reader, id_size, length, &mut stack_frames)?
@@ -509,18 +516,28 @@ pub fn parse_hprof_overview<R: Read>(
                 &class_name_string_ids_by_serial,
                 &mut accumulators,
             )?,
-            // Only the first heap dump, as in the object graph.
-            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT if !first_dump_read => {
-                parse_heap_dump_segment_record(&mut reader, id_size, length, &mut accumulators)?;
-                first_dump_read = tag == TAG_HEAP_DUMP;
+            // One heap dump of the file, as in the object graph.
+            TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
+                if counter.dump_record(tag, time_delta) {
+                    parse_heap_dump_segment_record(
+                        &mut reader,
+                        id_size,
+                        length,
+                        &mut accumulators,
+                    )?;
+                } else {
+                    skip_bytes(&mut reader, u64::from(length))?;
+                }
             }
             TAG_HEAP_DUMP_END => {
-                first_dump_read = true;
+                counter.end_record();
                 skip_bytes(&mut reader, u64::from(length))?;
             }
             _ => skip_bytes(&mut reader, u64::from(length))?,
         }
     }
+
+    counter.finish()?;
 
     Ok(OverviewSummary::from_accumulators(
         heap_path,
@@ -547,6 +564,7 @@ fn parse_string_record<R: Read>(
     strings: &mut HashMap<u64, String>,
     pending_class_ids_by_string_id: &mut HashMap<u64, Vec<u64>>,
     accumulators: &mut OverviewAccumulators,
+    passed: bool,
 ) -> CoreResult<()> {
     if length < u32::from(id_size) {
         return Err(CoreError::HprofParseError {
@@ -560,6 +578,10 @@ fn parse_string_record<R: Read>(
     let mut buffer = vec![0u8; string_len];
     reader.read_exact(&mut buffer)?;
     let value = String::from_utf8_lossy(&buffer).into_owned();
+    // As in the object graph: later dumps may add names, not replace them.
+    if passed && strings.contains_key(&string_id) {
+        return Ok(());
+    }
     strings.insert(string_id, value.clone());
 
     if let Some(class_ids) = pending_class_ids_by_string_id.remove(&string_id) {
@@ -578,12 +600,16 @@ fn parse_load_class_record<R: Read>(
     pending_class_ids_by_string_id: &mut HashMap<u64, Vec<u64>>,
     class_name_string_ids_by_serial: &mut HashMap<u32, u64>,
     accumulators: &mut OverviewAccumulators,
+    passed: bool,
 ) -> CoreResult<()> {
     let serial = reader.read_u32::<BigEndian>()?;
     let class_id = read_id(reader, id_size)?;
     let _stack_serial = reader.read_u32::<BigEndian>()?;
     let name_string_id = read_id(reader, id_size)?;
 
+    if passed && accumulators.has_class_name(class_id) {
+        return Ok(());
+    }
     class_name_string_ids_by_serial.insert(serial, name_string_id);
     if let Some(class_name) = strings.get(&name_string_id) {
         accumulators.record_class_name(class_id, class_name.clone());
@@ -1192,6 +1218,7 @@ mod tests {
             &bytes,
             crate::hprof::ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
         .expect("deep parser should succeed on the same fixture");

@@ -19,6 +19,8 @@ pub trait Snapshot {
     fn identifier_size(&self) -> u8;
     /// Bytes per reference on the dumping JVM's heap.
     fn reference_size(&self) -> u8;
+    /// Which heap of the file this is, if the file holds several.
+    fn heap_note(&self) -> Option<String>;
     /// The byte order of UTF-16 text in `byte[]` strings.
     fn utf16_big_endian(&self) -> bool;
 
@@ -83,6 +85,10 @@ pub trait Snapshot {
 impl Snapshot for ObjectGraph {
     fn identifier_size(&self) -> u8 {
         self.identifier_size
+    }
+
+    fn heap_note(&self) -> Option<String> {
+        self.heaps.note()
     }
 
     fn reference_size(&self) -> u8 {

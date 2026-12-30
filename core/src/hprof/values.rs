@@ -5,6 +5,7 @@
 //! See docs/parity/specs/P1-03-lazy-values.md.
 
 use super::gzip;
+use super::heaps::HeapCounter;
 use super::object_graph::{field_types, field_value_size};
 use super::tags::*;
 use super::{ObjectId, ObjectKind};
@@ -93,20 +94,24 @@ pub(crate) struct Values {
     /// The dump itself, when it was parsed from memory.
     #[serde(skip)]
     memory: Option<Arc<[u8]>>,
+    /// The heap of the file that was parsed, from 1; 0 for a graph by hand.
+    heap: u32,
     #[serde(skip)]
     opened: OnceLock<Option<Arc<Opened>>>,
 }
 
 impl Values {
-    pub(crate) fn file(path: &Path, stamp: Option<Stamp>) -> Self {
+    pub(crate) fn file(path: &Path, stamp: Option<Stamp>, heap: u32) -> Self {
         Self {
+            heap,
             file: Some((path.to_path_buf(), stamp)),
             ..Self::default()
         }
     }
 
-    pub(crate) fn memory(bytes: &[u8]) -> Self {
+    pub(crate) fn memory(bytes: &[u8], heap: u32) -> Self {
         Self {
+            heap,
             memory: Some(bytes.into()),
             ..Self::default()
         }
@@ -154,7 +159,7 @@ impl Values {
                         Bytes::Mapped(unsafe { Mmap::map(&file) }.ok()?)
                     }
                 };
-                let offsets = find_offsets(&bytes, rows, number_of)?;
+                let offsets = find_offsets(&bytes, self.heap, rows, number_of)?;
                 Some(Arc::new(Opened { bytes, offsets }))
             })
             .as_deref()
@@ -203,6 +208,7 @@ impl Values {
 
 fn find_offsets(
     bytes: &Bytes,
+    heap: u32,
     rows: usize,
     number_of: impl Fn(ObjectId) -> Option<usize>,
 ) -> Option<Offsets> {
@@ -210,6 +216,7 @@ fn find_offsets(
         let mut offsets = vec![0_u32; rows];
         scan(
             bytes,
+            heap,
             |from, to| bytes.release(from, to - from),
             |id, start| {
                 if let Some(row) = number_of(id) {
@@ -222,6 +229,7 @@ fn find_offsets(
         let mut offsets = vec![0_u64; rows];
         scan(
             bytes,
+            heap,
             |from, to| bytes.release(from, to - from),
             |id, start| {
                 if let Some(row) = number_of(id) {
@@ -258,14 +266,16 @@ impl Cursor<'_> {
 }
 
 /// Call `found` with the address and data offset of every instance and
-/// primitive array of the first heap dump, the one the parser reads.
+/// primitive array of heap `heap`, the one the parser read.
 /// `passed` is told of each part of the dump that the scan is done with.
 fn scan(
     bytes: &[u8],
+    heap: u32,
     mut passed: impl FnMut(usize, usize),
     mut found: impl FnMut(ObjectId, usize),
 ) -> Option<()> {
     let mut released = 0;
+    let mut counter = HeapCounter::new(heap.max(1));
     let header = bytes.iter().position(|&byte| byte == 0)?;
     let mut cursor = Cursor {
         bytes,
@@ -280,6 +290,10 @@ fn scan(
         match tag {
             TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
                 let end = cursor.at.checked_add(length)?;
+                if !counter.dump_record(tag, 0) {
+                    cursor.skip(length)?;
+                    continue;
+                }
                 while cursor.at < end {
                     scan_record(&mut cursor, id_size, &mut found)?;
                     if cursor.at - released >= SCAN_WINDOW {
@@ -291,7 +305,10 @@ fn scan(
                     break;
                 }
             }
-            TAG_HEAP_DUMP_END => break,
+            TAG_HEAP_DUMP_END => {
+                counter.end_record();
+                cursor.skip(length)?;
+            }
             _ => cursor.skip(length)?,
         }
     }

@@ -523,6 +523,7 @@ mod tests {
             &bytes,
             crate::hprof::ParseOptions {
                 keep_unreachable: true,
+                ..Default::default()
             },
         )
         .expect("segment fixture should parse");

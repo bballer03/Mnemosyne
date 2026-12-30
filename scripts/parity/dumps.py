@@ -7,6 +7,8 @@ Usage: scripts/parity/dumps.py [--fresh]
 The set is our generated dumps (needs a JDK) plus every HPROF dump that MAT
 tests with, read from the sibling clone ($MAT_SOURCE, default ../mat). It goes
 to target/parity-dumps, which is never committed.
+
+two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 """
 
 import gzip
@@ -46,7 +48,25 @@ def generate():
                 stdout=sys.stderr,
             )
         paths.append(path)
-    return paths
+    return [*paths, two_heaps(classes)]
+
+
+def two_heaps(classes):
+    """One JVM dumped twice, the records of the second appended to the first."""
+    path = OUT / "two-heaps.hprof"
+    if not path.exists():
+        first, second = OUT / "first.hprof", OUT / "second.hprof"
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "TwoHeaps.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "TwoHeaps", str(first), str(second)],
+                       check=True, stdout=sys.stderr)
+        records = second.read_bytes()
+        # The header: a name ending in NUL, the identifier size and the time.
+        path.write_bytes(first.read_bytes() + records[records.index(0) + 13:])
+        first.unlink()
+        second.unlink()
+    return path
 
 
 def unpack_mat_dumps():
