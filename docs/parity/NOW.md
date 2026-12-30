@@ -12,7 +12,7 @@ NEXT: BUILD phase=1
 - P1-09 verified: `--sort`, `--filter` and totals on named queries (`Arrange` in registry.rs), MCP the same. 18 dumps equal in both modes, Rust 910, clippy (stable and 1.101), fmt, harness tests, UI pass.
 - Histogram grouping is the new row P1-43 (Q58).
 - MAT headless keeps only the last `-filter`: join several with commas. Its text filter is a case-sensitive search, not a whole match.
-- A full run of both modes with `--jobs 3` each took well under 90 minutes with the new MAT answers; they are cached now.
+- A full run of both modes with `--jobs 3` each finished inside a 90-minute limit while asking MAT the new questions; its answers are cached now.
 - P1-10 (local server) is next.
 
 ## Before that
