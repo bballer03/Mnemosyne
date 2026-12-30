@@ -330,6 +330,7 @@ fn parse_hprof_reader<R: Read>(
     step(3);
     // Needs every edge and shallow size, so it comes last.
     handle_unreachable(&mut state.graph, options.keep_unreachable);
+    ensure_not_cancelled(observer)?;
     step(4);
     state.graph.objects.spill();
     // The dominator tree has the same addresses.

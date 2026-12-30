@@ -1,7 +1,7 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
 use super::retained::retained_by_number;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
-use crate::operation::until_stopped;
+use crate::operation::{self, until_stopped};
 use crate::snapshot::Snapshot;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::DiGraph;
@@ -213,6 +213,11 @@ pub(crate) fn retained_size_of_classes(
 pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     let mut reachable = vec![false; graph.objects.len()];
     mark(graph, graph.root_object_ids(), &mut reachable);
+    if operation::stop_asked() {
+        // A walk cut short would list nearly every object as unreachable. The
+        // caller drops the graph.
+        return;
+    }
     // In address order, as the objects are.
     let unreachable: Vec<ObjectId> = graph
         .objects
@@ -248,7 +253,12 @@ fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = ObjectId>, reached
         .filter_map(|id| graph.number_of(id))
         .collect();
     queue.retain(|&number| !std::mem::replace(&mut reached[number as usize], true));
+    let mut walked = 0_usize;
     while let Some(number) = queue.pop() {
+        walked += 1;
+        if walked.is_multiple_of(65_536) && operation::stop_asked() {
+            return;
+        }
         for target in graph.outgoing_numbers(number) {
             if !std::mem::replace(&mut reached[target as usize], true) {
                 queue.push(target);

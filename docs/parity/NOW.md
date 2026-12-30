@@ -5,10 +5,13 @@ NEXT: BUILD phase=1
 
 **Phase:** 1 Engine (phase 0 passed on P0-44's own proof, your answer to Q36)
 **Current row:** none
-**Next three rows:** P1-69, P1-44, P1-70
+**Next three rows:** P1-44, P1-70, P1-71
 **Blocked:** none
 
 ## Last session
+- P1-69 verified: a cancel late in a class diff of the 1 GB dump is answered within 0.49 s over 33 tries (was 1.61 s). The parser's unreachable-object step now checks for a cancel. Proof: target/p1-69/ (cancel_fine.log, full.sh both modes, progress.log), Rust 932, clippy, fmt. No output or UI changed. P1-44 is a UI row: it needs a screenshot and a browser test.
+
+## Before that
 - P1-68 verified, narrowed to class diffs: 27.8 s to 8.9 s on the 1 GB dump against itself, peak 2852 MB to 2189 MB, same bytes. Both dumps are read at once (`operation::both`), without dominator trees. Proof: target/p1-68/ (before.log, after.log, pairs.log, errors.log, full.sh both modes), Rust 932, clippy, fmt, progress.py. No output or UI changed.
 - Object diffs (32 s, 41 s with cross-reference) are new row P1-71 (Q74). P1-69: a cancel 5 to 6 s into a class diff can take 1.6 s.
 
