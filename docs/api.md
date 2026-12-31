@@ -425,7 +425,7 @@ Run the full analysis pipeline and return the serialized `AnalyzeResponse`.
 - `enable_strings` boolean, optional
 - `enable_collections` boolean, optional
 - `enable_top_instances` boolean, optional
-- `top_n` number, optional
+- `top_n` number, optional; at most 100000. No list in the answer is longer, whatever a count or threshold asks for; `provenance` says when one is cut, and the totals still count everything
 - `min_collection_capacity` number, optional
 - `min_duplicate_count` number, optional
 

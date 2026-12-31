@@ -1,3 +1,4 @@
+use crate::analysis::LIST_CEILING;
 use crate::operation::{stop_asked, until_stopped, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 use crate::{
@@ -241,6 +242,10 @@ const ALT_PARENT_CAP: usize = 8;
 /// though `max_paths` already bounds the *result* count.
 const MAX_BACKTRACK_WORK: usize = 50_000;
 
+/// The most objects all the returned paths hold together: a count of paths does
+/// not bound the answer, since each can be as long as the search allows.
+const MAX_PATH_NODES: usize = 1_000_000;
+
 /// A root→target chain of object ids,
 /// reconstructed by [`build_paths_from_parents`] before being rendered into
 /// [`GcPathNode`]s by [`chain_to_nodes`].
@@ -347,8 +352,9 @@ pub fn find_all_gc_paths_in_graph(
     // than `max_paths` of them are needed. Backtracking gives up on a path of
     // more than MAX_BACKTRACK_WORK objects.
     let root_ids: HashSet<u64> = graph.root_object_ids().collect();
+    let max_paths = request.max_paths.min(LIST_CEILING);
     let take = Take {
-        count: request.max_paths,
+        count: max_paths,
         depth: MAX_BACKTRACK_WORK - 1,
     };
     let (parents, too_deep) =
@@ -356,10 +362,11 @@ pub fn find_all_gc_paths_in_graph(
 
     let mut all_paths: Vec<Vec<GcPathNode>> = Vec::new();
     let mut truncated = too_deep;
-    let mut budget = request.max_paths;
+    let mut budget = max_paths;
+    let mut nodes = MAX_PATH_NODES;
 
     for (idx, &instance_id) in instances.iter().enumerate() {
-        if budget == 0 {
+        if budget == 0 || nodes == 0 {
             truncated = true;
             break;
         }
@@ -367,8 +374,15 @@ pub fn find_all_gc_paths_in_graph(
         if !parents.contains_key(&instance_id) && !root_ids.contains(&instance_id) {
             continue;
         }
-        let (mut paths, hit_cap) =
-            build_paths_from_parents(graph, id_size, &root_ids, &parents, instance_id, budget);
+        let (mut paths, hit_cap) = build_paths_from_parents(
+            graph,
+            id_size,
+            &root_ids,
+            &parents,
+            instance_id,
+            budget,
+            &mut nodes,
+        );
         if hit_cap {
             truncated = true;
         }
@@ -544,7 +558,15 @@ pub fn enumerate_gc_paths(
     let root_ids: HashSet<u64> = graph.root_object_ids().collect();
     let (parents, _) = parents_of_shortest_paths(graph, &root_ids, &[target_id], max_depth, ANY);
     let id_size = graph.identifier_size() as usize;
-    build_paths_from_parents(graph, id_size, &root_ids, &parents, target_id, max_paths)
+    build_paths_from_parents(
+        graph,
+        id_size,
+        &root_ids,
+        &parents,
+        target_id,
+        max_paths.min(LIST_CEILING),
+        &mut { MAX_PATH_NODES },
+    )
 }
 
 /// Bounded backtracking reconstruction of root→target paths from the
@@ -558,6 +580,7 @@ fn build_paths_from_parents(
     parents: &ParentEdges,
     target_id: u64,
     max_paths: usize,
+    nodes: &mut usize,
 ) -> (Vec<Vec<GcPathNode>>, bool) {
     let mut results: Vec<PathChain> = Vec::new();
     let mut truncated = false;
@@ -578,6 +601,13 @@ fn build_paths_from_parents(
         if root_ids.contains(&current) {
             let mut complete = chain;
             complete.reverse();
+            // The first path that does not fit ends the list.
+            let Some(left) = nodes.checked_sub(complete.len()) else {
+                *nodes = 0;
+                truncated = true;
+                break;
+            };
+            *nodes = left;
             results.push(complete);
             continue;
         }
@@ -700,6 +730,26 @@ mod tests {
                 kind: ObjectKind::Instance,
             },
         );
+    }
+
+    #[test]
+    fn paths_past_the_object_budget_are_left_out_and_said_so() {
+        let mut graph = ObjectGraph::new(8);
+        for root in [10, 11, 12] {
+            add_referrer(&mut graph, root, &[1]);
+            graph.gc_roots.push(GcRoot {
+                object_id: root,
+                root_type: GcRootType::StickyClass,
+            });
+        }
+        add_referrer(&mut graph, 1, &[]);
+        let roots: HashSet<u64> = HashSet::from([10, 11, 12]);
+        let (parents, _) = parents_of_shortest_paths(&graph, &roots, &[1], usize::MAX, ANY);
+        // Three paths of two objects each; five objects hold two of them.
+        let mut nodes = 5;
+        let (paths, truncated) =
+            build_paths_from_parents(&graph, 8, &roots, &parents, 1, 10, &mut nodes);
+        assert_eq!((paths.len(), truncated, nodes), (2, true, 0));
     }
 
     #[test]

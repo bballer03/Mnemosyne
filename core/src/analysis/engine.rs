@@ -5,6 +5,7 @@ use super::{
     ClassLoaderReport, CollectionReport, ReferrerReport, StringReport, ThreadReport,
     TopInstancesReport,
 };
+use crate::analysis::{smallest, LIST_CEILING};
 use crate::{
     config::{AnalysisConfig, AppConfig},
     errors::{CoreError, CoreResult},
@@ -24,8 +25,8 @@ use crate::{
     snapshot::Snapshot,
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::{
-    cmp,
     collections::{hash_map::DefaultHasher, HashMap},
     hash::{Hash, Hasher},
     str::FromStr,
@@ -367,41 +368,68 @@ fn assemble_graph_backed_analysis(
     step()?;
     // Thread names, strings, array contents and collection sizes are values.
     // Without them these sections would hold made-up names and zeros.
+    let top_n = request.top_n.min(LIST_CEILING);
     let asks_values = request.enable_threads
         || request.enable_strings
         || request.enable_collections
         || request.enable_duplicate_arrays;
     let values = asks_values && obj_graph.values_available();
-    let thread_report = (values && request.enable_threads)
-        .then(|| inspect_threads(obj_graph, Some(dom), request.top_n));
+    let thread_report =
+        (values && request.enable_threads).then(|| inspect_threads(obj_graph, Some(dom), top_n));
     step()?;
     let classloader_report = request
         .enable_classloaders
         .then(|| analyze_classloaders(obj_graph, Some(dom)));
     step()?;
-    let collection_report = (values && request.enable_collections)
+    let mut collection_report = (values && request.enable_collections)
         .then(|| inspect_collections(obj_graph, Some(dom), request.min_collection_capacity));
     step()?;
-    let string_report = (values && request.enable_strings).then(|| {
-        analyze_strings(
-            obj_graph,
-            Some(dom),
-            request.top_n,
-            request.min_duplicate_count,
-        )
-    });
+    let mut string_report = (values && request.enable_strings)
+        .then(|| analyze_strings(obj_graph, Some(dom), top_n, request.min_duplicate_count));
     step()?;
-    let array_report = (values && request.enable_duplicate_arrays)
+    let mut array_report = (values && request.enable_duplicate_arrays)
         .then(|| analyze_duplicate_arrays(obj_graph, request.min_duplicate_count));
     step()?;
     let top_instances = request
         .enable_top_instances
-        .then(|| find_top_instances(obj_graph, Some(dom), request.top_n));
+        .then(|| find_top_instances(obj_graph, Some(dom), top_n));
     step()?;
     let referrer_report = request
         .enable_by_referrer
-        .then(|| analyze_by_referrer(obj_graph, Some(dom), request.top_n));
+        .then(|| analyze_by_referrer(obj_graph, Some(dom), top_n));
     step()?;
+
+    // The totals beside each list still count everything.
+    let mut cut = Vec::new();
+    let mut ceiling = |name: &'static str, length: usize| {
+        if length > LIST_CEILING {
+            cut.push(name);
+        }
+    };
+    if let Some(report) = &mut string_report {
+        if request.top_n > LIST_CEILING {
+            ceiling("largest strings", report.total_strings);
+        }
+        ceiling("duplicate strings", report.duplicate_groups.len());
+        report.duplicate_groups.truncate(LIST_CEILING);
+    }
+    if let Some(report) = &mut collection_report {
+        ceiling("oversized collections", report.oversized_collections.len());
+        report.oversized_collections.truncate(LIST_CEILING);
+    }
+    if let Some(report) = &mut array_report {
+        ceiling("duplicate arrays", report.duplicate_groups.len());
+        report.duplicate_groups.truncate(LIST_CEILING);
+    }
+    if request.top_n > LIST_CEILING {
+        if let Some(report) = &top_instances {
+            ceiling("largest objects", report.total_count);
+        }
+        if let Some(report) = &referrer_report {
+            ceiling("most referred to objects", report.total_objects_considered);
+        }
+    }
+
     Ok((
         graph_metrics,
         graph_leaks,
@@ -420,6 +448,11 @@ fn assemble_graph_backed_analysis(
             .chain(
                 (asks_values && !values).then(|| {
                     format!("threads, strings, arrays and collections {DUMP_UNAVAILABLE}")
+                }),
+            )
+            .chain(
+                cut.into_iter().map(|list| {
+                    format!("the {list} list holds the first {LIST_CEILING} entries only")
                 }),
             )
             .map(|note| ProvenanceMarker::new(ProvenanceKind::Partial, note))
@@ -1167,59 +1200,67 @@ fn build_leak_suspects(
     graph: &impl Snapshot,
     options: &LeakDetectionOptions,
 ) -> (Vec<LeakSuspect>, u64) {
-    let mut suspects = Vec::new();
-
     let ids = graph.object_ids().0;
-    for (number, &retained_size) in dom.retained_sizes_by_number().iter().enumerate() {
-        // Severity first, by number: it rules out most objects, and building
-        // one reads its columns back into memory.
-        let severity = severity_from_size(retained_size);
-        if severity < options.min_severity {
-            continue;
-        }
-        let obj_id = ids[number];
-        let obj = graph
-            .object(obj_id)
-            .expect("the tree numbers these objects");
+    let retained = dom.retained_sizes_by_number();
+    let mut total = 0;
+    // Only the key of each object that passes is kept, and of those the best
+    // ten: a low severity lets millions through.
+    let ranked = retained
+        .iter()
+        .enumerate()
+        .filter_map(|(number, &retained_size)| {
+            // Severity first: it rules out most objects.
+            if severity_from_size(retained_size) < options.min_severity {
+                return None;
+            }
+            let obj_id = ids[number];
+            // All by number: building an object reads its columns back.
+            let class_id = graph.class_of(number as u32);
+            let class_name = graph.class_name(class_id).unwrap_or("<unknown>");
+            if !matches_package_filters(class_name, &options.package_filters) {
+                return None;
+            }
 
-        let class_name = graph.class_name(obj.class_id()).unwrap_or("<unknown>");
-        if !matches_package_filters(class_name, &options.package_filters) {
-            continue;
-        }
+            let leak_kind = infer_kind_from_class_name(class_name);
+            if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
+                return None;
+            }
 
-        let leak_kind = infer_kind_from_class_name(class_name);
-        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
-            continue;
-        }
-
-        let shallow_size = obj.shallow_size();
-        let ratio = retained_size as f64 / shallow_size.max(1) as f64;
-
-        let score = retained_size as f64 * (ratio + 1.0_f64).log2();
-
-        suspects.push(LeakSuspect {
-            object_id: obj_id,
-            class_name: class_name.to_string(),
-            shallow_size,
-            retained_size,
-            ratio,
-            is_accumulation_point: false,
-            dominated_count: 0,
-            reference_chain: build_reference_chain(dom, graph, obj_id),
-            score,
+            total += 1;
+            let shallow_size = graph.shallow_size(number as u32);
+            let ratio = retained_size as f64 / shallow_size.max(1) as f64;
+            let score = retained_size as f64 * (ratio + 1.0_f64).log2();
+            // A score is never negative, so its bits are in its order.
+            Some((
+                Reverse(score.to_bits()),
+                Reverse(retained_size),
+                class_name,
+                obj_id,
+            ))
         });
-    }
+    let mut suspects: Vec<LeakSuspect> = smallest(10, ranked)
+        .into_iter()
+        .map(
+            |(Reverse(score), Reverse(retained_size), class_name, obj_id)| {
+                let shallow_size = graph
+                    .object(obj_id)
+                    .expect("the tree numbers these objects")
+                    .shallow_size();
+                LeakSuspect {
+                    object_id: obj_id,
+                    class_name: class_name.to_string(),
+                    shallow_size,
+                    retained_size,
+                    ratio: retained_size as f64 / shallow_size.max(1) as f64,
+                    is_accumulation_point: false,
+                    dominated_count: 0,
+                    reference_chain: build_reference_chain(dom, graph, obj_id),
+                    score: f64::from_bits(score),
+                }
+            },
+        )
+        .collect();
 
-    suspects.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(cmp::Ordering::Equal)
-            .then_with(|| b.retained_size.cmp(&a.retained_size))
-            .then_with(|| a.class_name.cmp(&b.class_name))
-            .then_with(|| a.object_id.cmp(&b.object_id))
-    });
-    let total = suspects.len() as u64;
-    suspects.truncate(10);
     fill_dominated_counts(dom, &mut suspects, options.accumulation_threshold);
     (suspects, total)
 }

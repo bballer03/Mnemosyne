@@ -102,7 +102,7 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
             bucket_bits: request.retained_bucket_bits,
             min_retained_bytes: request.min_retained_bytes,
             retained_change_threshold: request.retained_change_threshold,
-            top_n: request.top_n,
+            top_n: request.top_n.min(crate::analysis::LIST_CEILING),
             max_fingerprints: max_object_diff_fingerprints(),
         },
     )

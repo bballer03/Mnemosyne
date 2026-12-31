@@ -50,6 +50,16 @@ pub fn analyze_by_referrer(
     dominator: Option<&DominatorTree>,
     top_n: usize,
 ) -> ReferrerReport {
+    rank_by_referrer(graph, dominator, top_n, |_| true)
+}
+
+/// [`analyze_by_referrer`] over the objects whose number `ranks` accepts.
+pub(crate) fn rank_by_referrer(
+    graph: &impl Snapshot,
+    dominator: Option<&DominatorTree>,
+    top_n: usize,
+    ranks: impl Fn(u32) -> bool,
+) -> ReferrerReport {
     let id_size = graph.identifier_size() as usize;
 
     let total_objects_considered = graph.object_count();
@@ -61,15 +71,17 @@ pub fn analyze_by_referrer(
     // the order of the numbers.
     let ranked = smallest(
         top_n,
-        (0..total_objects_considered as u32).map(|number| {
-            let size = retained.map(|sizes| sizes[number as usize]);
-            (
-                Reverse(counts[number as usize]),
-                Reverse(size.unwrap_or(0)),
-                number,
-                size,
-            )
-        }),
+        (0..total_objects_considered as u32)
+            .filter(|&number| ranks(number))
+            .map(|number| {
+                let size = retained.map(|sizes| sizes[number as usize]);
+                (
+                    Reverse(counts[number as usize]),
+                    Reverse(size.unwrap_or(0)),
+                    number,
+                    size,
+                )
+            }),
     );
     drop(counts);
 

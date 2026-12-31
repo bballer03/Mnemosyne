@@ -1700,7 +1700,7 @@ fn tool_catalog() -> Value {
                     { "name": "by_referrer", "type": "boolean", "required": false, "description": "Attach the group-by-referrer report (objects ranked by incoming reference count)." },
                     { "name": "enable_duplicate_arrays", "type": "boolean", "required": false, "description": "Attach duplicate primitive-array content detection." },
                     keep_unreachable_param(),
-                    { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections." },
+                    { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections, at most 100000. No list is longer; provenance says when one is cut." },
                     { "name": "min_collection_capacity", "type": "number", "required": false, "description": "Minimum collection capacity to report." },
                     { "name": "min_duplicate_count", "type": "number", "required": false, "description": "Minimum duplicate string/array count to report." },
                     snapshot_param()
@@ -1753,7 +1753,7 @@ fn tool_catalog() -> Value {
                     { "name": "max_depth", "type": "number", "required": false, "description": "Optional traversal depth cap." },
                     { "name": "all_paths", "type": "boolean", "required": false, "description": "Return all paths (bounded by max_paths) instead of only the shortest." },
                     { "name": "by_class", "type": "string", "required": false, "description": "Find all-paths for every live instance of this class instead of a single object_id." },
-                    { "name": "max_paths", "type": "number", "required": false, "description": "Shared path-enumeration budget across the whole all_paths/by_class query. Default 20." },
+                    { "name": "max_paths", "type": "number", "required": false, "description": "Shared path-enumeration budget across the whole all_paths/by_class query. Default 20. At most 100000 paths and a million objects on them; truncated says the list is cut." },
                     snapshot_param()
                 ]
             },
@@ -1970,7 +1970,7 @@ const QUERY_ROW_LIMIT: u64 = 100;
 
 /// The most rows one reply holds, whatever `limit` asks for: a reply is built
 /// in memory, and one of millions of rows aborts the server.
-const QUERY_ROW_CEILING: u64 = 100_000;
+const QUERY_ROW_CEILING: u64 = crate::analysis::LIST_CEILING as u64;
 
 /// The tool that runs `query` is `run_<name>`.
 const QUERY_TOOL_PREFIX: &str = "run_";

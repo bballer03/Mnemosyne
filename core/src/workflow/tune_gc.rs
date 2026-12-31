@@ -29,6 +29,7 @@
 //! - `thread_local_review` calls [`crate::analysis::inspect_threads`] as-is.
 //! - `top_retainers` calls [`crate::graph::DominatorTree::top_retained`] as-is.
 
+use crate::analysis::LIST_CEILING;
 use crate::snapshot::Snapshot;
 use std::collections::{BTreeMap, HashSet};
 
@@ -199,7 +200,7 @@ fn run_thread_local_review(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
-    let report = inspect_threads(&graph, Some(&dominator), top_n);
+    let report = inspect_threads(&graph, Some(&dominator), top_n.min(LIST_CEILING));
 
     let value = serde_json::to_value(&report)?;
     state.context["thread_local_review"] = value.clone();
@@ -218,7 +219,7 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
     let id_size = graph.identifier_size() as usize;
 
     let top_retainers: Vec<Value> = dominator
-        .top_retained(top_n)
+        .top_retained(top_n.min(LIST_CEILING))
         .into_iter()
         .map(|(object_id, retained_bytes)| {
             let class_name = graph
@@ -235,7 +236,8 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
         })
         .collect();
 
-    let output = json!({ "top_retainers": top_retainers });
+    let truncated = top_n > LIST_CEILING && top_retainers.len() == LIST_CEILING;
+    let output = json!({ "top_retainers": top_retainers, "truncated": truncated });
     state.context["top_retainers"] = output.clone();
     Ok(output)
 }

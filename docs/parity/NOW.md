@@ -1,19 +1,14 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: GATE phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 8: NO-GO, one fix)
+**Phase:** 1 Engine (gate 8's fix is in; run the gate again)
 **Current row:** none
-**Next three rows:** P1-76 (the fix), the phase 1 gate again, then phase 2
+**Next three rows:** the phase 1 gate, then phase 2
 **Blocked:** none
 
-## Fixes from gate 8 (do first)
-1. P1-76: a huge `max_paths` (gc-path, MCP find_gc_path) or `top_n` (MCP
-   analyze_heap by_referrer) aborts the process. Put a ceiling on every count a
-   caller can give, say when an answer is cut, and prove it on both big dumps.
-
-This is the second failed phase 1 gate. A third one means STATE: WAITING.
+This gate has failed twice. A third NO-GO means STATE: WAITING.
 
 ## Gate 8 (on a52da3f, clean build, empty cache)
 - Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable. The
@@ -46,6 +41,9 @@ This is the second failed phase 1 gate. A third one means STATE: WAITING.
 - MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
 
 ## Last session
+- P1-76 verified: no count or threshold a caller gives makes a list longer than 100000 entries (Q77), and `leaks --min-severity low` no longer aborts on the 1 GB dump. Proof: target/p176/ (ceil.py, wf.py, full.sh with the gate 8 dump, both modes, big-200m), Rust 933, clippy (stable and 1.101), fmt, UI 597. New row P6-08 (slow object diff and workflow steps). cargo needs the real HOME: set a fresh HOME only after building.
+
+## Before that
 - P1-64 verified again after gate 7: an MCP reply holds at most 100000 rows (Q75), and diff.py pages. The whole diff.py run of the 5 M object dump ends with every section equal (target/p1-64/big.log; about 30 minutes with new MAT queries, Python up to 5.3 GB of 9 GB, so run that dump alone, not with --jobs). Rust 932, clippy (stable), fmt, Python tests, 20 dumps in both modes. No UI or desktop code changed.
 
 ## Before that

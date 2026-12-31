@@ -347,7 +347,8 @@ struct GcPathArgs {
     #[arg(long = "by-class", value_name = "CLASS_NAME")]
     by_class: Option<String>,
     /// Shared path-enumeration budget across the whole `--all-paths` /
-    /// `--by-class` query (not per-path, not per-instance).
+    /// `--by-class` query (not per-path, not per-instance). At most 100000
+    /// paths and a million objects on them; the list says when it is cut.
     #[arg(long = "max-paths", default_value_t = 20)]
     max_paths: usize,
     #[command(flatten)]

@@ -15,6 +15,7 @@ use super::{
     tags::*,
 };
 use crate::analysis::ProvenanceMarker;
+use crate::analysis::LIST_CEILING;
 use crate::errors::{CoreError, CoreResult};
 use crate::hprof::java_class_name;
 use crate::operation::NoopOperationObserver;
@@ -403,7 +404,7 @@ impl OverviewAccumulators {
         Self {
             classes: ClassAccumulator::new(options.max_class_table_size),
             total_instances: 0,
-            top_instances: TopNCollector::new(options.top_n_instances),
+            top_instances: TopNCollector::new(options.top_n_instances.min(LIST_CEILING)),
             gc_root_counts: GcRootCounter::default(),
             thread_frames: ThreadFrameBuffer::new(options.max_thread_frames),
             class_names: HashMap::new(),

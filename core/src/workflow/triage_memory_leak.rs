@@ -18,14 +18,9 @@
 //!   (what the `detect` step returns) does not carry a raw object id, only a
 //!   `class_name`, and `by_class` is the exact existing enumeration mode
 //!   `find_all_gc_paths` already supports for "every live instance of this
-//!   class" (see its own doc comment). `analyze_by_referrer` ranks the
-//!   *whole* graph by referrer count, so to get "the referrer profile for
-//!   the chosen suspect's class" specifically, this step requests a `top_n`
-//!   wide enough to cover every object in the graph and then filters the
-//!   ranked entries down to the ones whose `class_name` matches the chosen
-//!   leak -- still the same unmodified `analyze_by_referrer` function, just
-//!   called with a large `top_n` and filtered afterward, not a new ranking
-//!   algorithm.
+//!   class" (see its own doc comment). The referrer
+//!   profile ranks only the instances of the chosen suspect's class (at most
+//!   [`crate::analysis::LIST_CEILING`] of them).
 //! - `explain` calls [`crate::analysis::analyze_heap`] (AI disabled) plus
 //!   [`crate::analysis::generate_ai_insights_async`], the same two calls the
 //!   `explain_leak` MCP tool's `heap_path` branch makes today.
@@ -45,9 +40,11 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::analysis::LIST_CEILING;
+use crate::snapshot::Snapshot;
 use crate::{
     analysis::{
-        analyze_by_referrer, analyze_heap, detect_leaks, focus_leaks, generate_ai_insights_async,
+        analyze_heap, detect_leaks, focus_leaks, generate_ai_insights_async, rank_by_referrer,
         validate_leak_id, AnalyzeRequest, LeakDetectionOptions, LeakInsight, LeakKind,
         LeakSeverity,
     },
@@ -282,16 +279,12 @@ fn run_investigate_suspect(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
-    // See module doc comment: analyze_by_referrer ranks the whole graph, so
-    // request every object and filter to the suspect's class afterward
-    // rather than trusting a small top_n to happen to include it.
-    let referrer_top_n = graph.object_count().max(1);
-    let referrer_report = analyze_by_referrer(&graph, Some(&dominator), referrer_top_n);
-    let referrer_entries: Vec<_> = referrer_report
-        .entries
-        .into_iter()
-        .filter(|entry| entry.class_name == chosen.class_name)
-        .collect();
+    // Only the suspect's class is ranked, so a small instance of it is not
+    // lost behind the other classes.
+    let referrer_entries = rank_by_referrer(&graph, Some(&dominator), LIST_CEILING, |number| {
+        graph.class_name(graph.class_of(number)) == Some(chosen.class_name.as_str())
+    })
+    .entries;
 
     state.context["chosen_leak_id"] = json!(parsed.leak_id);
     state.context["chosen_class_name"] = json!(chosen.class_name);
@@ -304,6 +297,7 @@ fn run_investigate_suspect(state: &mut WorkflowState, input: &Value) -> CoreResu
         "gc_path_length": gc_path.path_length,
         "gc_path_truncated": gc_path.truncated,
         "referrer_entry_count": referrer_entries.len(),
+        "referrer_entries_truncated": referrer_entries.len() == LIST_CEILING,
         "referrer_entries": referrer_entries,
     }))
 }

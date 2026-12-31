@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q77 (2026-12-31) No list a caller sizes is longer than 100000 entries (P1-76)
+**Choice:** a larger `top_n` or `max_paths`, or a threshold of 0, is cut to
+100000 entries without an error; the answer says so and the totals count
+everything. GC paths also hold at most 1000000 objects together. This covers
+CLI, MCP and workflows. CLI `query` still writes every row.
+**Reason:** the server aborted. Same number and behaviour as Q75. To undo,
+revert the commit or change `LIST_CEILING`.
+Answer:
+
 ## Q76 (2026-12-31) Rows with equal sort keys may come in another order than MAT's
 **Question:** the gate 8 dump has two package groups with 500 objects each;
 sorted by objects, MAT and Mnemosyne list them in opposite orders. Is that a

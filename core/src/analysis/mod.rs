@@ -17,10 +17,16 @@ pub use collection::*;
 pub use engine::*;
 pub use inspector::*;
 pub use mode::{AnalysisMode, OVERVIEW_AUTO_THRESHOLD_BYTES};
+pub(crate) use referrers::rank_by_referrer;
 pub use referrers::*;
 pub use string_analysis::*;
 pub use thread::*;
 pub use top_instances::*;
+
+/// The most entries of a list that a caller's count or threshold can make long:
+/// top-n results, duplicate groups, GC paths, query rows over MCP. A list this
+/// ceiling cuts says so.
+pub const LIST_CEILING: usize = 100_000;
 
 /// The `count` smallest items, smallest first. It holds no more than that many
 /// at a time, so a walk over every object of a heap stays small.
