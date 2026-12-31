@@ -1,5 +1,5 @@
-STATE: WAITING
-NEXT: BUILD phase=1
+STATE: RUN
+NEXT: BUILD phase=1 HARD
 
 # Now
 
@@ -371,3 +371,8 @@ NEXT: BUILD phase=1
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
+
+## Note from the owner
+Try every blocked row again with a different approach. Split a row that is too
+big. If a gate failed, fix its findings first. Never weaken the proof. Remove
+this note when done.
