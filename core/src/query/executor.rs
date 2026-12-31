@@ -1157,12 +1157,26 @@ fn class_name_matches(graph: &impl Snapshot, class_id: u64, pattern: &ClassPatte
     }
 }
 
+/// Each `*` stands for any text, also none.
 fn glob_match(pattern: &str, value: &str) -> bool {
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
-        value.starts_with(prefix) && value.ends_with(suffix)
-    } else {
-        pattern == value
-    }
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == value;
+    };
+    let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
+    let Some(mut value) = value
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    // Taking the first place where a part occurs leaves the most for the next one.
+    middle.split('*').all(|part| {
+        let found = value.find(part);
+        if let Some(at) = found {
+            value = &value[at + part.len()..];
+        }
+        found.is_some()
+    })
 }
 
 /// Compiles every `=~` regex pattern in `filter.conditions` once, up front,
@@ -1549,4 +1563,34 @@ fn project_row(
         })
         .collect();
     (row, cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn a_star_in_a_class_pattern_is_any_text_in_any_place() {
+        for (pattern, value, fits) in [
+            ("a.*", "a.B", true),
+            ("*.B", "a.B", true),
+            ("a.*B", "a.B", true),
+            ("*String*", "java.lang.StringBuilder", true),
+            ("*String*", "java.lang.Object", false),
+            ("*a*b*c", "xaybzc", true),
+            ("*a*b*c", "xbyazc", false),
+            ("**", "a", true),
+            ("*", "", true),
+            // The two ends do not share a letter.
+            ("ab*ba", "aba", false),
+            ("a*b*b", "ab", false),
+            (
+                "*\u{f6}*\u{1D518}*",
+                "Gr\u{f6}\u{df}e\u{1D518}\u{3a9}",
+                true,
+            ),
+        ] {
+            assert_eq!(glob_match(pattern, value), fits, "{pattern} on {value}");
+        }
+    }
 }
