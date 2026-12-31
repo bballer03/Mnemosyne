@@ -1,14 +1,45 @@
-STATE: RUN
-NEXT: GATE phase=1
+STATE: WAITING
+NEXT: BUILD phase=1 HARD
 
 # Now
 
-**Phase:** 1 Engine (gate 8's fix is in; run the gate again)
+**Phase:** 1 Engine (gate 9: NO-GO, the third failed gate; see Q78)
 **Current row:** none
-**Next three rows:** the phase 1 gate, then phase 2
-**Blocked:** none
+**Next three rows:** P1-76 (fix below), the phase 1 gate, phase 2
+**Blocked:** the phase 1 gate waits for the owner (Q78)
 
-This gate has failed twice. A third NO-GO means STATE: WAITING.
+## Fix first (gate 9)
+- P1-76: `max_frames` has no ceiling. `flamegraph <1 GB dump> --root
+  gc-root-path --max-frames 1000000000` aborts (CLI, and MCP
+  `generate_flamegraph`, which ends the server). The count sets how many seed
+  paths `collapse/gc_root_path.rs` builds. Cut it, say so, check the other
+  roots and the desktop flame graph. Repro: target/gate9-log/flame-frames.log.
+- Faults of the same kind, looked for in the whole phase (every number a caller
+  gives on the CLI, MCP and desktop): only this one, `max_frames`, in the CLI and
+  MCP, any format of the gc-root-path root. The dominator and class-hierarchy
+  roots answer at the largest value, and the desktop uses the default. The next
+  gate is a short one (CLAUDE.md, "Gates").
+
+## Gate 9 (on b0e5aaa, clean build, empty cache): NO-GO
+- Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable;
+  big-200m equal in every section. Rust 933, session, UI, Python tests, clippy
+  (stable and 1.101), fmt pass. Browser 7/7 with HUB=0x00000000F0807E28 (first
+  run 6/7: the address was the old dumps'). CI itself was not run.
+- Sent back: P1-76 (above), to built.
+- Missing: nothing else found.
+- New dump: JDK 21, 300 parked virtual threads, 32-byte object alignment
+  (target/gate9-new/Gate9.java). Equal to MAT in every section, both modes.
+- Worst: (1) the flame graph abort; (2) analyze with every analysis takes 25 s
+  on 1 GB (P1-72); (3) object diffs take 32 s, 48 s with cross-reference
+  (P1-71).
+- Time and peak memory, Mnemosyne against MAT: 1 GB 9.15 to 9.40 s (four quiet
+  runs; 10.0 to 10.4 s while other checks ran) / 1238 MB against 39.4 s /
+  1243 MB; 206 MB 1.7 s / 261 MB against 8.9 s / 1064 MB; 20 MB 0.05 s / 20 MB
+  against 1.7 s / 309 MB.
+- No MAT code or text in the lines added since gate 8. No invented results
+  found. The cancel scripts fail only on calls that ended before the cancel
+  (P1-70). No reviewer subagent was used.
+- Tools: target/gate9-log/gate.sh, evidence.sh, limits.py.
 
 ## Gate 8 (on a52da3f, clean build, empty cache)
 - Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable. The

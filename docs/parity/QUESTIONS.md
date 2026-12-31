@@ -2,6 +2,47 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Owner note 2 (2026-12-31) Reviews without repeated work
+**Question:** how can a gate take less than 3.5 hours and still find real faults?
+Answer: Copy the rules below into CLAUDE.md under "Gates", then mark this applied.
+They replace step 1 and step 6 of Prompt 5 and the --fresh-mat rule in
+AUTOPILOT.md for phases 1 to 5. Steps 2 to 5 stay as they are.
+- MAT's answers cannot change while the dump, the MAT build and the query are the
+  same, so use the kept ones. Only the phase 6 gate asks MAT everything again.
+- One clean build and one diff.py run of all reference dumps in each mode is the
+  evidence for every row that names diff.py. Do not run it again row by row.
+- Run other evidence (browser tests, cancel.py, progress.py, scripts in target/)
+  once per script, and only for rows of this phase. Do not repeat comparisons
+  with an old binary: they proved that a change was safe when it was made.
+- Measure the 1 GB dump three times at most, and the 5 M object dump once, only
+  when engine code changed since the last gate.
+- Start the long runs in the background first. Review the code, look for invented
+  or cut results and test the new dump while they run. Timings run alone.
+- A gate after a NO-GO is a short one: review the commits since the last gate, run
+  the evidence of the fixed rows and of rows whose code those commits changed, the
+  test suites, and one diff.py run in each mode. Attack the fixed part and what
+  is like it, so that the same kind of fault is not left somewhere else.
+- When you find a fault, look for the same kind in the whole phase before you end,
+  and list all of them, so that one fix round covers them.
+- Aim for 75 minutes for a first gate and 30 for a short one. This is an aim for
+  planning, not a reason to skip a check above or to call something proven.
+- The phase 6 gate is a full one from a clean build and an empty cache, with
+  --fresh-mat and the evidence of every row of every phase.
+Applied 2026-12-31: copied into CLAUDE.md under "Gates". Gate 9 had already run in
+full; the list of faults like its one is in NOW.md.
+
+## Q78 (2026-12-31) Phase 1 has failed its gate three times
+**Question:** gates 7, 8 and 9 were NO-GO, each on an abort from a very large
+caller-sized number. Gate 9 found no wrong number: all 20 reference dumps, the
+200 MB dump and a new one equal MAT. The one failure is `--max-frames
+1000000000` on a gc-root-path flame graph of a 1 GB dump (P1-76). What now?
+**Choice:** stop and wait (STATE: WAITING), as the loop rules say for a third
+failed gate. To go on, either answer "fix P1-76 and run the gate again", or
+"move it to a later phase and start phase 2".
+**Reason:** the rule is yours, and passing the gate with a known crash would
+weaken the check. My advice: fix it (one ceiling, small) and run the gate again.
+Answer:
+
 ## Q77 (2026-12-31) No list a caller sizes is longer than 100000 entries (P1-76)
 **Choice:** a larger `top_n` or `max_paths`, or a threshold of 0, is cut to
 100000 entries without an error; the answer says so and the totals count
