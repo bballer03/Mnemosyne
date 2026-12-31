@@ -1,19 +1,49 @@
-STATE: RUN
-NEXT: GATE phase=1
+STATE: WAITING
+NEXT: BUILD phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 9 was NO-GO; its fix, P1-76, and P1-77 and P1-78 are done)
+**Phase:** 1 Engine (gate 10 was NO-GO: one fault, P1-79)
 **Current row:** none
-**Next three rows:** the phase 1 gate (a short one), phase 2
+**Next three rows:** P1-79, the phase 1 gate (a short one), phase 2
 **Blocked:** none
+**Waiting for:** Q81 in QUESTIONS.md
 
-## For the gate
-- Review from b0e5aaa: P1-76, then P1-77 (non-ASCII names) and P1-78
-  (`--full-paths` rows are written as they are made). `scripts/parity/diff.py`
-  changed: how it picks the deep object on the long-chain dump (Q80).
-- The desktop crate does not build here (no GTK). Its log redaction is tested
-  alone: `rustc --edition 2021 --test tauri/src/logging/log_redact.rs`.
+## Fix from gate 10
+- P1-79 (todo): a class name with a letter outside the basic plane is read
+  wrong, and a query by that name matches 0 objects. Two places decode names:
+  `read_string` in core/src/hprof/binary_parser.rs and `parse_string_record` in
+  core/src/hprof/overview.rs. Test dump: target/gate10-new/gate10.hprof.
+
+## Gate 10 (short, on 42099da, clean build, empty cache, kept MAT answers): NO-GO
+- Verified: 22 dumps equal, default and --keep-unreachable (20 reference dumps
+  and the two of gate 4); big-200m equal. Rust 936, session 62, harness tests
+  13, UI 515, clippy (stable and 1.101), fmt and the log redaction tests pass.
+  Browser 7/7 with HUB=0x00000000F08074C0, the class DumpSet$Node of this run's
+  dump (first run 6/7: the address was the old dumps'). CI itself was not run.
+- P1-76, P1-77, P1-78 hold: flame graphs at both ends of --max-frames on four
+  dumps and every count over MCP answer under 8 GiB; --full-paths on the
+  60000-link chain peaks at 295 MB for 500 rows and 297 MB for 4000.
+- Sent back: none. Missing: P1-79 (new).
+- New dump: JDK 17, serial GC, names with U+1D518, concurrent collections, a
+  held lock (target/gate10-new/Gate10.java). The only differences from MAT are
+  the three classes with that letter.
+- Worst: (1) P1-79; (2) a WHERE on @gcRootPath takes 49 s on a 54 k object dump
+  and 221 s on 206 MB (old behaviour, P1-80, phase 6); (3) object diffs take
+  32 s, 40 s with cross-reference (P1-71).
+- Time and peak memory, Mnemosyne against MAT: 1 GB 10.53, 9.90 and 9.12 s
+  (median 9.9, limit 10: little room) / 1238 MB against 39.2 s / 1237 MB;
+  206 MB 1.71 s / 262 MB against 9.0 s / 1103 MB.
+- cancel_fine.py stopped at its 900 s limit after 10 of 33 cancels. A copy that
+  prints calls ending first (target/gate10-log/cancel_fine2.py) then ran all 33:
+  each cancelled within 0.65 s. Likely the script waiting for a reply it had
+  already read; not proven (noted in P1-70). The other cancel failures are calls
+  that ended before the cancel (P1-70).
+- No MAT code or text in the lines added since gate 9. No invented results
+  found. No reviewer subagent was used.
+- The evidence script ran into the 2 hour limit of one background command; its
+  last checks were run again on their own. Run gate.sh and evidence.sh apart.
+- Tools: target/gate10-log/gate.sh, evidence.sh, rest.sh.
 
 ## Gate 9 (on b0e5aaa, clean build, empty cache): NO-GO
 - Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable;

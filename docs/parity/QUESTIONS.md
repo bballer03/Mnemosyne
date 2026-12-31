@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q81 (2026-12-31) Gate 10 is NO-GO; phase 1 has failed more than three times
+**Question:** all 22 dumps equal MAT and the fixes of gate 9 hold, but a new dump
+showed that a class name with a letter outside the basic plane (U+1D518, for
+example) is read wrong: a query by that name matches 0 of 700 objects (P1-79).
+Fix it and gate again, or move it to a later phase and start phase 2?
+**Choice:** stop and wait (STATE: WAITING), as the loop rules say for a phase
+that has failed three times. To go on, answer "fix P1-79" or "move P1-79 to
+phase 6", and set the first line of NOW.md to `STATE: RUN` (for the second, set
+`NEXT:` to the phase 2 step).
+**Reason:** a wrong answer keeps the row in phase 1 (owner note 1), and passing
+the gate is not mine to decide. My advice: fix it (two places and a parse cache
+version), then a short gate.
+Answer:
+
 ## Q80 (2026-12-31) The deep object diff.py checks on the long-chain dump
 **Choice:** on a dump with the `Gate4$Ünïcode_Ωmega` chain, the deep object is
 the node about 100 references down (101st largest retained size), as is already
