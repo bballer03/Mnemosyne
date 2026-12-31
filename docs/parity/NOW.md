@@ -5,15 +5,26 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-25 (run a registry query from the UI), P2-01, P2-02
+**Next three rows:** P2-01, P2-02, P2-03
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-25 done (query operations for the UI)
+- tauri/session-ops/src/queries.rs: list_queries, run_query (`from` = selected
+  rows of an earlier result), get_query_rows (path, sort, filters, offset,
+  limit), get_query_selection, close_query_result. Rows are addressed by paths
+  of row numbers as shown. run_query and get_query_rows need a context.
+- The UI bridge (ui/src/host/tauri-bridge.ts) does not call them yet.
+- New row P2-26 (todo): huge object lists are slow and use GBs. Do it before
+  P2-10. Do not run list_objects over all of big-1g without need.
+- Browser test 8 needs MNEMOSYNE_CLI. Session tests: `cargo test
+  --manifest-path tauri/session-ops/Cargo.toml --features test-fixtures`.
+- `cargo clippy` of session-ops itself has 2 old warnings in host.rs.
 
 ## Phase 2 specs
 - All written (specs/P2-*.md). P2-24 uses P1-12-multiple-heaps.md.
 - Sizes: P2-01 is large; if it is too much for one run, split shell and history.
   P2-14 (four groupings) is the large one of the table screens.
-- Build P2-25 first: the UI cannot run a registry query without it.
 - P2-17 to P2-19 need query arguments with values (lists, numbers, choices);
   the registry has only on/off flags. P2-20 needs `-f`, P2-21 is a new query.
 - MAT's plain CSV export stops at 500 rows (set `limit`) and keeps only the top

@@ -4,6 +4,7 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
+use crate::queries::QueryStore;
 use crate::{default_snapshot_store_root, default_workflow_store_root, OperationRegistry};
 use mnemosyne_core::config::AppConfig;
 use mnemosyne_core::{hprof::ObjectGraph, AnalyzeResponse, DominatorTree};
@@ -27,6 +28,8 @@ pub struct HeapSession {
     /// Opaque source IDs → absolute paths retained only on the native side.
     pub selected_sources: Mutex<HashMap<String, String>>,
     pub operations: OperationRegistry,
+    /// Registry query results held for the UI.
+    pub queries: QueryStore,
     /// Where saved snapshots and workflows are kept.
     pub snapshot_root: PathBuf,
     pub workflow_root: PathBuf,
@@ -43,6 +46,7 @@ impl HeapSession {
             heap_path: RwLock::new(None),
             selected_sources: Mutex::new(HashMap::new()),
             operations: OperationRegistry::default(),
+            queries: QueryStore::default(),
             snapshot_root: default_snapshot_store_root(),
             workflow_root: default_workflow_store_root(),
         }

@@ -26,6 +26,9 @@
  * The seventh takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
  * picture.
  *
+ * The eighth takes DUMP, OBJECTS and MNEMOSYNE_CLI, the release CLI, and
+ * RUN_QUERY_SCREENSHOT keeps a picture of the app it called from.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -440,6 +443,124 @@ test("the query console shows the first 1000 rows of a large result and counts t
       await page.screenshot({ path: resolve(QUERY_SCREENSHOT) });
     }
     expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+/** The rows `mnemosyne-cli run` prints, as the cells the host sends. */
+function cliRows(args: string[]): string[] {
+  const out = Bun.spawnSync([resolve(process.env.MNEMOSYNE_CLI!), "run", resolve(DUMP!), ...args]);
+  expect(out.exitCode).toBe(0);
+  return out.stdout
+    .toString()
+    .split("\n")
+    .filter((line) => line.includes(" | "));
+}
+
+type QueryPage = {
+  resultId: string;
+  columns: { type: string }[];
+  totalRows: number;
+  rows: { cells: unknown[]; hasChildren: boolean }[];
+};
+
+function written(page: QueryPage): string[] {
+  return page.rows.map((row) =>
+    row.cells
+      .map((cell, at) => {
+        if (page.columns[at].type !== "share") return String(cell);
+        const [part, whole] = cell as [number, number];
+        return `${((part * 100) / Math.max(whole, 1)).toFixed(2)}%`;
+      })
+      .join(" | "),
+  );
+}
+
+test("registry queries run through the local server with the rows of the CLI", async () => {
+  const { MNEMOSYNE_CLI, RUN_QUERY_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const token = url.searchParams.get("token")!;
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    // No screen calls these yet, so the page does, as its transport would.
+    let operations = 0;
+    const invoke = async (command: string, args: unknown) => {
+      const text = await page.evaluate(
+        async ([command, token, body]) =>
+          (
+            await fetch(`/invoke/${command}`, {
+              method: "POST",
+              headers: { "X-Mnemosyne-Token": token },
+              body,
+            })
+          ).text(),
+        [command, token, JSON.stringify(args)],
+      );
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line));
+      const last = lines[lines.length - 1];
+      if ("error" in last) throw new Error(last.error);
+      return { ok: last.ok, progress: lines.slice(0, -1).map((line) => line.progress) };
+    };
+    const operation = async (command: string, input: object) => {
+      const context = { workspaceId: "browser", revision: 1, operationId: `op-${++operations}` };
+      const { ok, progress } = await invoke(command, { input: { ...input, context } });
+      expect(progress.at(-1).phase).toBe("complete");
+      return ok.data as QueryPage;
+    };
+
+    const names = ((await invoke("list_queries", {})).ok as { name: string }[]).map((q) => q.name);
+    expect(names).toContain("histogram");
+    expect(names).toContain("dominator_tree");
+
+    const histogram = await operation("run_query", { command: ["histogram"], limit: 20 });
+    expect(written(histogram)).toEqual(cliRows(["--limit", "20", "histogram"]));
+    const second = await operation("get_query_rows", { resultId: histogram.resultId, offset: 20, limit: 20 });
+    expect(written(second)).toEqual(cliRows(["--offset", "20", "--limit", "20", "histogram"]));
+    const arranged = await operation("get_query_rows", {
+      resultId: histogram.resultId,
+      sort: "class:asc",
+      filters: ["class=java", "objects=>1"],
+      limit: 30,
+    });
+    const options = ["--sort", "class:asc", "--filter", "class=java", "--filter", "objects=>1", "--limit", "30"];
+    expect(arranged.rows.length).toBeGreaterThan(0);
+    expect(written(arranged)).toEqual(cliRows([...options, "histogram"]));
+
+    const tree = await operation("run_query", { command: ["dominator_tree"], limit: 20 });
+    expect(written(tree)).toEqual(cliRows(["--limit", "20", "dominator_tree"]));
+    const parent = tree.rows.findIndex((row) => row.hasChildren) + 1;
+    expect(parent).toBeGreaterThan(0);
+    const level = await operation("get_query_rows", { resultId: tree.resultId, path: [parent], limit: 20 });
+    expect(written(level)).toEqual(cliRows(["--expand", String(parent), "--limit", "20", "dominator_tree"]));
+
+    const listed = await operation("run_query", {
+      command: ["list_objects"],
+      from: { resultId: histogram.resultId, rows: [[2]] },
+      limit: 20,
+    });
+    expect(written(listed)).toEqual(cliRows(["--row", "2", "--limit", "20", "histogram"]));
+
+    await invoke("close_query_result", { resultId: histogram.resultId });
+    await expect(operation("get_query_rows", { resultId: histogram.resultId })).rejects.toThrow("No query result");
+    if (RUN_QUERY_SCREENSHOT) {
+      await page.screenshot({ path: resolve(RUN_QUERY_SCREENSHOT) });
+    }
   } finally {
     await browser.close();
     server.kill();

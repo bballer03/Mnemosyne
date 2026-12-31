@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q84 (2026-12-31) P2-25 has no screen, and a huge object list costs 7.8 GB
+**Question:** (a) P2-25 is a UI row with no screen of its own; can its screenshot
+be of the app the browser test called from? (b) Its operations page the largest
+result of the 1 GB dump in under 1 s, but making that result takes 9.9 s and
+7.8 GB, as `run` always has. Keep P2-25 open for that?
+**Choice:** (a) yes: the proof is the browser test comparing every answer with
+the CLI, and the session tests. (b) no: split off as P2-26 (todo, phase 2).
+**Reason:** the screens that show the results are rows of their own with their
+own screenshots; the memory cost is in the registry's rows, a change of its own.
+To undo, set P2-25 to built.
+Answer:
+
 ## Q83 (2026-12-31) Phase 1 passes gate 12 with two speed and memory gaps
 **Question:** all dumps equal MAT and the tests pass, but two things miss their
 mark: (a) Ctrl-C while dominators are computed took 1.90 s once, over the 1 s
