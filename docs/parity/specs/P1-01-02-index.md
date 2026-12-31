@@ -11,6 +11,11 @@ Labels: **observed** (MAT was run), **derived** (read in MAT source), **inferred
    - immediate dominator, dominated children, retained size (long); cached retained size per class and loader
    - id → position in the dump, to read values later (hprof plugin); thread stacks as a text file
 4. **Rules:** unreachable objects are removed before ids are final (derived, `GarbageCleaner`). Index files sit beside the dump. On open they are reused; a dump newer than its index, or an unreadable index, is parsed again with a warning (derived, `SnapshotFactoryImpl`).
+   With unreachable objects kept, some become roots (observed, row P1-82: 26 163 random graphs of 735 372 objects and `garbage-cycles.hprof`). Only references between unreachable objects count, each once, none from an object to itself. In this order, each step in address order over what no root leads to yet:
+   1. every object nothing references
+   2. of two objects that only each other reference, the lower
+   3. objects with 2 or more referrers and at least as many references to objects not reached yet, those with the largest surplus (references minus referrers) first; a surplus above 7 counts as 7; references are counted again for each surplus
+   4. every object with a reference to one that was not reached when this step began
 5. **Next actions:** none.
 6. **Headless:** `ParseHeapDump.sh <dump>` writes the index files; the same command again reuses them.
 7. **Acceptance** (observed, `generated-compressed.hprof`, 8,787,177 bytes, 54,059 objects, 5,653,648 bytes shallow):

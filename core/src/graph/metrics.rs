@@ -3,8 +3,6 @@ use super::retained::retained_by_number;
 use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
 use crate::operation::{self, until_stopped};
 use crate::snapshot::Snapshot;
-use petgraph::algo::kosaraju_scc;
-use petgraph::graph::DiGraph;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -212,7 +210,12 @@ pub(crate) fn retained_size_of_classes(
 /// them. With `keep`, enough of them become roots that all are reachable.
 pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
     let mut reachable = vec![false; graph.objects.len()];
-    mark(graph, graph.root_object_ids(), &mut reachable);
+    let live = graph.root_object_ids().into_iter();
+    mark(
+        graph,
+        live.filter_map(|id| graph.number_of(id)),
+        &mut reachable,
+    );
     if operation::stop_asked() {
         // A walk cut short would list nearly every object as unreachable. The
         // caller drops the graph.
@@ -235,23 +238,18 @@ pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
         }
         return;
     }
-    for object_id in entry_points(graph, &unreachable) {
-        // An earlier entry point may lead here already.
-        if !reachable[graph.number_of(object_id).expect("listed above") as usize] {
-            graph.gc_roots.push(GcRoot {
-                object_id,
-                root_type: GcRootType::Unreachable,
-            });
-            mark(graph, [object_id], &mut reachable);
-        }
+    let ids = graph.object_ids();
+    for number in unreachable_roots(graph, reachable) {
+        let object_id = ids.0[number as usize];
+        graph.gc_roots.push(GcRoot {
+            object_id,
+            root_type: GcRootType::Unreachable,
+        });
     }
 }
 
-fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = ObjectId>, reached: &mut [bool]) {
-    let mut queue: Vec<u32> = from
-        .into_iter()
-        .filter_map(|id| graph.number_of(id))
-        .collect();
+fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = u32>, reached: &mut [bool]) {
+    let mut queue: Vec<u32> = from.into_iter().collect();
     queue.retain(|&number| !std::mem::replace(&mut reached[number as usize], true));
     let mut walked = 0_usize;
     while let Some(number) = queue.pop() {
@@ -267,25 +265,85 @@ fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = ObjectId>, reached
     }
 }
 
-/// One object of each strongly connected component of `ids`, referrers before
-/// what they reference, so that a root is only needed where nothing leads.
-fn entry_points(graph: &impl Snapshot, ids: &[ObjectId]) -> Vec<ObjectId> {
-    let mut edges = DiGraph::<ObjectId, ()>::new();
-    let nodes: HashMap<ObjectId, _> = ids.iter().map(|&id| (id, edges.add_node(id))).collect();
-    for (&id, &node) in &nodes {
-        for reference in graph.outgoing(graph.object(id).expect("listed by the caller")) {
-            if let Some(&target) = nodes.get(&reference) {
-                edges.add_edge(node, target, ());
-            }
+/// The objects to make roots, so that they lead to everything `reached` does not
+/// hold yet. Most garbage hangs from an object that nothing references. In a cycle
+/// any object would do, but the choice decides who dominates whom, so it is MAT's.
+/// The rules were found by asking MAT about small dumps (row P1-82): each rule goes
+/// over what is left in address order, and what a new root leads to is left out.
+/// A reference counts once, and one from an object to itself does not count.
+fn unreachable_roots(graph: &impl Snapshot, mut reached: Vec<bool>) -> Vec<u32> {
+    // How far the references out of an object can outnumber those into it.
+    const MOST_SURPLUS: u32 = 7;
+
+    let garbage: Vec<u32> = (0..reached.len() as u32)
+        .filter(|&number| !reached[number as usize])
+        .collect();
+    let mut referrers = vec![0_u32; reached.len()];
+    let mut last_referrer = vec![0_u32; reached.len()];
+    let mut targets = Vec::new();
+    for &number in &garbage {
+        distinct_targets(graph, number, &mut targets);
+        for &target in &targets {
+            referrers[target as usize] += 1;
+            last_referrer[target as usize] = number;
         }
     }
-    // `kosaraju_scc` lists a component before the components that reference it.
-    let mut entries: Vec<ObjectId> = kosaraju_scc(&edges)
-        .into_iter()
-        .filter_map(|component| component.into_iter().map(|node| edges[node]).min())
-        .collect();
-    entries.reverse();
-    entries
+
+    let mut roots = Vec::new();
+    let mut root_each = |reached: &mut Vec<bool>, rule: &dyn Fn(usize) -> bool| {
+        for &number in &garbage {
+            if !reached[number as usize] && rule(number as usize) {
+                if operation::stop_asked() {
+                    return;
+                }
+                roots.push(number);
+                mark(graph, [number], reached);
+            }
+        }
+    };
+    // How many objects not yet reached each one references.
+    let mut references = vec![0_u32; reached.len()];
+    let mut count_references = |reached: &[bool], references: &mut [u32]| {
+        if operation::stop_asked() {
+            return;
+        }
+        for &number in &garbage {
+            if !reached[number as usize] {
+                distinct_targets(graph, number, &mut targets);
+                targets.retain(|&target| !reached[target as usize]);
+                references[number as usize] = targets.len() as u32;
+            }
+        }
+    };
+
+    root_each(&mut reached, &|at| referrers[at] == 0);
+    // Two objects that only each other reference.
+    root_each(&mut reached, &|at| {
+        let other = last_referrer[at] as usize;
+        referrers[at] == 1 && referrers[other] == 1 && last_referrer[other] as usize == at
+    });
+    for surplus in (0..=MOST_SURPLUS).rev() {
+        count_references(&reached, &mut references);
+        root_each(&mut reached, &|at| {
+            referrers[at] >= 2
+                && references[at]
+                    .checked_sub(referrers[at])
+                    .is_some_and(|more| more.min(MOST_SURPLUS) == surplus)
+        });
+    }
+    count_references(&reached, &mut references);
+    root_each(&mut reached, &|at| references[at] > 0);
+    // Every object left is referenced from a cycle, and each cycle has a root now.
+    debug_assert!(operation::stop_asked() || reached.iter().all(|&reached| reached));
+    roots
+}
+
+/// What an object references, each once and without the object itself.
+fn distinct_targets(graph: &impl Snapshot, number: u32, targets: &mut Vec<u32>) {
+    targets.clear();
+    targets.extend(graph.outgoing_numbers(number).filter(|&to| to != number));
+    targets.sort_unstable();
+    targets.dedup();
 }
 
 fn summarize_objects(graph: &impl Snapshot, ids: &[ObjectId]) -> UnreachableSet {
@@ -927,6 +985,22 @@ mod tests {
         assert_eq!(graph.unreachable.by_class[0].class_name, "com.example.Dead");
     }
 
+    /// The roots added to garbage in which object `n` + 1 references `references[n]`.
+    fn added_roots(references: &[&[ObjectId]]) -> Vec<ObjectId> {
+        let objects: Vec<_> = (1..)
+            .zip(references)
+            .map(|(id, &to)| (id, 300, 10, to))
+            .collect();
+        let mut graph = make_test_graph(&objects, &[]);
+        add_class(&mut graph, 300, "com.example.Dead", 0);
+        handle_unreachable(&mut graph, true);
+        assert_eq!(graph.objects.len(), references.len());
+        let added = graph.gc_roots.iter();
+        let mut added: Vec<ObjectId> = added.map(|root| root.object_id).collect();
+        added.sort_unstable();
+        added
+    }
+
     #[test]
     fn kept_unreachable_objects_get_roots_only_where_nothing_leads() {
         let mut graph = graph_with_garbage();
@@ -942,6 +1016,39 @@ mod tests {
             .collect();
         added.sort_unstable();
         assert_eq!(added, [5, 6]);
+    }
+
+    /// Each expected answer is what MAT gave for a dump of these objects.
+    #[test]
+    fn the_root_of_an_unreachable_cycle_is_the_one_mat_takes() {
+        // A plain cycle: the lowest address, whatever the order of the references.
+        assert_eq!(added_roots(&[&[2], &[3], &[1]]), [1]);
+        assert_eq!(added_roots(&[&[3], &[1], &[2]]), [1]);
+        // The object with two referrers and as many references goes first.
+        assert_eq!(added_roots(&[&[3], &[3], &[1, 2]]), [3]);
+        // It has two referrers but one reference, so it does not.
+        assert_eq!(added_roots(&[&[2], &[3], &[1, 2]]), [1]);
+        // A pair goes before the chain it leads to; a longer cycle after it.
+        assert_eq!(added_roots(&[&[2], &[], &[4], &[3, 1]]), [3]);
+        assert_eq!(added_roots(&[&[2], &[], &[4], &[5, 1], &[3]]), [1, 3]);
+        // An end of a chain is never a root before the cycle that leads there.
+        assert_eq!(added_roots(&[&[], &[3], &[4, 1], &[2]]), [2]);
+    }
+
+    #[test]
+    fn a_surplus_of_references_counts_up_to_seven() {
+        // Two hubs, each referenced by the other and by an object of its own; the
+        // rest of what they reference are ends.
+        let hubs = |first: u64, second: u64| {
+            let ends = |from: u64, count: u64| (from..from + count).collect::<Vec<_>>();
+            let one = [vec![2, 3], ends(5, first)].concat();
+            let two = [vec![1, 4], ends(5 + first, second)].concat();
+            let mut all: Vec<&[u64]> = vec![&one, &two, &[1], &[2]];
+            all.resize(4 + (first + second) as usize, &[]);
+            added_roots(&all)
+        };
+        assert_eq!(hubs(6, 7), [2]);
+        assert_eq!(hubs(7, 8), [1]);
     }
 
     #[test]

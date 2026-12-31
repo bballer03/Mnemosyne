@@ -17,6 +17,8 @@ known gap (P0-12 notes: MAT's choice was not copied) that no dump had shown. My
 advice: fix it, with one try at finding MAT's rule, then a short gate. If each
 gate keeps finding one rare case, phase 6 is the place for the next ones.
 Answer:
+Applied 2026-12-31: your note in NOW.md ("if a gate failed, fix its findings
+first") set STATE: RUN, so P1-82 was fixed and the short gate runs next.
 
 ## Q81 (2026-12-31) Gate 10 is NO-GO; phase 1 has failed more than three times
 **Question:** all 22 dumps equal MAT and the fixes of gate 9 hold, but a new dump

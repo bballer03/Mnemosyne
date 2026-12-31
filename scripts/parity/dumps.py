@@ -8,12 +8,16 @@ The set is our generated dumps (needs a JDK) plus every HPROF dump that MAT
 tests with, read from the sibling clone ($MAT_SOURCE, default ../mat). It goes
 to target/parity-dumps, which is never committed.
 
+garbage-cycles.hprof is written here, not by a JVM: garbage in cycles of many
+shapes, for `diff.py --keep-unreachable` (which object of each becomes a root).
 two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 """
 
 import gzip
 import os
+import random
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -48,7 +52,7 @@ def generate():
                 stdout=sys.stderr,
             )
         paths.append(path)
-    return [*paths, two_heaps(classes), text_values(classes)]
+    return [*paths, two_heaps(classes), text_values(classes), garbage_cycles()]
 
 
 def two_heaps(classes):
@@ -75,6 +79,62 @@ def text_values(classes):
         subprocess.run(["javac", "-d", str(classes), str(HERE / "TextValues.java")], check=True)
         subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "TextValues", str(path)],
                        check=True, stdout=sys.stderr)
+    return path
+
+
+def garbage_cycles():
+    """Groups of Object[] that nothing live references, each object referenced at
+    least once by its own group. Some groups have objects with many references."""
+    path = OUT / "garbage-cycles.hprof"
+    if path.exists():
+        return path
+    pick = random.Random(82)
+    objects = {}
+    base = 0x100000
+    for group in range(260):
+        size = pick.randint(2, 8) if group < 200 else pick.randint(20, 60)
+        extra = pick.choice((0, 0.3, 1, 2))
+        # A few objects of a group take most of the references, in and out.
+        out, into = ([1 / (1 + pick.random() * size) for _ in range(size)] for _ in range(2))
+        addresses = [base + 0x100 * i for i in range(size)]
+        references = [(pick.choices(addresses, out)[0], target) for target in addresses]
+        references += [(pick.choices(addresses, out)[0], pick.choices(addresses, into)[0])
+                       for _ in range(int(size * extra))]
+        for address in addresses:
+            objects[address] = [target for source, target in references if source == address]
+        base += 0x100 * size
+
+    def record(tag, body):
+        return struct.pack(">BII", tag, 0, len(body)) + body
+
+    classes = {"java/lang/Object": 0x1000, "java/lang/Class": 0x1100,
+               "java/lang/ClassLoader": 0x1200, "[Ljava/lang/Object;": 0x1300,
+               # diff.py asks about these by name and wants ten classes with objects,
+               # so each class from here on has one live instance.
+               "java/lang/Thread": 0x1400, "java/lang/String": 0x1500,
+               **{f"Live{n}": 0x1600 + 0x100 * n for n in range(10)}}
+    head, heap = [], []
+    for number, (name, address) in enumerate(classes.items(), 1):
+        head.append(record(0x01, struct.pack(">I", number) + name.encode()))
+        head.append(record(0x02, struct.pack(">IIII", number, address, 0, number)))
+        parent = 0 if address == 0x1000 else 0x1000
+        heap.append(struct.pack(">BI", 0x05, address))  # ROOT_STICKY_CLASS
+        heap.append(struct.pack(">BIII5IIHHH", 0x20, address, 0, parent, *[0] * 9))
+        if address >= 0x1400:
+            heap.append(struct.pack(">BI", 0xFF, address + 0x1000))  # ROOT_UNKNOWN
+            heap.append(struct.pack(">BIIII", 0x21, address + 0x1000, 0, address, 0))
+    # The largest live objects are arrays, so that no String or Thread is among them.
+    for address, length in ((0x10000, 1000), (0x20000, 900), (0x30000, 800)):
+        heap.append(struct.pack(">BI", 0xFF, address))
+        heap.append(struct.pack(f">BIIII{length}I", 0x22, address, 0, length, 0x1300, *[0] * length))
+    in_file = list(objects)
+    pick.shuffle(in_file)  # The address counts, not the place in the file.
+    for address in in_file:
+        targets = objects[address]
+        heap.append(struct.pack(f">BIIII{len(targets)}I", 0x22, address, 0, len(targets),
+                                0x1300, *targets))
+    path.write_bytes(b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 4, 0) + b"".join(head)
+                     + record(0x0C, b"".join(heap)) + record(0x2C, b""))
     return path
 
 

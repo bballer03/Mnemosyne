@@ -1,16 +1,20 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD HARD
+NEXT: GATE phase=1 HARD
 
 # Now
 
-**Phase:** 1 Engine (gate 11 NO-GO: one difference, with unreachable objects kept)
+**Phase:** 1 Engine (gate 11 NO-GO; its one finding, P1-82, is fixed)
 **Current row:** none
-**Next three rows:** P1-82, the phase 1 gate (a short one), phase 2
+**Next three rows:** the phase 1 gate (a short one, number 12), then phase 2
 **Blocked:** none
-**Waiting for:** Q82 (fix P1-82, or move it to phase 6 and start phase 2)
+**Waiting for:** nothing
 
-## Fixes from gate 11
-- P1-82: with `--keep-unreachable`, a cycle of garbage that nothing references gets another root than in MAT. Dump target/gate11-new/gate11.hprof.gz; `python3 target/gate11-new/children.py DUMP ADDRESS` shows who MAT and Mnemosyne dominate by an object (needs MNEMOSYNE_BIN and the Java 21 PATH). Find MAT's rule with small dumps before changing `entry_points`.
+## Last run
+- P1-82 verified: with `--keep-unreachable`, the roots of garbage are MAT's. The rule is in specs/P1-01-02-index.md (rule 4), the code is `unreachable_roots` in core/src/graph/metrics.rs. Q82 is applied.
+- `dumps.py` also makes garbage-cycles.hprof (260 groups of garbage, written in Python): 21 reference dumps now. Add it to the gate's list; target/gate10-log/dumps.txt has the 20 others, target/p182/full.sh adds the gate dumps.
+- For the gate: only the keep mode changed. Attack it with garbage a JVM made (unloaded classes, weak references, threads that ended), since the rule was found on Object[] graphs; target/p182/gen.py and gen2.py make more random graphs, sim3.py compares.
+- A dump new to diff.py needs about 4 minutes of MAT questions per mode; both full modes together took 7 minutes.
+- petgraph is a dev-dependency of core now; tauri/Cargo.lock lost it and fixedbitset.
 
 ## Gate 11 (short, on f44bbe0, clean build, empty cache, kept MAT answers): NO-GO
 - Verified: 23 dumps equal, default and --keep-unreachable (20 reference dumps,
@@ -399,8 +403,3 @@ NEXT: BUILD phase=1 HARD HARD
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.
