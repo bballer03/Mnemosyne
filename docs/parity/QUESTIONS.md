@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q88 (2027-01-01) P2-05: queries that need objects, with nothing selected
+The spec offers such a query only when the selection stands for an object, and
+also asks for all queries in the palette. Choice: with nothing selected the
+palette lists them under "Choose the objects first", and picking one opens the
+argument dialog; the row menu is unchanged. Reason: else they are reachable only
+by typing a command; the section is one line to remove.
+Answer:
+
 ## Q87 (2027-01-01) P2-04: history place and closed results
 The design shows no history and no back or forward. Choice: two arrow buttons
 and a "History" menu at the left of the toolbar (keys Alt Left and Alt Right).

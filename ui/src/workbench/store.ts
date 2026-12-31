@@ -33,7 +33,8 @@ export type Tab = {
 export type From = SelectedRows & { subject: string };
 
 /** A query that was run, to show or run again. */
-export type Run = { id: string; title: string; query: string; from?: From };
+/** `command` is the words of `run`: the query, its objects and its `-flag`s. */
+export type Run = { id: string; title: string; command: string[]; from?: From };
 
 /** A closed result with more rows than this is dropped, not kept for history. */
 const KEEP_ROWS = 1_000_000;
@@ -56,10 +57,12 @@ type WorkbenchState = {
   /** Column widths the user set, by column name. */
   widths: Record<string, number>;
   reset: (heap: unknown) => void;
-  /** Every run on selected rows has a tab of its own. */
-  open: (query: string, from?: From) => Promise<void>;
+  /** Every run on selected rows has a tab of its own. Gives why a run failed. */
+  open: (command: string | string[], from?: From) => Promise<string | undefined>;
   /** Show a query of the history, running it only if its result is gone. */
-  reopen: (run: Run) => Promise<void>;
+  reopen: (run: Run) => Promise<string | undefined>;
+  /** Drop the tab of a run that gave nothing, and go back to the tab before. */
+  discard: (id: string) => void;
   activate: (id: string) => void;
   /** Back (-1) or forward (1) through the tabs shown that are still open. */
   go: (step: 1 | -1) => void;
@@ -97,6 +100,16 @@ const asked = new Map<string, number>();
 
 let runs = 0;
 
+const TITLE_CHARS = 48;
+
+/** The query, then what it ran on: class names without their packages. */
+function titleOf([query, ...args]: string[], from?: From): string {
+  const on = from ? [from.subject] : [];
+  const words = args.map((word) => (/^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word));
+  const title = [sentenceCase(query!), ...on, ...words].join(" ");
+  return title.length > TITLE_CHARS ? `${title.slice(0, TITLE_CHARS)}…` : title;
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
   const update = (id: string, change: Partial<Tab>) =>
     set({ tabs: get().tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) });
@@ -123,13 +136,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     reset: (heap) => {
       if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined });
     },
-    open: async (query, from) => {
-      const id = from ? `${query} ${(runs += 1)}` : query;
-      const title = from ? `${sentenceCase(query)} ${from.subject}` : sentenceCase(query);
-      await get().reopen({ id, title, query, from });
+    open: (command, from) => {
+      const words = typeof command === "string" ? [command] : command;
+      const line = words.join(" ");
+      const id = from ? `${line} ${(runs += 1)}` : line;
+      return get().reopen({ id, title: titleOf(words, from), command: words, from });
     },
     reopen: async (run) => {
-      const { id, title, query, from } = run;
+      const { id, title, command, from } = run;
       const bridge = queryBridge();
       const { heap, tabs, closed, history } = get();
       const open = tabs.find((tab) => tab.id === id);
@@ -156,13 +170,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       // The tab may be closed, or the heap replaced, before the answer comes.
       const wanted = () => get().heap === heap && get().tabs.includes(tab);
       try {
-        const page = await bridge.runQuery([query], from && { resultId: from.resultId, rows: from.rows });
+        const page = await bridge.runQuery(command, from && { resultId: from.resultId, rows: from.rows });
         if (!wanted()) {
           release(page.resultId);
           return;
         }
         // Only a histogram of the whole heap counts the heap.
-        if (query === "histogram" && !from) {
+        if (command.length === 1 && command[0] === "histogram" && !from) {
           set({
             facts: {
               usedBytes: page.totals.shallow_size,
@@ -181,8 +195,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           id,
           cancelled
             ? { status: "cancelled" }
-            : { status: "failed", error: error instanceof Error ? error.message : String(error) },
+            : { status: "failed", error: message(error) },
         );
+        if (!cancelled) return message(error);
+      }
+    },
+    discard: (id) => {
+      const { visits, at, tabs } = get();
+      const before = visits[at - 1];
+      get().close(id);
+      set({ history: get().history.filter((run) => run.id !== id) });
+      if (before === OVERVIEW || tabs.some((tab) => tab.id === before && tab.id !== id)) {
+        set({ activeId: before!, visits: visits.slice(0, at), at: at - 1 });
       }
     },
     activate: show,

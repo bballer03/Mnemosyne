@@ -18,8 +18,9 @@ import { Inspector, useInspector } from "./Inspector";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
+import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
-import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type HeapFacts, type Tab } from "./store";
+import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type HeapFacts, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 const NOT_AVAILABLE = "not available";
@@ -64,6 +65,20 @@ function subject(tab: Tab): string {
   return name.slice(name.lastIndexOf(".", array < 0 ? name.length : array) + 1);
 }
 
+/** The selected rows of a result, as a query takes them. */
+function selectedRows(tab: Tab | undefined) {
+  if (!tab?.table || tab.selected.length === 0) return undefined;
+  const from: From = {
+    resultId: tab.table.resultId,
+    rows: tab.selected.map((row) => row.path),
+    subject: subject(tab),
+  };
+  // One row is named in full where the field of a dialog has the room.
+  const column = tab.table.columns.findIndex((other) => other.name === "class");
+  const named = tab.selected.length === 1 && column >= 0 ? String(tab.selected[0]!.cells[column]) : from.subject;
+  return { from, named, rows: tab.selected.length, objects: selectionTotals(tab).objects };
+}
+
 function RunningStatus() {
   const operation = useInvestigationStore((state) => state.activeOperation);
   const tab = useWorkbenchStore((state) => runningTab(state.tabs));
@@ -96,7 +111,7 @@ function RunningStatus() {
   );
 }
 
-/** The registry, from which both menus are built. */
+/** The registry, from which the menu, the palette and the dialog are built. */
 function useQueries(ready: boolean) {
   const [queries, setQueries] = useState<QueryInfo[]>([]);
   const [error, setError] = useState<string>();
@@ -108,50 +123,6 @@ function useQueries(ready: boolean) {
       .catch((reason) => setError(String(reason)));
   }, [ready]);
   return { queries, error };
-}
-
-type QueryMenuProps = {
-  queries: QueryInfo[];
-  error?: string;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-};
-
-function QueryMenu({ queries, error, open, onOpenChange }: QueryMenuProps) {
-  const busy = useWorkbenchStore((state) => runningTab(state.tabs) !== undefined);
-  // Queries that need objects start from a row.
-  const offered = queries.filter((query) => query.objects !== "required");
-
-  return (
-    <div className="wb-run">
-      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => onOpenChange(!open)}>
-        <span>Run a query</span>
-        <span className="wb-mono">Ctrl K</span>
-      </button>
-      {open ? (
-        <div role="menu" aria-label="Queries">
-          {error ? <p className="wb-bad">{error}</p> : null}
-          {offered.map((query, at) => (
-            <button
-              key={query.name}
-              type="button"
-              role="menuitem"
-              className="wb-mono"
-              autoFocus={at === 0}
-              disabled={busy}
-              title={query.help}
-              onClick={() => {
-                onOpenChange(false);
-                void useWorkbenchStore.getState().open(query.name);
-              }}
-            >
-              {query.name}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 /** Back, forward, and the list of what was run. */
@@ -260,7 +231,10 @@ export function Workbench() {
   const heap = useWorkbenchStore((state) => state.facts);
   const { activate, close, open, reset } = useWorkbenchStore.getState();
   const inspector = useInspector();
-  const [menu, setMenu] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [asked, setAsked] = useState<Asked>();
+  const closed = useWorkbenchStore((state) => state.closed);
+  const recent = useWorkbenchStore((state) => state.history);
   const [history, setHistory] = useState<At>();
   const ready = Boolean(artifact) && queryBridge() !== undefined;
   const tab = tabs.find((other) => other.id === activeId);
@@ -288,7 +262,8 @@ export function Workbench() {
         useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
       } else if (event.ctrlKey && key === "k") {
         event.preventDefault();
-        setMenu((value) => !value);
+        setAsked(undefined);
+        setPalette((value) => !value);
       } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
         const { tabs, activeId } = useWorkbenchStore.getState();
         if (!tabs.find((other) => other.id === activeId)?.selected.length) return;
@@ -297,7 +272,8 @@ export function Workbench() {
         const { left, bottom } = row.getBoundingClientRect();
         setRowMenu({ x: left + 48, y: bottom, id: activeId });
       } else if (event.key === "Escape") {
-        setMenu(false);
+        setPalette(false);
+        setAsked(undefined);
         setRowMenu(undefined);
         setHistory(undefined);
       }
@@ -305,6 +281,18 @@ export function Workbench() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
+
+  /** A run from the dialog that fails leaves no tab, and asks again. */
+  async function runAsked(command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) {
+    const request = asked!;
+    setAsked(undefined);
+    const before = new Set(useWorkbenchStore.getState().tabs.map((tab) => tab.id));
+    const error = await open(command, from);
+    if (error === undefined) return;
+    const failed = useWorkbenchStore.getState().tabs.find((tab) => tab.status === "failed" && !before.has(tab.id));
+    if (failed) useWorkbenchStore.getState().discard(failed.id);
+    setAsked({ ...request, values, error });
+  }
 
   if (!ready) {
     return (
@@ -332,7 +320,10 @@ export function Workbench() {
             ? `${size(heap.usedBytes)} heap · ${count(heap.objects)} objects · ${count(heap.classes)} classes`
             : `Heap size and counts ${NOT_AVAILABLE}`}
         </span>
-        <QueryMenu queries={queries} error={error} open={menu} onOpenChange={setMenu} />
+        <button type="button" className="wb-search" aria-haspopup="dialog" onClick={() => setPalette(true)}>
+          <span>Run a query</span>
+          <span className="wb-mono">Ctrl K</span>
+        </button>
         <Link to="/assistant" className="wb-button">
           Ask AI
         </Link>
@@ -353,7 +344,7 @@ export function Workbench() {
             )}
           </div>
         ))}
-        <button type="button" className="wb-new" aria-label="New query tab" onClick={() => setMenu(true)}>
+        <button type="button" className="wb-new" aria-label="New query tab" onClick={() => setPalette(true)}>
           +
         </button>
       </nav>
@@ -394,14 +385,34 @@ export function Workbench() {
             (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
           )}
           busy={busy}
-          onRun={(query) =>
-            void open(query, {
-              resultId: tab.table!.resultId,
-              rows: tab.selected.map((row) => row.path),
-              subject: subject(tab),
-            })
-          }
+          onRun={(query) => void open(query, selectedRows(tab)!.from)}
           onClose={() => setRowMenu(undefined)}
+        />
+      ) : null}
+      {palette ? (
+        <Palette
+          queries={queries}
+          error={error}
+          busy={busy}
+          selection={selectedRows(tab)}
+          histogram={(tabs.find((other) => other.id === "histogram") ?? closed["histogram"])?.table?.resultId}
+          recent={recent.slice(0, 3)}
+          onRun={(command, from) => void open(command, from)}
+          onArguments={(query, from) => {
+            const { named, objects } = (from && selectedRows(tab)) || {};
+            setAsked({ query, from, named, objects });
+          }}
+          onReopen={(run) => void useWorkbenchStore.getState().reopen(run)}
+          onClose={() => setPalette(false)}
+        />
+      ) : null}
+      {asked ? (
+        <ArgumentDialog
+          key={asked.query.name}
+          asked={asked}
+          busy={busy}
+          onRun={(command, from, values) => void runAsked(command, from, values)}
+          onClose={() => setAsked(undefined)}
         />
       ) : null}
     </div>

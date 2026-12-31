@@ -1,0 +1,352 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+
+import { count, sentenceCase } from "./format";
+import { queryBridge, type QueryInfo } from "./query-client";
+import type { From, Run } from "./store";
+
+/** What can be run: a line of the palette. */
+type Entry = {
+  section: string;
+  label: string;
+  side?: string;
+  help?: string;
+  query?: QueryInfo;
+  onRows?: boolean;
+  run: () => void;
+};
+
+/** The words of a typed command line. Quotes keep spaces, and an OQL select runs to its `;`. */
+export function words(line: string): string[] {
+  const found = line.match(/select\s[^;]*;|"[^"]*"|\S+/gi) ?? [];
+  return found.map((word) => (word.startsWith('"') ? word.slice(1, -1) : word));
+}
+
+const plain = (text: string) => text.trim().toLowerCase().replace(/_/g, " ");
+
+/** The text with the typed part of it in bold. */
+function marked(text: string, typed: string): ReactNode {
+  const at = typed ? text.toLowerCase().indexOf(typed) : -1;
+  if (at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <b>{text.slice(at, at + typed.length)}</b>
+      {text.slice(at + typed.length)}
+    </>
+  );
+}
+
+const CLASSES_SHOWN = 5;
+
+/** Classes whose name holds the typed text, asked of the histogram already held. */
+function useClasses(histogram: string | undefined, text: string) {
+  const [classes, setClasses] = useState<{ name: string; objects: number }[]>([]);
+  useEffect(() => {
+    let wanted = true;
+    setClasses([]);
+    const typed = text.trim();
+    if (!histogram || typed.length < 2 || /\s/.test(typed)) return;
+    queryBridge()
+      ?.getQueryRows({
+        resultId: histogram,
+        path: [],
+        sort: "objects:desc",
+        filters: [`class=(?i)${typed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`],
+        offset: 0,
+        limit: CLASSES_SHOWN,
+      })
+      .then((page) => {
+        if (wanted) setClasses(page.rows.map((row) => ({ name: String(row.cells[0]), objects: Number(row.cells[1]) })));
+      })
+      // The classes are an extra: without them the queries are still listed.
+      .catch(() => undefined);
+    return () => {
+      wanted = false;
+    };
+  }, [histogram, text]);
+  return classes;
+}
+
+/** Focus goes back to where it was when a layer over the page closes. */
+function useReturnFocus() {
+  useLayoutEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    return () => before?.focus();
+  }, []);
+}
+
+type PaletteProps = {
+  queries: QueryInfo[];
+  error?: string;
+  busy: boolean;
+  /** The selected rows of the shown result, and how many objects they stand for. */
+  selection?: { from: From; rows: number; objects: number };
+  /** The result that holds the heap's classes, if one is held. */
+  histogram?: string;
+  recent: Run[];
+  onRun: (command: string[], from?: From) => void;
+  /** Ask for the arguments of a query first. */
+  onArguments: (query: QueryInfo, from?: From) => void;
+  onReopen: (run: Run) => void;
+  onClose: () => void;
+};
+
+/** One search box for the queries, typed commands and classes. */
+export function Palette(props: PaletteProps) {
+  const { queries, error, busy, selection, histogram, recent, onClose } = props;
+  const [text, setText] = useState("");
+  const [at, setAt] = useState(0);
+  const typed = plain(text);
+  const classes = useClasses(histogram, text);
+  const list = useRef<HTMLDivElement>(null);
+  useReturnFocus();
+
+  /** A query with nothing left to ask runs at once. */
+  const start = (query: QueryInfo, from?: From) =>
+    query.objects === "required" && !from ? props.onArguments(query) : props.onRun([query.name], from);
+  const entry = (section: string, query: QueryInfo, onRows: boolean): Entry => ({
+    section,
+    query,
+    onRows,
+    label: sentenceCase(query.name),
+    side: query.category,
+    help: query.help,
+    run: () => start(query, onRows ? selection!.from : undefined),
+  });
+  const matching = queries.filter((query) => plain(query.name).includes(typed));
+
+  const entries: Entry[] = [];
+  const line = words(text);
+  if (line.length > 1 && queries.some((query) => query.name === line[0])) {
+    entries.push({ section: "Command", label: text.trim(), run: () => props.onRun(line) });
+  }
+  if (!typed) {
+    for (const run of recent) {
+      entries.push({ section: "Recent", label: run.title, run: () => props.onReopen(run) });
+    }
+  }
+  if (selection && selection.objects > 0) {
+    const on = `Run on ${count(selection.rows)} selected ${selection.rows > 1 ? "rows" : "row"}`;
+    entries.push(...matching.filter((query) => query.objects !== "none").map((query) => entry(on, query, true)));
+  }
+  entries.push(
+    ...matching.filter((query) => query.objects !== "required").map((q) => entry("Run on the whole heap", q, false)),
+  );
+  // With nothing selected, a query that needs objects asks for them.
+  if (!selection || selection.objects === 0) {
+    const needing = matching.filter((query) => query.objects === "required");
+    entries.push(...needing.map((query) => entry("Choose the objects first", query, false)));
+  }
+  for (const found of classes) {
+    entries.push({
+      section: "Classes",
+      label: found.name,
+      side: `${count(found.objects)} ${found.objects === 1 ? "object" : "objects"}`,
+      help: "List the objects of this class",
+      run: () => props.onRun(["list_objects", found.name]),
+    });
+  }
+  const chosen = entries[Math.min(at, entries.length - 1)];
+
+  function run(picked: Entry, ask: boolean) {
+    if (ask && picked.query) {
+      onClose();
+      props.onArguments(picked.query, picked.onRows ? selection!.from : undefined);
+    } else if (!busy) {
+      onClose();
+      picked.run();
+    }
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = entries.length ? (Math.min(at, entries.length - 1) + step + entries.length) % entries.length : 0;
+      setAt(next);
+      list.current?.querySelectorAll('[role="option"]')[next]?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && chosen) {
+      event.preventDefault();
+      run(chosen, event.shiftKey);
+    } else if (event.key === "Tab") {
+      // The search box is all there is to focus.
+      event.preventDefault();
+    }
+  }
+
+  return (
+    <div className="wb-over" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="wb-palette" role="dialog" aria-modal="true" aria-label="Command palette">
+        <input
+          autoFocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="wb-palette-list"
+          aria-activedescendant={chosen ? `wb-option-${entries.indexOf(chosen)}` : undefined}
+          aria-label="Search queries, commands and classes"
+          placeholder="Run a query, type a command, or find a class"
+          spellCheck={false}
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value);
+            setAt(0);
+          }}
+          onKeyDown={onKey}
+        />
+        <div ref={list} id="wb-palette-list" role="listbox" aria-label="Matches">
+          {error ? <p className="wb-bad">{error}</p> : null}
+          {entries.map((line, index) => (
+            <div key={`${line.section} ${line.label} ${index}`} style={{ display: "contents" }}>
+              {line.section !== entries[index - 1]?.section ? (
+                <div role="presentation" className="wb-section">
+                  {line.section}
+                </div>
+              ) : null}
+              <div
+                id={`wb-option-${index}`}
+                role="option"
+                aria-selected={line === chosen}
+                aria-disabled={busy}
+                className={line.section === "Classes" || line.section === "Command" ? "wb-mono" : undefined}
+                title={line.help}
+                onPointerMove={() => setAt(index)}
+                onClick={(event) => run(line, event.shiftKey)}
+              >
+                <span>{marked(line.label, typed)}</span>
+                <span className="wb-muted">{line.side}</span>
+                <span className="wb-mono wb-muted">{line === chosen ? "Enter" : ""}</span>
+              </div>
+            </div>
+          ))}
+          {entries.length === 0 && !error ? <p className="wb-muted">Nothing matches.</p> : null}
+        </div>
+        <p className="wb-muted">
+          {chosen?.help ?? "Up and Down choose, Enter runs, Escape closes."}
+          {chosen?.query ? <span> Shift Enter sets its arguments.</span> : null}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export type Asked = {
+  query: QueryInfo;
+  from?: From;
+  /** Objects the selected rows stand for, and what the field calls them. */
+  objects?: number;
+  named?: string;
+  /** As the user left them, after a run that failed. */
+  values?: { text: string; flags: string[] };
+  error?: string;
+};
+
+type ArgumentsProps = {
+  asked: Asked;
+  busy: boolean;
+  onRun: (command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) => void;
+  onClose: () => void;
+};
+
+/** One field for each argument the query declares. */
+export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) {
+  const { query, from, error } = asked;
+  const [text, setText] = useState(asked.values?.text ?? asked.named ?? "");
+  const [flags, setFlags] = useState(asked.values?.flags ?? []);
+  const form = useRef<HTMLFormElement>(null);
+  useReturnFocus();
+  // The first field, or Run where there is none.
+  useLayoutEffect(() => {
+    form.current?.querySelector<HTMLElement>("textarea, input, [type=submit]")?.focus();
+  }, []);
+  // The field names the selection until it is written over.
+  const selected = from !== undefined && text === asked.named;
+
+  function submit() {
+    if (busy) return;
+    const values = query.objects === "none" || selected ? [] : text.split("\n").map((line) => line.trim());
+    const command = [query.name, ...values.filter(Boolean), ...flags.map((flag) => `-${flag}`)];
+    onRun(command, selected ? from : undefined, { text, flags });
+  }
+
+  return (
+    <div className="wb-over" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
+      <form
+        ref={form}
+        className="wb-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={sentenceCase(query.name)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && event.ctrlKey) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      >
+        <header>
+          <h2>{sentenceCase(query.name)}</h2>
+          <p>{query.help}</p>
+        </header>
+        <div className="wb-fields">
+          {query.objects === "none" ? null : (
+            <>
+              <label htmlFor="wb-objects">
+                Objects{query.objects === "required" ? <span className="wb-muted"> (required)</span> : null}
+              </label>
+              <div>
+                <textarea
+                  id="wb-objects"
+                  className="wb-mono"
+                  rows={2}
+                  spellCheck={false}
+                  aria-required={query.objects === "required"}
+                  value={text}
+                  onChange={(event) => setText(event.target.value)}
+                />
+                <p className="wb-muted">
+                  {selected
+                    ? `${count(asked.objects ?? 0)} objects, from your selection`
+                    : "Class name patterns, 0x addresses or OQL selects ending in ;, one a line"}
+                  {query.objects === "optional" && !text ? ". Empty: the whole heap" : ""}
+                </p>
+              </div>
+            </>
+          )}
+          {query.flags.map((flag) => (
+            <label key={flag.name} className="wb-flag">
+              <input
+                type="checkbox"
+                checked={flags.includes(flag.name)}
+                onChange={(event) =>
+                  setFlags(event.target.checked ? [...flags, flag.name] : flags.filter((name) => name !== flag.name))
+                }
+              />
+              <span>{sentenceCase(flag.name)}</span>
+              <span className="wb-muted">{flag.help}</span>
+            </label>
+          ))}
+          {query.objects === "none" && query.flags.length === 0 ? (
+            <p className="wb-muted">This query takes no arguments.</p>
+          ) : null}
+        </div>
+        {error ? (
+          <p className="wb-bad" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <footer>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="wb-main" disabled={busy}>
+            Run
+          </button>
+        </footer>
+      </form>
+    </div>
+  );
+}

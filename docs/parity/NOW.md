@@ -5,9 +5,20 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-05, P2-06, P2-07
+**Next three rows:** P2-06, P2-07, P2-08
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-05 done (palette and argument dialog)
+- ui/src/workbench/Palette.tsx has both; they are built from list_queries.
+  A run is now a command (the words of `run`); `open` gives a failed run's
+  message and `discard` drops its tab. P2-06 adds the `0x` address entry.
+- Arguments are only objects and on/off switches, as the registry has (see P2-17).
+- Browser test 13: `-t "palette and the argument"`, PALETTE_SCREENSHOT. All
+  thirteen: `flock ../heavy.lock bash target/p2-05/all.sh`, from the repo root
+  (build ui and mnemosyne-web first).
+- `bun run build` was broken since P2-04 (a type error in Workbench.test.tsx);
+  fixed here. Run it, as `bun run test` does not check types.
 
 ## P2-04 done (history, back and forward)
 - store.ts: `history` (runs, newest first), `closed` (results kept of closed

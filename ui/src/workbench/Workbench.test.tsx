@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
 import { OPERATION_CANCELLED_CODE } from "../host/operation-protocol";
 import type { QueryBridge, QueryPage, RowsInput, SelectedRows } from "./query-client";
+import { words } from "./Palette";
 import { useWorkbenchStore } from "./store";
 import { Workbench } from "./Workbench";
 
@@ -37,11 +38,17 @@ function fakeHost() {
   const answer: { rows?: (input: RowsInput) => QueryPage } = {};
   const bridge: QueryBridge = {
     listQueries: async () => [
-      { name: "histogram", category: "Overview", help: "", objects: "optional" },
-      { name: "list_objects", category: "Objects", help: "", objects: "required" },
+      { name: "histogram", category: "Overview", help: "", objects: "optional", flags: [] },
+      {
+        name: "list_objects",
+        category: "Objects",
+        help: "",
+        objects: "required",
+        flags: [{ name: "retained", help: "" }],
+      },
       // A query the UI has never heard of.
-      { name: "new_query", category: "Objects", help: "", objects: "required" },
-      { name: "dominator_tree", category: "Dominators", help: "", objects: "none" },
+      { name: "new_query", category: "Objects", help: "", objects: "required", flags: [] },
+      { name: "dominator_tree", category: "Dominators", help: "", objects: "none", flags: [] },
     ],
     runQuery: (command, from) =>
       new Promise((resolve, reject) => runs.push({ command, from, resolve, reject })),
@@ -94,12 +101,67 @@ describe("Workbench", () => {
     expect(view.getByText("Total of 1 rows")).toBeInTheDocument();
   });
 
-  it("offers only the queries that need no objects", async () => {
-    fakeHost();
+  it("lists every query of the registry in the palette, by what it can run on", async () => {
+    const { runs } = fakeHost();
     const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve(page);
+    const row = (await view.findByTitle("a.B")).closest("tr")!;
     fireEvent.click(view.getByRole("button", { name: /^Run a query/ }));
-    await view.findByRole("menuitem", { name: "histogram" });
-    expect(view.queryByRole("menuitem", { name: "list_objects" })).toBeNull();
+    const listed = () =>
+      [...view.getByRole("listbox").querySelectorAll('.wb-section, [role="option"] > span:first-child')].map(
+        (line) => line.textContent,
+      );
+    expect(listed()).toEqual([
+      "Recent",
+      "Histogram",
+      "Run on the whole heap",
+      "Histogram",
+      "Dominator tree",
+      "Choose the objects first",
+      "List objects",
+      "New query",
+    ]);
+
+    fireEvent.click(view.getByRole("button", { name: /^Run a query/ }));
+    fireEvent.click(row);
+    expect(listed()).toEqual([
+      "Recent",
+      "Histogram",
+      "Run on 1 selected row",
+      "Histogram",
+      "List objects",
+      "New query",
+      "Run on the whole heap",
+      "Histogram",
+      "Dominator tree",
+    ]);
+  });
+
+  it("asks for the objects of a query and keeps no tab of a run that fails", async () => {
+    const { runs } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve(page);
+    await view.findByTitle("a.B");
+    fireEvent.click(view.getByRole("button", { name: /^Run a query/ }));
+    fireEvent.click(await view.findByRole("option", { name: /^List objects/ }));
+    fireEvent.click(view.getByRole("checkbox", { name: /Retained/ }));
+    fireEvent.click(view.getByRole("button", { name: "Run" }));
+    expect(runs[1].command).toEqual(["list_objects", "-retained"]);
+    runs[1].reject(new Error("query 'list_objects' needs objects"));
+    expect(await view.findByRole("alert")).toHaveTextContent("query 'list_objects' needs objects");
+    expect(view.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Overview", "Histogram"]);
+    expect(view.getByRole("tab", { name: "Histogram" })).toHaveAttribute("aria-selected", "true");
+    expect((view.getByRole("checkbox", { name: /Retained/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("reads a typed command line into the words of run", () => {
+    expect(words('histogram  "a b" -retained')).toEqual(["histogram", "a b", "-retained"]);
+    expect(words("list_objects SELECT * FROM java.lang.String s WHERE s.hash = 0;")).toEqual([
+      "list_objects",
+      "SELECT * FROM java.lang.String s WHERE s.hash = 0;",
+    ]);
   });
 
   it("offers every query of the registry that takes objects in the row menu", async () => {
@@ -177,7 +239,7 @@ describe("Workbench", () => {
     void useWorkbenchStore.getState().open("dominator_tree");
     runs[1]!.resolve({ ...page, resultId: "big", totalRows: 1_000_001 });
     await view.findByRole("button", { name: "Close Dominator tree" });
-    await waitFor(() => expect(useWorkbenchStore.getState().tabs.at(-1)!.status).toBe("done"));
+    await waitFor(() => expect(useWorkbenchStore.getState().tabs.slice(-1)[0]!.status).toBe("done"));
     fireEvent.click(view.getByRole("button", { name: "Close Dominator tree" }));
     expect(closed).toEqual(["big"]);
     void useWorkbenchStore.getState().open("dominator_tree");

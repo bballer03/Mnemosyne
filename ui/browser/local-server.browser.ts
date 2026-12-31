@@ -461,6 +461,13 @@ test("the query console shows the first 1000 rows of a large result and counts t
 }, 120_000);
 
 /** The rows `mnemosyne-cli run` prints, as the cells the host sends. */
+/** Run a query of the whole heap from the palette. */
+async function runQuery(page: Page, query: string) {
+  await page.getByRole("button", { name: "Run a query" }).click();
+  await page.getByRole("combobox").fill(query);
+  await page.keyboard.press("Enter");
+}
+
 function cliRows(args: string[]): string[] {
   const out = Bun.spawnSync([resolve(process.env.MNEMOSYNE_CLI!), "run", resolve(DUMP!), ...args]);
   expect(out.exitCode).toBe(0);
@@ -617,8 +624,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
 
     // Two queries give two tabs.
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
-    await page.getByRole("button", { name: "Run a query" }).click();
-    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    await runQuery(page, "dominator_tree");
     const address = cliRows(["--limit", "1", "dominator_tree"])[0]!.split(" | ")[0]!;
     await rows.first().getByText(address).waitFor();
     if (WORKBENCH_SCREENSHOT) {
@@ -628,8 +634,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
 
     // A finished result is shown again, not computed again.
     expect(sent("run_query")).toBe(2);
-    await page.getByRole("button", { name: "Run a query" }).click();
-    await page.getByRole("menuitem", { name: "histogram" }).click();
+    await runQuery(page, "histogram");
     await rows.first().getByText(name!).waitFor();
     expect(await tabs.count()).toBe(3);
     expect(sent("run_query")).toBe(2);
@@ -814,8 +819,7 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       await status.getByText(`863 selected · ${OBJECTS} objects`).waitFor();
 
       // A tree: 25 rows, rows under a row, then 50 more.
-      await page.getByRole("button", { name: "Run a query" }).click();
-      await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+      await runQuery(page, "dominator_tree");
       await status.getByText(/^25 of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
       const top = cliRows(["--limit", "25", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
       expect((await texts(page)).map((row) => row[0]!.replace(/^[▸▾]/, ""))).toEqual(top);
@@ -925,8 +929,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     expect(await tabs.last().innerText()).toBe("List objects 2 rows");
 
     // A tree row gives its object.
-    await page.getByRole("button", { name: "Run a query" }).click();
-    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    await runQuery(page, "dominator_tree");
     await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
     await data.first().click({ button: "right" });
     await item("Show retained set").click();
@@ -980,8 +983,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await page.getByRole("menuitem", { name: "List objects" }).click();
     await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
     const object = await data.first().innerText();
-    await page.getByRole("button", { name: "Run a query" }).click();
-    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    await runQuery(page, "dominator_tree");
     await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
     expect(sent("run_query")).toBe(3);
 
@@ -1027,6 +1029,123 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await page.keyboard.press("Enter");
     await status.getByText("8,238 of 8,238 rows").waitFor();
     expect(sent("run_query")).toBe(3);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the palette and the argument dialog run any query of the registry", async () => {
+  const { MNEMOSYNE_CLI, PALETTE_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const search = page.getByRole("combobox");
+    const option = (name: string | RegExp) => palette.getByRole("option", { name });
+    const shot = async (name: string) => {
+      if (PALETTE_SCREENSHOT) await page.screenshot({ path: resolve(PALETTE_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // Every query of the registry is listed, with nothing selected.
+    const registry = await page.evaluate(() =>
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string }[]> } })
+        .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
+    );
+    await page.keyboard.press("Control+k");
+    await palette.waitFor();
+    const listed = (await palette.getByRole("option").allInnerTexts()).map((text) => text.toLowerCase());
+    for (const query of registry) {
+      expect(listed.some((line) => line.startsWith(query.name.replace(/_/g, " ")))).toBe(true);
+    }
+    await shot("");
+    await page.keyboard.press("Escape");
+    await palette.waitFor({ state: "hidden" });
+
+    // P2-05 acceptance: dominator_tree by name, all by keyboard.
+    await page.keyboard.press("Control+k");
+    await search.fill("dominator_tree");
+    await page.keyboard.press("Enter");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    expect(await data.first().innerText()).toContain("class DumpSet");
+    expect(await data.first().innerText()).toContain("3.5");
+    expect(await tabs.last().innerText()).toBe("Dominator tree");
+
+    // A required argument left empty: the query's message, and no tab.
+    await page.keyboard.press("Control+k");
+    await search.fill("list obj");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "List objects" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await dialog.getByRole("alert").getByText("needs objects").waitFor();
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+    await shot("-arguments");
+
+    // So is a wrong one; then a right one runs, with its switch.
+    const objects = dialog.getByRole("textbox", { name: /Objects/ });
+    await objects.fill("0x1");
+    await page.keyboard.press("Control+Enter");
+    await dialog.getByRole("alert").getByText("no object at 0x1").waitFor();
+    await objects.fill("java.lang.Number");
+    await dialog.getByRole("checkbox", { name: /Include subclasses/ }).check();
+    await page.keyboard.press("Control+Enter");
+    const numbers = cliRows(["list_objects", "java.lang.Number", "-include_subclasses"]).length.toLocaleString("en-US");
+    await status.getByText(`${numbers} of ${numbers} rows`).waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects Number -include_subclasses");
+
+    // A typed command line.
+    await page.keyboard.press("Control+k");
+    await search.fill("histogram java.lang.String");
+    await page.keyboard.press("Enter");
+    await status.getByText("1 of 1 rows").waitFor();
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).waitFor();
+
+    // A class found by name, then queries on the selected rows.
+    await tabs.filter({ hasText: /^Histogram$/ }).click();
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click();
+    await page.keyboard.press("Control+k");
+    await palette.getByText("Run on 1 selected row").waitFor();
+    await search.fill("string");
+    await palette.getByText("Classes", { exact: true }).waitFor();
+    await option(/^java\.lang\.String\b.*8,238 objects/).waitFor();
+    await shot("-classes");
+    await search.fill("list");
+    await shot("-selected");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    // Shift Enter asks for the arguments, with the selection filled in.
+    await page.keyboard.press("Shift+Enter");
+    await dialog.getByText("8,238 objects, from your selection").waitFor();
+    await shot("-arguments-selected");
+    await page.keyboard.press("Control+Enter");
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects String");
+
+    // What was run is recent, and is shown again.
+    await page.keyboard.press("Control+k");
+    await option(/^Dominator tree/).first().click();
+    expect(await page.getByRole("tab", { selected: true }).innerText()).toBe("Dominator tree");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

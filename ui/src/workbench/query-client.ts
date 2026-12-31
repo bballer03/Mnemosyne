@@ -4,7 +4,14 @@ export type QueryColumn = {
   type: "address" | "text" | "count" | "bytes" | "share";
 };
 
-export type QueryInfo = { name: string; category: string; help: string; objects: "none" | "optional" | "required" };
+export type QueryInfo = {
+  name: string;
+  category: string;
+  help: string;
+  objects: "none" | "optional" | "required";
+  /** The on/off arguments. */
+  flags: { name: string; help: string }[];
+};
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];
 
