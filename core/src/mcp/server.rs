@@ -31,7 +31,9 @@ use crate::{
         execute_query_building, execute_query_capped, expand, open_row, parse_query, run_query,
         Arrange, Objects, QuerySpec, QUERIES,
     },
-    report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
+    report::flamegraph::{
+        collapse, render, CollapseOptions, FlameFormat, FlameRoot, FRAME_CEILING,
+    },
     snapshot::{SnapshotPayload, SnapshotStore},
     workflow::{WorkflowKind, WorkflowState, WorkflowStore},
     HistogramGroupBy, ParseOptions, Policy, PolicyInput, PolicyResult, Predicate, Severity,
@@ -1869,7 +1871,7 @@ fn tool_catalog() -> Value {
                     { "name": "format", "type": "string", "required": false, "default": "svg", "enum": ["svg", "folded-stack", "json"] },
                     { "name": "min_fraction", "type": "number", "required": false, "default": 0.001 },
                     { "name": "title", "type": "string", "required": false },
-                    { "name": "max_frames", "type": "number", "required": false, "default": 5000 },
+                    { "name": "max_frames", "type": "number", "required": false, "default": 5000, "description": "At most 100000: a larger number is cut to that, and the reply says so in max_frames_cut_to." },
                     analysis_mode_param()
                 ]
             },
@@ -2192,7 +2194,11 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 }
                 Ok(())
             })?;
-            Ok(serde_json::to_value(response)?)
+            let mut reply = serde_json::to_value(response)?;
+            if params.max_frames > FRAME_CEILING {
+                reply["max_frames_cut_to"] = json!(FRAME_CEILING);
+            }
+            Ok(reply)
         }
         "read_artifact" => {
             let params: ReadArtifactParams = serde_json::from_value(packet.params)?;

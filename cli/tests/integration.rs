@@ -1625,6 +1625,26 @@ fn flamegraph_max_frames_caps_count() {
 }
 
 #[test]
+fn flamegraph_says_when_max_frames_is_cut() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let fixture_path = path_arg(fixture.path());
+
+    for (frames, said) in [("100000", false), ("1000000000", true)] {
+        let (mut cmd, sandbox) = cli_command();
+        let output_arg = path_arg(&sandbox.path().join("flame.json"));
+        let output = cmd
+            .args(["flamegraph", fixture_path.as_str(), "-o", &output_arg])
+            .args(["--format", "json", "--max-frames", frames])
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{}", stdout_string(&output.stderr));
+        let text = stdout_string(&output.stdout);
+        assert_eq!(text.contains("cut to 100000"), said, "{text}");
+    }
+}
+
+#[test]
 fn flamegraph_title_appears_in_svg() {
     let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());

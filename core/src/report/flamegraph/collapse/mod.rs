@@ -24,12 +24,21 @@ impl Default for CollapseOptions {
     }
 }
 
+/// The largest number of frames a graph holds, whatever `max_frames` asks for:
+/// one long chain of objects has a stack per element, each as long as its
+/// distance from the root.
+pub const FRAME_CEILING: usize = crate::analysis::LIST_CEILING;
+
 pub fn collapse(
     strategy: FlameRoot,
     graph: &impl Snapshot,
     dom: &DominatorTree,
     opts: &CollapseOptions,
 ) -> crate::report::flamegraph::FoldedStacks {
+    let opts = &CollapseOptions {
+        max_frames: opts.max_frames.min(FRAME_CEILING),
+        ..*opts
+    };
     match strategy {
         FlameRoot::Dominator => collapse_dominator(graph, dom, opts),
         FlameRoot::ClassHierarchy => collapse_class_hierarchy(graph, opts),
@@ -140,6 +149,41 @@ mod tests {
                 .first()
                 .is_some_and(|frame| frame.starts_with("<gc-root:"))
         }));
+    }
+
+    #[test]
+    fn no_root_gives_more_frames_than_the_ceiling() {
+        let mut graph = ObjectGraph::new(8);
+        // Two classes in turn, each element with a leaf of its own.
+        add_class(&mut graph, 0x100, 0, "com.example.Node", 16);
+        add_class(&mut graph, 0x200, 0, "com.example.Leaf", 16);
+        for id in 1..=5_000 {
+            add_object(&mut graph, id, 0x100, 16, &[id + 1, id + 10_000]);
+            add_object(&mut graph, id + 10_000, 0x200, 16, &[]);
+        }
+        graph.gc_roots.push(GcRoot {
+            object_id: 1,
+            root_type: GcRootType::StickyClass,
+        });
+        let dom = build_dominator_tree(&graph);
+        let opts = CollapseOptions {
+            min_fraction: 0.0,
+            max_frames: usize::MAX,
+        };
+
+        for root in [
+            FlameRoot::Dominator,
+            FlameRoot::ClassHierarchy,
+            FlameRoot::GcRootPath,
+        ] {
+            let collapsed = collapse(root, &graph, &dom, &opts);
+
+            assert!(!collapsed.stacks.is_empty());
+            assert!(collapsed.frame_count <= FRAME_CEILING, "{root:?}");
+            if root != FlameRoot::ClassHierarchy {
+                assert!(collapsed.not_shown() > 0, "{root:?}");
+            }
+        }
     }
 
     #[test]

@@ -18,16 +18,22 @@ pub fn apply_budget(
         }
     }
 
-    while frame_count(&kept) > max_frames {
-        let Some((drop_index, _)) = kept.iter().enumerate().min_by(|(_, left), (_, right)| {
-            left.weight
-                .cmp(&right.weight)
-                .then_with(|| left.frames.join(";").cmp(&right.frames.join(";")))
-        }) else {
-            break;
-        };
-
-        truncated_to_other += kept.remove(drop_index).weight;
+    // The lightest stacks go first, until the others fit.
+    let mut frames = frame_count(&kept);
+    if frames > max_frames {
+        let mut order = (0..kept.len()).collect::<Vec<_>>();
+        order.sort_by_cached_key(|&index| (kept[index].weight, kept[index].frames.join(";")));
+        let mut dropped = vec![false; kept.len()];
+        for index in order {
+            if frames <= max_frames {
+                break;
+            }
+            frames -= kept[index].frames.len();
+            truncated_to_other += kept[index].weight;
+            dropped[index] = true;
+        }
+        let mut dropped = dropped.into_iter();
+        kept.retain(|_| dropped.next() == Some(false));
     }
 
     stacks.stacks = kept;

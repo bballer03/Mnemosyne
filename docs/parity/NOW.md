@@ -1,24 +1,16 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD HARD
+NEXT: BUILD phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 9: NO-GO, the third failed gate; see Q78)
+**Phase:** 1 Engine (gate 9 was NO-GO; its one fix, P1-76, is done)
 **Current row:** none
-**Next three rows:** P1-76 (fix below), the phase 1 gate, phase 2
-**Blocked:** the phase 1 gate waits for the owner (Q78)
+**Next three rows:** P1-77 (a panic, below), the phase 1 gate (a short one), phase 2
+**Blocked:** none
 
-## Fix first (gate 9)
-- P1-76: `max_frames` has no ceiling. `flamegraph <1 GB dump> --root
-  gc-root-path --max-frames 1000000000` aborts (CLI, and MCP
-  `generate_flamegraph`, which ends the server). The count sets how many seed
-  paths `collapse/gc_root_path.rs` builds. Cut it, say so, check the other
-  roots and the desktop flame graph. Repro: target/gate9-log/flame-frames.log.
-- Faults of the same kind, looked for in the whole phase (every number a caller
-  gives on the CLI, MCP and desktop): only this one, `max_frames`, in the CLI and
-  MCP, any format of the gc-root-path root. The dominator and class-hierarchy
-  roots answer at the largest value, and the desktop uses the default. The next
-  gate is a short one (CLAUDE.md, "Gates").
+## Do first
+- P1-77: a query that names a class outside ASCII panics (`consume_keyword` in
+  core/src/query/parser.rs). Look for the same kind of byte slice elsewhere.
 
 ## Gate 9 (on b0e5aaa, clean build, empty cache): NO-GO
 - Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable;
@@ -72,6 +64,10 @@ NEXT: BUILD phase=1 HARD HARD
 - MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
 
 ## Last session
+- P1-76 verified after gate 9: a flame graph holds at most 100000 frames for every root (Q79), and a small `--max-frames` no longer takes 52 s with 40000 classes. The dominator root aborted too, on target/gate4-new/gate4-longchain.hprof (22 MB): use that dump and target/p176b/many.hprof (40000 classes, Many.java) in every check of limits. Proof: target/p176b/, 20 dumps in both modes, Rust, session and UI suites, clippy (stable and 1.101), fmt. target/p176b/full.sh takes 13 minutes, so run it in the background.
+- Owner's note "try again" applied: no row was blocked, and the finding of gate 9 is fixed.
+
+## Before that
 - P1-76 verified: no count or threshold a caller gives makes a list longer than 100000 entries (Q77), and `leaks --min-severity low` no longer aborts on the 1 GB dump. Proof: target/p176/ (ceil.py, wf.py, full.sh with the gate 8 dump, both modes, big-200m), Rust 933, clippy (stable and 1.101), fmt, UI 597. New row P6-08 (slow object diff and workflow steps). cargo needs the real HOME: set a fresh HOME only after building.
 
 ## Before that
@@ -342,8 +338,3 @@ NEXT: BUILD phase=1 HARD HARD
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.

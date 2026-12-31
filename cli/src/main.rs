@@ -85,7 +85,7 @@ use mnemosyne_core::{
         escape_controls,
         flamegraph::{
             collapse as collapse_flamegraph, render as render_flamegraph, CollapseOptions,
-            FlameFormat, FlameRoot,
+            FlameFormat, FlameRoot, FRAME_CEILING,
         },
         format_size,
         inspect::{render as render_inspect_report, Format as InspectRenderFormat},
@@ -284,6 +284,7 @@ struct FlameGraphArgs {
     min_fraction: f64,
     #[arg(long)]
     title: Option<String>,
+    /// Frames in the graph, at most 100000
     #[arg(long, default_value_t = 5000)]
     max_frames: usize,
     #[arg(long, value_enum, default_value_t = ModeArg::Auto)]
@@ -1294,6 +1295,9 @@ async fn handle_flamegraph(args: FlameGraphArgs) -> Result<()> {
         stacks.heap_bytes,
         stacks.not_shown(),
     );
+    if args.max_frames > FRAME_CEILING {
+        println!("--max-frames was cut to {FRAME_CEILING}, the most a flame graph holds");
+    }
 
     Ok(())
 }

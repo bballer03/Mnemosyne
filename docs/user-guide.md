@@ -470,7 +470,7 @@ Flags:
 - `--mode auto|deep|overview`
 - `--min-fraction <FRACTION>`
 - `--title <TEXT>`
-- `--max-frames <N>`
+- `--max-frames <N>` (default 5000; a number above 100000 is cut to 100000, and the command says so)
 
 What it does:
 

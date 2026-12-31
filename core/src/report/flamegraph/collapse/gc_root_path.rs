@@ -68,36 +68,20 @@ fn select_seed_objects(
         .collect()
 }
 fn build_frames(graph: &impl Snapshot, root_kind: GcRootKind, path: &[ObjectId]) -> Vec<String> {
-    let mut frames = Vec::with_capacity(path.len() + 1);
+    let mut frames = Vec::with_capacity(path.len().min(MAX_OBJECT_PATH_FRAMES) + 1);
     frames.push(format!("<gc-root:{}>", gc_root_kind_name(root_kind)));
 
-    let object_frames = path
-        .iter()
-        .map(|&object_id| class_name_for_object(graph, object_id))
-        .collect::<Vec<_>>();
-    frames.extend(cap_object_frames(object_frames));
-    frames
-}
-
-fn cap_object_frames(object_frames: Vec<String>) -> Vec<String> {
-    if object_frames.len() <= MAX_OBJECT_PATH_FRAMES {
-        return object_frames;
+    // Only the objects that are shown get a name: a path can be very long.
+    let name = |&object_id: &ObjectId| class_name_for_object(graph, object_id);
+    if path.len() <= MAX_OBJECT_PATH_FRAMES {
+        frames.extend(path.iter().map(name));
+    } else {
+        let end = MAX_OBJECT_PATH_FRAMES / 2;
+        frames.extend(path[..end].iter().map(name));
+        frames.push(format!("<...elided {}...>", path.len() - 2 * end));
+        frames.extend(path[path.len() - end..].iter().map(name));
     }
-
-    let head_len = 15;
-    let tail_len = 15;
-    let elided = object_frames.len().saturating_sub(head_len + tail_len);
-
-    let mut capped = Vec::with_capacity(MAX_OBJECT_PATH_FRAMES);
-    capped.extend(object_frames.iter().take(head_len).cloned());
-    capped.push(format!("<...elided {elided}...>"));
-    capped.extend(
-        object_frames
-            .iter()
-            .skip(object_frames.len() - tail_len)
-            .cloned(),
-    );
-    capped
+    frames
 }
 
 fn class_name_for_object(graph: &impl Snapshot, object_id: ObjectId) -> String {

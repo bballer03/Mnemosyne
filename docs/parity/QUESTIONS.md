@@ -2,6 +2,14 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q79 (2026-12-31) A flame graph holds at most 100000 frames (P1-76)
+**Choice:** a larger `max_frames` is cut to 100000 without an error, for every
+root. The CLI prints it, the MCP reply has `max_frames_cut_to`, and `not_shown`
+counts the bytes left out.
+**Reason:** a 22 MB dump with one long chain aborted the CLI. Same number and
+behaviour as Q75 and Q77. To undo, revert the commit or change `FRAME_CEILING`.
+Answer:
+
 ## Owner note 2 (2026-12-31) Reviews without repeated work
 **Question:** how can a gate take less than 3.5 hours and still find real faults?
 Answer: Copy the rules below into CLAUDE.md under "Gates", then mark this applied.
@@ -42,6 +50,8 @@ failed gate. To go on, either answer "fix P1-76 and run the gate again", or
 **Reason:** the rule is yours, and passing the gate with a known crash would
 weaken the check. My advice: fix it (one ceiling, small) and run the gate again.
 Answer:
+Applied 2026-12-31: your note in NOW.md ("if a gate failed, fix its findings
+first") set STATE: RUN, so P1-76 was fixed and the gate runs again after P1-77.
 
 ## Q77 (2026-12-31) No list a caller sizes is longer than 100000 entries (P1-76)
 **Choice:** a larger `top_n` or `max_paths`, or a threshold of 0, is cut to
