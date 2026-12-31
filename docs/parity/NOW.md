@@ -1,16 +1,19 @@
 STATE: RUN
-NEXT: BUILD phase=1
+NEXT: GATE phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 9 was NO-GO; its one fix, P1-76, is done)
+**Phase:** 1 Engine (gate 9 was NO-GO; its fix, P1-76, and P1-77 and P1-78 are done)
 **Current row:** none
-**Next three rows:** P1-77 (a panic, below), the phase 1 gate (a short one), phase 2
+**Next three rows:** the phase 1 gate (a short one), phase 2
 **Blocked:** none
 
-## Do first
-- P1-77: a query that names a class outside ASCII panics (`consume_keyword` in
-  core/src/query/parser.rs). Look for the same kind of byte slice elsewhere.
+## For the gate
+- Review from b0e5aaa: P1-76, then P1-77 (non-ASCII names) and P1-78
+  (`--full-paths` rows are written as they are made). `scripts/parity/diff.py`
+  changed: how it picks the deep object on the long-chain dump (Q80).
+- The desktop crate does not build here (no GTK). Its log redaction is tested
+  alone: `rustc --edition 2021 --test tauri/src/logging/log_redact.rs`.
 
 ## Gate 9 (on b0e5aaa, clean build, empty cache): NO-GO
 - Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable;

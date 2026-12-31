@@ -486,10 +486,10 @@ impl<'a> Parser<'a> {
     fn consume_keyword(&mut self, keyword: &str) -> bool {
         self.skip_ws();
         let rest = &self.input[self.pos..];
-        if rest.len() < keyword.len() {
+        // None when the input is shorter, or the length ends inside a character.
+        let Some(candidate) = rest.get(..keyword.len()) else {
             return false;
-        }
-        let candidate = &rest[..keyword.len()];
+        };
         if !candidate.eq_ignore_ascii_case(keyword) {
             return false;
         }
@@ -583,6 +583,18 @@ mod tests {
 
         assert!(parser.consume_keyword("OBJECTS"));
         assert!(parser.is_eof());
+    }
+
+    #[test]
+    fn a_name_outside_ascii_is_never_cut_by_a_keyword() {
+        // Every byte offset a keyword's length can reach falls inside some letter.
+        for pad in ["", "a", "ab", "abc"] {
+            let name = format!("{pad}ÜΩ€𝔘ÜΩ€𝔘");
+            let query = parse_query(&format!("SELECT * FROM \"{name}\" LIMIT 1"))
+                .expect("query should parse");
+            assert_eq!(query.from.class_pattern, ClassPattern::Exact(name));
+        }
+        assert!(parse_query("SELECT * FROM €€€€€€€€").is_err());
     }
 
     #[test]

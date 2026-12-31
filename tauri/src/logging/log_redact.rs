@@ -120,10 +120,11 @@ fn redact_field_assignments(input: &str) -> String {
     let mut rest = input;
     while let Some(eq_idx) = rest.find('=') {
         out.push_str(&rest[..eq_idx]);
+        // The separator may be a space of several bytes, so ask it for its length.
         let key_start = rest[..eq_idx]
-            .rfind(|c: char| c.is_whitespace() || c == ',' || c == '{')
-            .map(|p| p + 1)
-            .unwrap_or(0);
+            .char_indices()
+            .rfind(|&(_, c)| c.is_whitespace() || c == ',' || c == '{')
+            .map_or(0, |(p, c)| p + c.len_utf8());
         let key = rest[key_start..eq_idx].trim();
         let key_lower = key.to_ascii_lowercase();
         let should_redact = SENSITIVE_KEYS
@@ -162,11 +163,8 @@ fn sensitive_assignment_len(value: &str, key: &str) -> usize {
         }
         return value.len();
     }
-    trimmed
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ',' && *c != '}')
-        .count()
-        + offset
+    let end = trimmed.find(|c: char| c.is_whitespace() || c == ',' || c == '}');
+    offset + end.unwrap_or(trimmed.len())
 }
 
 fn find_next_field_boundary(value: &str) -> Option<usize> {
@@ -220,6 +218,19 @@ mod tests {
         assert_eq!(
             redact_log_message(msg),
             "query=[REDACTED] token=[REDACTED]"
+        );
+    }
+
+    #[test]
+    fn redacts_values_outside_ascii_whole() {
+        assert_eq!(
+            redact_log_message("path=/tmp/é rest"),
+            "path=[REDACTED] rest"
+        );
+        assert_eq!(redact_log_message("token=ééé ok"), "token=[REDACTED] ok");
+        assert_eq!(
+            redact_log_message("a\u{3000}token=x"),
+            "a\u{3000}token=[REDACTED]"
         );
     }
 

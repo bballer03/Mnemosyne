@@ -77,6 +77,9 @@ PATH_SAMPLE = 2
 # so this one is about 100 objects from a root. MAT overflows its stack printing a
 # tree thousands of levels deep.
 CHAIN_NODE = 19900
+# The chain of a gate's dump has no ids. Each node retains the ones after it, so
+# this many larger retained sizes put a node about as far down.
+CHAIN_CLASS, CHAIN_DEPTH = "Gate4$Ünïcode_Ωmega", 100
 
 PRIMITIVES = dict(zip("ZBCSIJFD", "boolean byte char short int long float double".split()))
 
@@ -405,12 +408,16 @@ def our_oql_path_length(dump, name, address):
 
 
 def deep_target(dump, classes):
-    """(name, address) of one object with a long path. The made-up dumps chain
-    so many nodes that listing every path takes too long, so one of those is
-    taken; elsewhere, the object OQL puts furthest from a root."""
+    """(name, address) of one object with a long path. Some made-up dumps chain
+    so many nodes that listing every path is far too much output, so a node deep
+    in the chain is taken; elsewhere, the object OQL puts furthest from a root."""
     if "DumpSet$Node" in classes:
         query = f'oql "SELECT s.@objectAddress FROM DumpSet$Node s WHERE (s.id = {CHAIN_NODE})"'
         return "DumpSet$Node", int(csv_rows(mat_query(dump, query))[0][0])
+    if CHAIN_CLASS in classes:
+        query = f'oql "SELECT s.@objectAddress, s.@retainedHeapSize FROM {CHAIN_CLASS} s"'
+        nodes = sorted(csv_rows(mat_query(dump, query)), key=lambda row: int(row[1]), reverse=True)
+        return CHAIN_CLASS, int(nodes[CHAIN_DEPTH][0])
     query = 'SELECT @objectAddress, @gcRootPath FROM "*"'
     out = subprocess.run([str(BIN), "query", str(dump), query, "--full-paths", *KEEP_OURS],
                          capture_output=True, text=True, check=True)

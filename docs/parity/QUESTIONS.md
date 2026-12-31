@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q80 (2026-12-31) The deep object diff.py checks on the long-chain dump
+**Choice:** on a dump with the `Gate4$Ünïcode_Ωmega` chain, the deep object is
+the node about 100 references down (101st largest retained size), as is already
+done for `DumpSet$Node`, not the deepest one.
+**Reason:** listing every whole path to find the deepest is tens of GB of output,
+and MAT overflows its stack printing a path of 60000 objects. So that one path is
+not compared with MAT. To undo, revert `CHAIN_CLASS` in `scripts/parity/diff.py`.
+Answer:
+
 ## Q79 (2026-12-31) A flame graph holds at most 100000 frames (P1-76)
 **Choice:** a larger `max_frames` is cut to 100000 without an error, for every
 root. The CLI prints it, the MCP reply has `max_frames_cut_to`, and `not_shown`
