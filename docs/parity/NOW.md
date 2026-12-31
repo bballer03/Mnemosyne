@@ -5,9 +5,17 @@ NEXT: SPEC phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** specs for the phase 2 rows (at most eight in one run), then build them
+**Next three rows:** specs for P2-09 to P2-16, then for P2-17 to P2-23 and P2-25; then build P2-25, P2-01, P2-02
 **Blocked:** none
 **Waiting for:** nothing
+
+## Phase 2 specs
+- Done: P2-01 to P2-08 (specs/P2-*.md). Still to write: P2-09 to P2-23, P2-25.
+  P2-24 uses P1-12-multiple-heaps.md.
+- Sizes: P2-01 is large; if it is too much for one run, split shell and history.
+- Missing row added: P2-25 (the UI cannot run a registry query). Build it first.
+- Rows not worth building: none. Questions: none.
+- MAT needs Java 21 on PATH: /usr/lib/jvm/java-21-openjdk/bin (the default is 17).
 
 ## Gate 12 (short, on c72df89, clean build, empty cache, kept MAT answers): GO
 - Verified: 25 dumps equal, default and --keep-unreachable (21 reference dumps,
