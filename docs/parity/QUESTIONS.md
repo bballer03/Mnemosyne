@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q87 (2027-01-01) P2-04: history place and closed results
+The design shows no history and no back or forward. Choice: two arrow buttons
+and a "History" menu at the left of the toolbar (keys Alt Left and Alt Right).
+A closed tab keeps its result, so it opens again without a new run; one with
+over 1,000,000 rows is dropped to give its memory back and is run again. Back
+and forward pass over closed tabs. Reason: smallest addition to the drawn
+shell; place, limit and rule are each easy to change.
+Answer:
+
 ## Q86 (2026-12-31) P2-02: where the column filters go
 The spec asks for a filter row under the header. With one, the first data row
 starts at 172 px, over the 150 px the design allows. Choice: each column's filter

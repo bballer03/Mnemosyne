@@ -115,6 +115,9 @@
 .wb .wb-menu [role="menuitem"] { flex: none; height: 28px; text-align: left; padding: 0 8px; border-radius: 4px; }
 .wb .wb-menu [role="menuitem"]:hover:enabled,
 .wb .wb-menu [role="menuitem"]:focus { background: var(--sel); }
+.wb .wb-menu [role="menuitem"] > span { float: right; margin-left: 12px; }
+.wb-history { display: flex; align-items: center; gap: 4px; }
+.wb .wb-history > button { height: 26px; min-width: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; }
 .wb-menu [role="separator"] { flex: none; margin: 4px 0; border-top: 1px solid var(--line); }
 .wb-button { height: 28px; line-height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; }
 

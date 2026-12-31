@@ -9,7 +9,7 @@ import {
 
 import { columnLabel, count, sizeCell } from "./format";
 import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
-import type { At } from "./RowMenu";
+import type { At } from "./Menu";
 import { useWorkbenchStore, type Tab } from "./store";
 import {
   CHUNK,

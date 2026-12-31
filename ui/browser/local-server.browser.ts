@@ -664,8 +664,8 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     await page.keyboard.press("Control+w");
     await page.keyboard.press("Control+w");
     expect(await tabs.allInnerTexts()).toEqual(["Overview"]);
-    await page.waitForFunction(() => true);
-    expect(sent("close_query_result")).toBe(2);
+    // Both results are kept, to be opened again from the history.
+    expect(sent("close_query_result")).toBe(0);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -934,6 +934,99 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     const expected = cliRows(["show_retained_set", retained]);
     await status.getByText(`${expected.length.toLocaleString("en-US")} of ${expected.length.toLocaleString("en-US")} rows`).waitFor({ timeout: 30_000 });
     await shot("-retained");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench keeps a history and goes back and forward through its tabs", async () => {
+  const { MNEMOSYNE_CLI, HISTORY_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const commands: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
+    const sent = (command: string) => commands.filter((name) => name === command).length;
+
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const active = page.getByRole("tab", { selected: true });
+    const back = page.getByRole("button", { name: "Back" });
+    const forward = page.getByRole("button", { name: "Forward" });
+    const history = page.getByRole("menu", { name: "History" });
+    const openHistory = () => page.getByRole("button", { name: "History" }).click();
+
+    // A run on a row, then one of the whole heap.
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "List objects" }).click();
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    const object = await data.first().innerText();
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    expect(sent("run_query")).toBe(3);
+
+    // Back and forward, by button and by key.
+    expect(await forward.isDisabled()).toBe(true);
+    await back.click();
+    expect(await active.innerText()).toBe("List objects String");
+    await page.keyboard.press("Alt+ArrowLeft");
+    expect(await active.innerText()).toBe("Histogram");
+    await forward.click();
+    expect(await active.innerText()).toBe("List objects String");
+    await page.keyboard.press("Alt+ArrowRight");
+    expect(await active.innerText()).toBe("Dominator tree");
+    expect(page.url()).toContain("/workbench");
+
+    // A closed tab is listed, and opens again without a new run.
+    await page.getByRole("button", { name: "Close List objects String" }).click();
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+    await openHistory();
+    const items = history.getByRole("menuitem");
+    expect((await items.allInnerTexts()).map((text) => text.replace(/\s+/g, " "))).toEqual([
+      "Dominator tree",
+      "List objects String closed",
+      "Histogram",
+    ]);
+    if (HISTORY_SCREENSHOT) await page.screenshot({ path: resolve(HISTORY_SCREENSHOT) });
+    await openHistory();
+    await history.waitFor({ state: "hidden" });
+    // Back passes over the closed tab.
+    await back.click();
+    expect(await active.innerText()).toBe("Histogram");
+    await openHistory();
+    await items.filter({ hasText: "List objects String" }).click();
+    await status.getByText("8,238 of 8,238 rows").waitFor();
+    expect(await data.first().innerText()).toBe(object);
+    expect(await active.innerText()).toBe("List objects String");
+    expect(sent("run_query")).toBe(3);
+
+    // So does the query menu, and the history by keyboard.
+    await page.keyboard.press("Control+w");
+    await page.getByRole("button", { name: "History" }).press("Enter");
+    await history.waitFor();
+    await page.keyboard.press("Enter");
+    await status.getByText("8,238 of 8,238 rows").waitFor();
+    expect(sent("run_query")).toBe(3);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

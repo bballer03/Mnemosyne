@@ -17,8 +17,9 @@ import { count, sentenceCase, size } from "./format";
 import { Inspector, useInspector } from "./Inspector";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
-import { RowMenu, type At } from "./RowMenu";
-import { OVERVIEW, runningTab, useWorkbenchStore, type HeapFacts, type Tab } from "./store";
+import { Menu, type At } from "./Menu";
+import { RowMenu } from "./RowMenu";
+import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type HeapFacts, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 const NOT_AVAILABLE = "not available";
@@ -153,6 +154,66 @@ function QueryMenu({ queries, error, open, onOpenChange }: QueryMenuProps) {
   );
 }
 
+/** Back, forward, and the list of what was run. */
+function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => void }) {
+  const history = useWorkbenchStore((state) => state.history);
+  const tabs = useWorkbenchStore((state) => state.tabs);
+  const closed = useWorkbenchStore((state) => state.closed);
+  const back = useWorkbenchStore((state) => visitAt(state, -1) !== undefined);
+  const forward = useWorkbenchStore((state) => visitAt(state, 1) !== undefined);
+  const { go, reopen } = useWorkbenchStore.getState();
+  const busy = runningTab(tabs) !== undefined;
+
+  return (
+    <div className="wb-history">
+      <button type="button" aria-label="Back" title="Back (Alt Left)" disabled={!back} onClick={() => go(-1)}>
+        ←
+      </button>
+      <button type="button" aria-label="Forward" title="Forward (Alt Right)" disabled={!forward} onClick={() => go(1)}>
+        →
+      </button>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={at !== undefined}
+        disabled={history.length === 0}
+        // The menu closes on a press outside it, which this button is not.
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          const { left, bottom } = event.currentTarget.getBoundingClientRect();
+          onOpenChange(at ? undefined : { x: left, y: bottom + 2 });
+        }}
+      >
+        History
+      </button>
+      {at ? (
+        <Menu at={at} label="History" onClose={() => onOpenChange(undefined)}>
+          {history.map((run) => {
+            const open = tabs.some((tab) => tab.id === run.id);
+            const kept = open || run.id in closed;
+            return (
+              <button
+                key={run.id}
+                type="button"
+                role="menuitem"
+                // A result that is gone is computed again, one query at a time.
+                disabled={!kept && busy}
+                onClick={() => {
+                  onOpenChange(undefined);
+                  void reopen(run);
+                }}
+              >
+                {run.title}
+                {open ? null : <span className="wb-muted">{kept ? "closed" : "runs again"}</span>}
+              </button>
+            );
+          })}
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
 function Result({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
@@ -200,6 +261,7 @@ export function Workbench() {
   const { activate, close, open, reset } = useWorkbenchStore.getState();
   const inspector = useInspector();
   const [menu, setMenu] = useState(false);
+  const [history, setHistory] = useState<At>();
   const ready = Boolean(artifact) && queryBridge() !== undefined;
   const tab = tabs.find((other) => other.id === activeId);
   const { queries, error } = useQueries(ready);
@@ -221,6 +283,9 @@ export function Workbench() {
         event.preventDefault();
         const id = useWorkbenchStore.getState().activeId;
         if (id !== OVERVIEW) close(id);
+      } else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
       } else if (event.ctrlKey && key === "k") {
         event.preventDefault();
         setMenu((value) => !value);
@@ -234,6 +299,7 @@ export function Workbench() {
       } else if (event.key === "Escape") {
         setMenu(false);
         setRowMenu(undefined);
+        setHistory(undefined);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -294,6 +360,7 @@ export function Workbench() {
       <div className="wb-body">
         <main>
           <div className="wb-toolbar">
+            <History at={history} onOpenChange={setHistory} />
             <span className="wb-muted">{tab?.title ?? OVERVIEW_TITLE}</span>
             {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
             <button

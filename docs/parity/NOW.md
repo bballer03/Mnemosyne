@@ -5,9 +5,18 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-04, P2-05, P2-06
+**Next three rows:** P2-05, P2-06, P2-07
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-04 done (history, back and forward)
+- store.ts: `history` (runs, newest first), `closed` (results kept of closed
+  tabs), `visits`; `reopen(run)` shows a result and runs only if it is gone.
+  Toolbar: History component in Workbench.tsx. Menu.tsx is the shared menu.
+- Browser test 12: `-t history`, HISTORY_SCREENSHOT. All twelve:
+  `flock ../heavy.lock bash target/p2-04/all.sh` (build ui and mnemosyne-web first).
+- For the gate: in the dominator tree at 1440 px, "Show 50 more of 9,4.."
+  is cut off by the width of the address column (P2-02).
 
 ## P2-03 done (row menu)
 - ui/src/workbench/RowMenu.tsx; Workbench.tsx fetches the registry once

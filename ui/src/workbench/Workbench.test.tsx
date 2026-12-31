@@ -163,6 +163,27 @@ describe("Workbench", () => {
     expect(view.queryByRole("tab", { name: "Histogram" })).toBeNull();
   });
 
+  it("keeps a closed result for the history, unless it has more than a million rows", async () => {
+    const { runs, closed } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve(page);
+    await view.findByTitle("a.B");
+    fireEvent.click(view.getByRole("button", { name: "Close Histogram" }));
+    await useWorkbenchStore.getState().open("histogram");
+    expect(runs).toHaveLength(1);
+    expect(closed).toEqual([]);
+
+    void useWorkbenchStore.getState().open("dominator_tree");
+    runs[1]!.resolve({ ...page, resultId: "big", totalRows: 1_000_001 });
+    await view.findByRole("button", { name: "Close Dominator tree" });
+    await waitFor(() => expect(useWorkbenchStore.getState().tabs.at(-1)!.status).toBe("done"));
+    fireEvent.click(view.getByRole("button", { name: "Close Dominator tree" }));
+    expect(closed).toEqual(["big"]);
+    void useWorkbenchStore.getState().open("dominator_tree");
+    expect(runs).toHaveLength(3);
+  });
+
   const two: QueryPage = {
     ...page,
     totalRows: 2,
