@@ -13,9 +13,9 @@ use crate::{
     operation::{quiet, stop_asked, until_stopped, walk, OperationPhase, Progress},
 };
 use regex::Regex;
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::sync::OnceLock;
 
 /// Bounded-walk-with-cycle-guard depth for `dominators(...)` chain
 /// resolution. Mirrors the pattern established by M13's
@@ -73,7 +73,8 @@ struct Derived<'a> {
     /// refused.
     overview: bool,
     dominator: Option<&'a DominatorTree>,
-    gc_root_paths: OnceCell<GcRootPathIndex>,
+    /// Built once, and shared by the threads that make rows.
+    gc_root_paths: OnceLock<GcRootPathIndex>,
 }
 
 impl<'a> Derived<'a> {
@@ -83,7 +84,7 @@ impl<'a> Derived<'a> {
             max_rows: usize::MAX,
             overview: dominator.is_none(),
             dominator,
-            gc_root_paths: OnceCell::new(),
+            gc_root_paths: OnceLock::new(),
         }
     }
 
@@ -198,13 +199,15 @@ fn sorted_matches(
 
 /// Rows each thread makes before the next ones are asked for.
 const ROWS_PER_THREAD: usize = 16 * 1024;
+/// The same for rows holding a whole GC root path, which can be megabytes each.
+const PATH_ROWS_PER_THREAD: usize = 8;
 
 /// What [`answer_query`] gives.
 pub enum Answer<'a, G> {
     /// A result whose rows are made when they are written.
     Rows(Rows<'a, G>),
     /// A result that had to be made whole: `OBJECTS`, whose count needs every
-    /// row, and `@gcRootPath`, whose rows stop at a total size.
+    /// row, and a cut `@gcRootPath`, whose rows stop at a total size.
     Whole(QueryResult),
 }
 
@@ -220,7 +223,8 @@ pub fn answer_query<'a, G: Snapshot + Sync>(
     derived.full_paths = full_paths;
     let fields: &[FieldRef] = match &query.select {
         SelectClause::Fields(fields)
-            if !select_references_built_in(&query.select, BuiltInField::GcRootPath) =>
+            if full_paths
+                || !select_references_built_in(&query.select, BuiltInField::GcRootPath) =>
         {
             fields
         }
@@ -237,7 +241,7 @@ pub fn answer_query<'a, G: Snapshot + Sync>(
         ids,
         fields,
         graph,
-        dominator,
+        derived,
     }))
 }
 
@@ -249,7 +253,7 @@ pub struct Rows<'a, G> {
     ids: Vec<ObjectId>,
     fields: &'a [FieldRef],
     graph: &'a G,
-    dominator: Option<&'a DominatorTree>,
+    derived: Derived<'a>,
 }
 
 impl<G: Snapshot + Sync> Rows<'_, G> {
@@ -267,17 +271,24 @@ impl<G: Snapshot + Sync> Rows<'_, G> {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let mut buffers = vec![Vec::new(); threads];
         let mut progress = Progress::new(OperationPhase::Rendering, "rows", self.ids.len());
-        for batch in self.ids.chunks(threads * ROWS_PER_THREAD) {
+        let per_thread = if self
+            .fields
+            .contains(&FieldRef::BuiltIn(BuiltInField::GcRootPath))
+        {
+            PATH_ROWS_PER_THREAD
+        } else {
+            ROWS_PER_THREAD
+        };
+        for batch in self.ids.chunks(threads * per_thread) {
             if stop_asked() {
                 break;
             }
             std::thread::scope(|scope| {
-                for (ids, buffer) in batch.chunks(ROWS_PER_THREAD).zip(&mut buffers) {
+                for (ids, buffer) in batch.chunks(per_thread).zip(&mut buffers) {
                     let encode = &encode;
                     scope.spawn(move || {
-                        let derived = Derived::new(self.dominator);
                         for &id in ids {
-                            let (row, _) = project_row(self.fields, self.graph, &derived, id);
+                            let (row, _) = project_row(self.fields, self.graph, &self.derived, id);
                             encode(&row, buffer);
                         }
                     });

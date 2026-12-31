@@ -310,5 +310,19 @@ mod tests {
         assert_eq!(text(&cut).split(" -> ").count(), 1 + 60 + 1);
         assert_eq!((cut.paths_cut, full.paths_cut), (1, 0));
         assert!(cut.cut_note().is_some() && full.cut_note().is_none());
+
+        // A caller that writes rows out gets the same ones, made as it goes.
+        let Ok(crate::query::Answer::Rows(rows)) =
+            crate::query::answer_query(&query, &graph, Some(&dom), true)
+        else {
+            panic!("full paths are not held as a whole result");
+        };
+        let mut written = Vec::new();
+        rows.write(&mut written, |row, out| match &row[0] {
+            crate::query::CellValue::Str(path) => out.extend_from_slice(path.as_bytes()),
+            other => panic!("no path: {other:?}"),
+        })
+        .unwrap();
+        assert_eq!(written, text(&full).into_bytes());
     }
 }
