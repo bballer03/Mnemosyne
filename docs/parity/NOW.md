@@ -5,9 +5,23 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-01, P2-02, P2-03
+**Next three rows:** P2-02, P2-03, P2-04
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-01 done (new workbench shell)
+- ui/src/workbench: Workbench.tsx (shell), store.ts (tabs, one query at a time,
+  selection by row place), ResultTable.tsx (first 500 rows, no sort, filter or
+  tree: P2-02 replaces it), Inspector.tsx (cells of the row; P2-13 fills it),
+  query-client.ts (bridge has no get_query_rows yet: add it in P2-02).
+- Route /workbench, outside the old chrome, which moved from App.tsx to
+  router.tsx. P2-04 adds history; P2-05 the palette ("Run a query" is a menu of
+  the queries that need no objects).
+- New test files go in ui/run-tests-config.ts, or `bun run test` skips them.
+- Browser test 9: `-t workbench`, WORKBENCH_SCREENSHOT. All 9 ran with HUB=
+  0x00000000F08074C0, BIG=target/p1-01/big-1g.hprof (under flock), ARTIFACT=
+  target/p1-47/artifact.json, DOMINATORS="12 of 9515". Server:
+  tauri/target/release/mnemosyne-web.
 
 ## P2-25 done (query operations for the UI)
 - tauri/session-ops/src/queries.rs: list_queries, run_query (`from` = selected

@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q85 (2026-12-31) P2-01: Ctrl W in a browser
+Chrome keeps Ctrl W to close its own tab, so a page in local server mode cannot
+use it. Choice: the workbench closes a result tab on Ctrl W (works in the
+desktop app) and also on Alt W. Reason: the design key stays, and there is a key
+that works in the browser; easy to change.
+Answer:
+
 ## Q84 (2026-12-31) P2-25 has no screen, and a huge object list costs 7.8 GB
 **Question:** (a) P2-25 is a UI row with no screen of its own; can its screenshot
 be of the app the browser test called from? (b) Its operations page the largest

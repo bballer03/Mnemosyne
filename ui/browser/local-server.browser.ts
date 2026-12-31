@@ -29,6 +29,10 @@
  * The eighth takes DUMP, OBJECTS and MNEMOSYNE_CLI, the release CLI, and
  * RUN_QUERY_SCREENSHOT keeps a picture of the app it called from.
  *
+ * The ninth takes DUMP, OBJECTS and MNEMOSYNE_CLI, for a dump of 863 classes
+ * (generated-compressed.hprof); WORKBENCH_SCREENSHOT keeps a dark and a light
+ * picture.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -561,6 +565,101 @@ test("registry queries run through the local server with the rows of the CLI", a
     if (RUN_QUERY_SCREENSHOT) {
       await page.screenshot({ path: resolve(RUN_QUERY_SCREENSHOT) });
     }
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench opens a heap in tabs with a side inspector and a status bar", async () => {
+  const { MNEMOSYNE_CLI, WORKBENCH_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const commands: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
+    const sent = (command: string) => commands.filter((name) => name === command).length;
+
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+
+    // The top bar and the first histogram row.
+    const banner = page.getByRole("banner");
+    await banner.getByText(`${OBJECTS} objects · 863 classes`).waitFor({ timeout: 30_000 });
+    const rows = page.locator("tbody tr");
+    const [name, objects] = cliRows(["--limit", "1", "histogram"])[0]!.split(" | ");
+    const top = await rows.first().innerText();
+    expect(top).toContain(name!);
+    expect(top).toContain(Number(objects).toLocaleString("en-US"));
+    expect((await rows.first().boundingBox())!.y).toBeLessThanOrEqual(150);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("500 of 863 rows").waitFor();
+
+    // Two queries give two tabs.
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    const address = cliRows(["--limit", "1", "dominator_tree"])[0]!.split(" | ")[0]!;
+    await rows.first().getByText(address).waitFor();
+    if (WORKBENCH_SCREENSHOT) {
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT.replace(/\.png$/, "-tree.png")) });
+    }
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+
+    // A finished result is shown again, not computed again.
+    expect(sent("run_query")).toBe(2);
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("menuitem", { name: "histogram" }).click();
+    await rows.first().getByText(name!).waitFor();
+    expect(await tabs.count()).toBe(3);
+    expect(sent("run_query")).toBe(2);
+
+    // Selecting rows fills the status bar and the inspector.
+    await rows.nth(0).click();
+    await rows.nth(1).click({ modifiers: ["Control"] });
+    await status.getByText(/^2 selected · [\d,]+ objects · .+ shallow$/).waitFor();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByText("last selected of 2").waitFor();
+    if (WORKBENCH_SCREENSHOT) {
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT) });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+
+    // The inspector is resized by keyboard, and starts collapsed when narrow.
+    const width = async () => (await inspector.boundingBox())!.width;
+    expect(await width()).toBe(340);
+    await page.getByRole("separator", { name: "Resize inspector" }).press("ArrowLeft");
+    expect(await width()).toBe(360);
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await inspector.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Inspector" }).click();
+    await inspector.waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Ctrl W closes the tab and its result; Overview stays.
+    await page.keyboard.press("Control+w");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Dominator tree"]);
+    await page.keyboard.press("Control+w");
+    await page.keyboard.press("Control+w");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview"]);
+    await page.waitForFunction(() => true);
+    expect(sent("close_query_result")).toBe(2);
+    expect(errors).toEqual([]);
   } finally {
     await browser.close();
     server.kill();

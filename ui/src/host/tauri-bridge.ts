@@ -261,6 +261,13 @@ export async function injectHostBridges(): Promise<boolean> {
     proposeFix: (input) => call("propose_fix", input as Record<string, unknown>),
   };
 
+  hostWindow.__MNEMOSYNE_QUERY_BRIDGE__ = {
+    listQueries: () => call("list_queries"),
+    runQuery: (command) =>
+      invokeOperation("query", (context) => call("run_query", { input: { command, context } })),
+    closeQueryResult: (resultId) => call("close_query_result", { resultId }),
+  };
+
   hostWindow.__MNEMOSYNE_COMPARISON_BRIDGE__ = {
     diffObjects: (input) =>
       invokeOperation("diff", (context) =>
