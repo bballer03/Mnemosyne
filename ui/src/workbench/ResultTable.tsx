@@ -9,6 +9,7 @@ import {
 
 import { columnLabel, count, sizeCell } from "./format";
 import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
+import type { At } from "./RowMenu";
 import { useWorkbenchStore, type Tab } from "./store";
 import {
   CHUNK,
@@ -203,7 +204,7 @@ function FilterBox({ tab, column }: { tab: Tab; column: QueryColumn }) {
   );
 }
 
-export function ResultTable({ tab }: { tab: Tab }) {
+export function ResultTable({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
   const table = tab.table!;
   const widths = useWorkbenchStore((state) => state.widths);
   const { select, changeTable } = useWorkbenchStore.getState();
@@ -337,6 +338,12 @@ export function ResultTable({ tab }: { tab: Tab }) {
         aria-selected={selected.has(key)}
         aria-level={table.tree ? item.depth + 1 : undefined}
         onClick={(event) => void choose(event, at, picked(item.path, item.row.cells))}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          // A row outside the selection is selected in its place.
+          if (!selected.has(key)) select(tab.id, [picked(item.path, item.row.cells)]);
+          onMenu({ x: event.clientX, y: event.clientY });
+        }}
       >
         {columns.map((column, n) => (
           <td key={column.name} data-number={isNumber(column) || undefined}>

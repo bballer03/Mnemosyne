@@ -17,14 +17,13 @@ import { count, sentenceCase, size } from "./format";
 import { Inspector, useInspector } from "./Inspector";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
+import { RowMenu, type At } from "./RowMenu";
 import { OVERVIEW, runningTab, useWorkbenchStore, type HeapFacts, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 const NOT_AVAILABLE = "not available";
 
-function title(id: string): string {
-  return id === OVERVIEW ? "Overview" : sentenceCase(id);
-}
+const OVERVIEW_TITLE = "Overview";
 
 function facts(heap: HeapFacts | undefined): [string, string][] {
   return [
@@ -35,7 +34,7 @@ function facts(heap: HeapFacts | undefined): [string, string][] {
 }
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
-function selectionSummary(tab: Tab): string {
+function selectionTotals(tab: Tab): { objects: number; shallow: number } {
   const { columns } = tab.table!;
   const grouped = columns.some((column) => column.name === "objects");
   const keys = new Set(tab.selected.map((row) => row.key));
@@ -47,7 +46,21 @@ function selectionSummary(tab: Tab): string {
     const at = columns.findIndex((column) => column.name === name);
     return counted.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
   };
-  return `${count(tab.selected.length)} selected · ${count(sum("objects", 1))} objects · ${size(sum("shallow_size", 0))} shallow`;
+  return { objects: sum("objects", 1), shallow: sum("shallow_size", 0) };
+}
+
+function selectionSummary(tab: Tab): string {
+  const { objects, shallow } = selectionTotals(tab);
+  return `${count(tab.selected.length)} selected · ${count(objects)} objects · ${size(shallow)} shallow`;
+}
+
+/** What the selected rows are called in the title of a result. */
+function subject(tab: Tab): string {
+  if (tab.selected.length > 1) return `${count(tab.selected.length)} rows`;
+  const at = Math.max(0, tab.table!.columns.findIndex((column) => column.name === "class"));
+  const name = String(tab.selected[0]!.cells[at]);
+  const array = name.indexOf("[");
+  return name.slice(name.lastIndexOf(".", array < 0 ? name.length : array) + 1);
 }
 
 function RunningStatus() {
@@ -73,7 +86,7 @@ function RunningStatus() {
       : "";
   return (
     <span className="wb-running">
-      {operation?.status === "cancelling" ? "Cancelling" : "Running"} {title(tab.id)}
+      {operation?.status === "cancelling" ? "Cancelling" : "Running"} {tab.title}
       {percent}
       <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancel()}>
         Cancel
@@ -82,18 +95,31 @@ function RunningStatus() {
   );
 }
 
-function QueryMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+/** The registry, from which both menus are built. */
+function useQueries(ready: boolean) {
   const [queries, setQueries] = useState<QueryInfo[]>([]);
   const [error, setError] = useState<string>();
-  const busy = useWorkbenchStore((state) => runningTab(state.tabs) !== undefined);
-
   useEffect(() => {
+    if (!ready) return;
     queryBridge()
       ?.listQueries()
-      // Queries that need objects start from a row (P2-03).
-      .then((all) => setQueries(all.filter((query) => query.objects !== "required")))
+      .then(setQueries)
       .catch((reason) => setError(String(reason)));
-  }, []);
+  }, [ready]);
+  return { queries, error };
+}
+
+type QueryMenuProps = {
+  queries: QueryInfo[];
+  error?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+function QueryMenu({ queries, error, open, onOpenChange }: QueryMenuProps) {
+  const busy = useWorkbenchStore((state) => runningTab(state.tabs) !== undefined);
+  // Queries that need objects start from a row.
+  const offered = queries.filter((query) => query.objects !== "required");
 
   return (
     <div className="wb-run">
@@ -104,7 +130,7 @@ function QueryMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
       {open ? (
         <div role="menu" aria-label="Queries">
           {error ? <p className="wb-bad">{error}</p> : null}
-          {queries.map((query, at) => (
+          {offered.map((query, at) => (
             <button
               key={query.name}
               type="button"
@@ -127,7 +153,7 @@ function QueryMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   );
 }
 
-function Result({ tab }: { tab: Tab }) {
+function Result({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -137,7 +163,7 @@ function Result({ tab }: { tab: Tab }) {
       </p>
     );
   }
-  return <ResultTable key={tab.table!.resultId} tab={tab} />;
+  return <ResultTable key={tab.table!.resultId} tab={tab} onMenu={onMenu} />;
 }
 
 function Overview({ heap }: { heap: HeapFacts | undefined }) {
@@ -158,7 +184,7 @@ function Overview({ heap }: { heap: HeapFacts | undefined }) {
           className="wb-link"
           onClick={() => void useWorkbenchStore.getState().open(query)}
         >
-          {title(query)}
+          {sentenceCase(query)}
         </button>
       ))}
     </div>
@@ -176,6 +202,11 @@ export function Workbench() {
   const [menu, setMenu] = useState(false);
   const ready = Boolean(artifact) && queryBridge() !== undefined;
   const tab = tabs.find((other) => other.id === activeId);
+  const { queries, error } = useQueries(ready);
+  // The row menu belongs to the tab it was opened on.
+  const [rowMenu, setRowMenu] = useState<At & { id: string }>();
+  const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
+  const busy = runningTab(tabs) !== undefined;
 
   useEffect(() => {
     reset(artifact);
@@ -193,8 +224,16 @@ export function Workbench() {
       } else if (event.ctrlKey && key === "k") {
         event.preventDefault();
         setMenu((value) => !value);
+      } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        const { tabs, activeId } = useWorkbenchStore.getState();
+        if (!tabs.find((other) => other.id === activeId)?.selected.length) return;
+        event.preventDefault();
+        const row = document.querySelector('.wb-table tr[aria-selected="true"]') ?? document.querySelector(".wb-result")!;
+        const { left, bottom } = row.getBoundingClientRect();
+        setRowMenu({ x: left + 48, y: bottom, id: activeId });
       } else if (event.key === "Escape") {
         setMenu(false);
+        setRowMenu(undefined);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -227,7 +266,7 @@ export function Workbench() {
             ? `${size(heap.usedBytes)} heap · ${count(heap.objects)} objects · ${count(heap.classes)} classes`
             : `Heap size and counts ${NOT_AVAILABLE}`}
         </span>
-        <QueryMenu open={menu} onOpenChange={setMenu} />
+        <QueryMenu queries={queries} error={error} open={menu} onOpenChange={setMenu} />
         <Link to="/assistant" className="wb-button">
           Ask AI
         </Link>
@@ -236,13 +275,13 @@ export function Workbench() {
         </Link>
       </header>
       <nav className="wb-tabs" role="tablist" aria-label="Results">
-        {[OVERVIEW, ...tabs.map((other) => other.id)].map((id) => (
+        {[{ id: OVERVIEW, title: OVERVIEW_TITLE }, ...tabs].map(({ id, title }) => (
           <div key={id} className="wb-tab" data-active={id === activeId || undefined}>
             <button type="button" role="tab" aria-selected={id === activeId} onClick={() => activate(id)}>
-              {title(id)}
+              {title}
             </button>
             {id === OVERVIEW ? null : (
-              <button type="button" className="wb-close" aria-label={`Close ${title(id)}`} onClick={() => close(id)}>
+              <button type="button" className="wb-close" aria-label={`Close ${title}`} onClick={() => close(id)}>
                 ×
               </button>
             )}
@@ -255,7 +294,7 @@ export function Workbench() {
       <div className="wb-body">
         <main>
           <div className="wb-toolbar">
-            <span className="wb-muted">{title(activeId)}</span>
+            <span className="wb-muted">{tab?.title ?? OVERVIEW_TITLE}</span>
             {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
             <button
               type="button"
@@ -266,7 +305,7 @@ export function Workbench() {
               Inspector
             </button>
           </div>
-          <div className="wb-result">{tab ? <Result tab={tab} /> : <Overview heap={heap} />}</div>
+          <div className="wb-result">{tab ? <Result tab={tab} onMenu={openRowMenu} /> : <Overview heap={heap} />}</div>
         </main>
         {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
       </div>
@@ -280,6 +319,24 @@ export function Workbench() {
         {table?.note ? <span>{table.note}</span> : null}
         <RunningStatus />
       </footer>
+      {rowMenu && tab && rowMenu.id === tab.id && tab.table && tab.selected.length > 0 ? (
+        <RowMenu
+          at={rowMenu}
+          // A query that needs objects is offered only when the rows stand for one.
+          queries={queries.filter(
+            (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
+          )}
+          busy={busy}
+          onRun={(query) =>
+            void open(query, {
+              resultId: tab.table!.resultId,
+              rows: tab.selected.map((row) => row.path),
+              subject: subject(tab),
+            })
+          }
+          onClose={() => setRowMenu(undefined)}
+        />
+      ) : null}
     </div>
   );
 }

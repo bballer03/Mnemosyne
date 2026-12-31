@@ -265,8 +265,8 @@ export async function injectHostBridges(): Promise<boolean> {
 
   hostWindow.__MNEMOSYNE_QUERY_BRIDGE__ = {
     listQueries: () => call("list_queries"),
-    runQuery: (command) =>
-      invokeOperation("query", (context) => call("run_query", { input: { command, context } })),
+    runQuery: (command, from) =>
+      invokeOperation("query", (context) => call("run_query", { input: { command, from, context } })),
     // Not through `invokeOperation`: a page of rows must not take the place of
     // the running query, whose progress is shown and which Cancel stops.
     getQueryRows: async (input) => {

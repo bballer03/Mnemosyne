@@ -4,7 +4,7 @@ export type QueryColumn = {
   type: "address" | "text" | "count" | "bytes" | "share";
 };
 
-export type QueryInfo = { name: string; help: string; objects: "none" | "optional" | "required" };
+export type QueryInfo = { name: string; category: string; help: string; objects: "none" | "optional" | "required" };
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];
 
@@ -23,6 +23,9 @@ export type QueryPage = {
   note: string | null;
 };
 
+/** Rows of an earlier result, each by its path of row ids. */
+export type SelectedRows = { resultId: string; rows: number[][] };
+
 export type RowsInput = {
   resultId: string;
   /** The ids of the row whose level is asked for; empty for the top level. */
@@ -37,7 +40,8 @@ export type RowsInput = {
 
 export type QueryBridge = {
   listQueries: () => Promise<QueryInfo[]>;
-  runQuery: (command: string[]) => Promise<QueryPage>;
+  /** `from`: rows whose objects the query takes. */
+  runQuery: (command: string[], from?: SelectedRows) => Promise<QueryPage>;
   getQueryRows: (input: RowsInput) => Promise<QueryPage>;
   closeQueryResult: (resultId: string) => Promise<void>;
 };

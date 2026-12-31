@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
 import { OPERATION_CANCELLED_CODE } from "../host/operation-protocol";
-import type { QueryBridge, QueryPage, RowsInput } from "./query-client";
+import type { QueryBridge, QueryPage, RowsInput, SelectedRows } from "./query-client";
 import { useWorkbenchStore } from "./store";
 import { Workbench } from "./Workbench";
 
@@ -26,16 +26,25 @@ const page: QueryPage = {
 
 /** Each run waits for the test to answer it. */
 function fakeHost() {
-  const runs: { resolve: (page: QueryPage) => void; reject: (error: Error) => void }[] = [];
+  const runs: {
+    command: string[];
+    from?: SelectedRows;
+    resolve: (page: QueryPage) => void;
+    reject: (error: Error) => void;
+  }[] = [];
   const closed: string[] = [];
   const asked: RowsInput[] = [];
   const answer: { rows?: (input: RowsInput) => QueryPage } = {};
   const bridge: QueryBridge = {
     listQueries: async () => [
-      { name: "histogram", help: "", objects: "optional" },
-      { name: "list_objects", help: "", objects: "required" },
+      { name: "histogram", category: "Overview", help: "", objects: "optional" },
+      { name: "list_objects", category: "Objects", help: "", objects: "required" },
+      // A query the UI has never heard of.
+      { name: "new_query", category: "Objects", help: "", objects: "required" },
+      { name: "dominator_tree", category: "Dominators", help: "", objects: "none" },
     ],
-    runQuery: () => new Promise((resolve, reject) => runs.push({ resolve, reject })),
+    runQuery: (command, from) =>
+      new Promise((resolve, reject) => runs.push({ command, from, resolve, reject })),
     getQueryRows: async (input) => {
       asked.push(input);
       return answer.rows!(input);
@@ -91,6 +100,38 @@ describe("Workbench", () => {
     fireEvent.click(view.getByRole("button", { name: /^Run a query/ }));
     await view.findByRole("menuitem", { name: "histogram" });
     expect(view.queryByRole("menuitem", { name: "list_objects" })).toBeNull();
+  });
+
+  it("offers every query of the registry that takes objects in the row menu", async () => {
+    const { runs } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve(page);
+    const row = (await view.findByTitle("a.B")).closest("tr")!;
+    fireEvent.contextMenu(row);
+    const menu = view.getByRole("menu", { name: "Queries for the selected rows" });
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual([
+      "Histogram",
+      "List objects",
+      "New query",
+    ]);
+    expect(row.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(view.getByRole("menuitem", { name: "New query" }));
+    expect(view.queryByRole("menu", { name: "Queries for the selected rows" })).toBeNull();
+    expect(runs[1].command).toEqual(["new_query"]);
+    expect(runs[1].from).toEqual({ resultId: "r1", rows: [[0]] });
+    expect(view.getByRole("tab", { name: "New query B" })).toBeInTheDocument();
+  });
+
+  it("leaves out queries that need objects when the rows stand for none", async () => {
+    const { runs } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve({ ...page, rows: [{ id: 0, cells: ["a.B", 0, 0], hasChildren: false }] });
+    fireEvent.contextMenu((await view.findByTitle("a.B")).closest("tr")!);
+    expect(view.getByRole("menuitem", { name: "Histogram" })).toBeInTheDocument();
+    expect(view.queryByRole("menuitem", { name: "List objects" })).toBeNull();
   });
 
   it("says that a query was cancelled and keeps no part of it", async () => {

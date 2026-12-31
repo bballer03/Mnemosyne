@@ -2,7 +2,8 @@ import { create } from "zustand";
 
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
-import { queryBridge } from "./query-client";
+import { sentenceCase } from "./format";
+import { queryBridge, type SelectedRows } from "./query-client";
 import {
   CHUNK,
   message,
@@ -17,14 +18,19 @@ import {
 export const OVERVIEW = "overview";
 
 export type Tab = {
-  /** The query as typed; the same one selects its open tab. */
+  /** For a query of the whole heap its name, which selects its open tab. */
   id: string;
+  /** The query, and what the rows it ran on are called. */
+  title: string;
   status: "running" | "done" | "failed" | "cancelled";
   table?: Table;
   error?: string;
   /** Selected rows, the last selected one last. */
   selected: Selected[];
 };
+
+/** The rows a query runs on, and a few words that name them. */
+export type From = SelectedRows & { subject: string };
 
 export type HeapFacts = { usedBytes: number; objects: number; classes: number };
 
@@ -37,7 +43,8 @@ type WorkbenchState = {
   /** Column widths the user set, by column name. */
   widths: Record<string, number>;
   reset: (heap: unknown) => void;
-  open: (query: string) => Promise<void>;
+  /** Every run on selected rows has a tab of its own. */
+  open: (query: string, from?: From) => Promise<void>;
   activate: (id: string) => void;
   close: (id: string) => void;
   select: (id: string, selected: Selected[]) => void;
@@ -59,6 +66,8 @@ function release(resultId: string) {
 /** Only the last sort or filter asked of a result counts. */
 const asked = new Map<string, number>();
 
+let runs = 0;
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
   const update = (id: string, change: Partial<Tab>) =>
     set({ tabs: get().tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) });
@@ -71,31 +80,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     reset: (heap) => {
       if (heap !== get().heap) set({ heap, tabs: [], activeId: OVERVIEW, facts: undefined });
     },
-    open: async (query) => {
+    open: async (query, from) => {
       const bridge = queryBridge();
       const { heap, tabs } = get();
-      const open = tabs.find((tab) => tab.id === query);
+      const id = from ? `${query} ${(runs += 1)}` : query;
+      const open = tabs.find((tab) => tab.id === id);
       if (open && (open.status === "done" || open.status === "running")) {
-        set({ activeId: query });
+        set({ activeId: id });
         return;
       }
       // One query at a time: the progress and Cancel belong to one operation.
       if (!bridge || runningTab(tabs)) return;
-      const tab: Tab = { id: query, status: "running", selected: [] };
+      const title = from ? `${sentenceCase(query)} ${from.subject}` : sentenceCase(query);
+      const tab: Tab = { id, title, status: "running", selected: [] };
       set({
-        activeId: query,
-        tabs: open ? tabs.map((other) => (other.id === query ? tab : other)) : [...tabs, tab],
+        activeId: id,
+        tabs: open ? tabs.map((other) => (other.id === id ? tab : other)) : [...tabs, tab],
       });
       // The tab may be closed, or the heap replaced, before the answer comes.
       const wanted = () => get().heap === heap && get().tabs.includes(tab);
       try {
-        const page = await bridge.runQuery([query]);
+        const page = await bridge.runQuery([query], from && { resultId: from.resultId, rows: from.rows });
         if (!wanted()) {
           release(page.resultId);
           return;
         }
         // Only a histogram of the whole heap counts the heap.
-        if (query === "histogram") {
+        if (query === "histogram" && !from) {
           set({
             facts: {
               usedBytes: page.totals.shallow_size,
@@ -104,14 +115,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
             },
           });
         }
-        update(query, { status: "done", table: newTable(page) });
+        update(id, { status: "done", table: newTable(page) });
       } catch (error) {
         if (!wanted()) return;
         const cancelled =
           isOperationCancelledError(error) ||
           useInvestigationStore.getState().activeOperation?.status === "cancelling";
         update(
-          query,
+          id,
           cancelled
             ? { status: "cancelled" }
             : { status: "failed", error: error instanceof Error ? error.message : String(error) },

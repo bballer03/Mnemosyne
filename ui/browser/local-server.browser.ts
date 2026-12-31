@@ -36,6 +36,9 @@
  * The tenth takes DUMP, OBJECTS, MNEMOSYNE_CLI and MAT_DUMP, MAT's test dump
  * mat/sun_jdk6_18_x64.hprof; TABLE_SCREENSHOT keeps pictures.
  *
+ * The eleventh takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
+ * generated-compressed.hprof; MENU_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -843,3 +846,98 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
     await browser.close();
   }
 }, 180_000);
+
+test("the row menu runs the registry's queries on the selected rows", async () => {
+  const { MNEMOSYNE_CLI, MENU_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const item = (name: string) => menu.getByRole("menuitem", { name });
+    const shot = async (name: string) => {
+      if (MENU_SCREENSHOT) await page.screenshot({ path: resolve(MENU_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // Every query that takes objects, and no other.
+    const registry = await page.evaluate(() =>
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
+        .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
+    );
+    const takers = registry.filter((query) => query.objects !== "none").map((query) => query.name.replace(/_/g, " "));
+    await row("java.lang.String").click({ button: "right" });
+    await menu.waitFor();
+    expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
+    await status.getByText(/^1 selected · 8,238 objects/).waitFor();
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // Escape closes it, as does a click elsewhere.
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await row("java.lang.String").click({ button: "right" });
+    await page.getByRole("banner").click();
+    await menu.waitFor({ state: "hidden" });
+
+    // P2-03 acceptance: the String row's objects.
+    await row("java.lang.String").click({ button: "right" });
+    await item("List objects").click();
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "List objects String"]);
+    await shot("-list");
+
+    // The rows of a result have the menu too: one object, by its own histogram.
+    await data.first().click({ button: "right" });
+    await item("Histogram").click();
+    await status.getByText("1 of 1 rows").waitFor();
+    await row("java.lang.String").waitFor();
+
+    // By keyboard: two selected rows stand for the objects of both.
+    await tabs.filter({ hasText: /^Histogram$/ }).click();
+    await data.first().waitFor();
+    await row("java.lang.String").click();
+    await row("java.lang.Integer").click({ modifiers: ["Control"] });
+    await page.keyboard.press("Shift+F10");
+    await menu.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await status.getByText("9,544 of 9,544 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects 2 rows");
+
+    // A tree row gives its object.
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    await data.first().click({ button: "right" });
+    await item("Show retained set").click();
+    const retained = cliRows(["--limit", "1", "dominator_tree"])[0]!.split(" | ")[0]!;
+    const expected = cliRows(["show_retained_set", retained]);
+    await status.getByText(`${expected.length.toLocaleString("en-US")} of ${expected.length.toLocaleString("en-US")} rows`).waitFor({ timeout: 30_000 });
+    await shot("-retained");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);

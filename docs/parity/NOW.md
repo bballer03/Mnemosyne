@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-03, P2-04, P2-05
+**Next three rows:** P2-04, P2-05, P2-06
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-03 done (row menu)
+- ui/src/workbench/RowMenu.tsx; Workbench.tsx fetches the registry once
+  (`useQueries`) for it and for "Run a query".
+- `open(query, {resultId, rows, subject})` in store.ts: a run on rows always
+  gets a new tab, id `query n`, title `List objects String`. P2-04 adds history.
+- get_query_selection is still not called by the UI: the object count of a
+  selection comes from its cells.
+- Browser test 11: `-t "row menu"`, MENU_SCREENSHOT. All eleven:
+  `flock ../heavy.lock bash target/p2-03/all.sh` (build ui and mnemosyne-web first).
 
 ## P2-02 done (virtual table and tree)
 - ui/src/workbench/table.ts holds a result's rows (chunks of 200), sort,
