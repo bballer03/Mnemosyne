@@ -1,24 +1,25 @@
 STATE: RUN
-NEXT: SPEC phase=2
+NEXT: BUILD phase=2
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** specs for P2-17 to P2-23 and P2-25; then build P2-25, P2-01, P2-02
+**Next three rows:** P2-25 (run a registry query from the UI), P2-01, P2-02
 **Blocked:** none
 **Waiting for:** nothing
 
 ## Phase 2 specs
-- Done: P2-01 to P2-16 (specs/P2-*.md). Still to write: P2-17 to P2-23, P2-25.
-  P2-24 uses P1-12-multiple-heaps.md.
+- All written (specs/P2-*.md). P2-24 uses P1-12-multiple-heaps.md.
 - Sizes: P2-01 is large; if it is too much for one run, split shell and history.
-- Missing row added: P2-25 (the UI cannot run a registry query). Build it first.
-- P2-09 to P2-16: no row to split or drop, no question. P2-14 (four groupings)
-  is the large one. MAT's plain CSV export stops at 500 rows: for longer
-  results ask with a report that sets `limit`.
-- Rows not worth building: none. Questions: none.
+  P2-14 (four groupings) is the large one of the table screens.
+- Build P2-25 first: the UI cannot run a registry query without it.
+- P2-17 to P2-19 need query arguments with values (lists, numbers, choices);
+  the registry has only on/off flags. P2-20 needs `-f`, P2-21 is a new query.
+- MAT's plain CSV export stops at 500 rows (set `limit`) and keeps only the top
+  row of a tree (use `-format=txt`, which overflows on very deep paths).
 - MAT needs Java 21 on PATH: /usr/lib/jvm/java-21-openjdk/bin (the default is 17).
+- Rows to split or drop: none. Missing rows: none. Questions: none.
 
 ## Gate 12 (short, on c72df89, clean build, empty cache, kept MAT answers): GO
 - Verified: 25 dumps equal, default and --keep-unreachable (21 reference dumps,
