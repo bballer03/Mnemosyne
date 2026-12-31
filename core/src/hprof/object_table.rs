@@ -943,11 +943,14 @@ impl ObjectTable {
         }
         self.push(id, object.class_id, object.shallow_size, object.kind);
         let last = self.len() - 1;
+        // An object above all others is in its place: no row moves.
+        if found == Err(last) {
+            return;
+        }
         let mut order: Vec<u32> = (0..last as u32).collect();
         match found {
             Ok(row) => order[row] = last as u32,
-            Err(row) if row < last => order.insert(row, last as u32),
-            Err(_) => return,
+            Err(row) => order.insert(row, last as u32),
         }
         self.move_rows(&Rows::Ordered(&order));
     }
