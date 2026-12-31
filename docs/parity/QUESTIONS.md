@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q83 (2026-12-31) Phase 1 passes gate 12 with two speed and memory gaps
+**Question:** all dumps equal MAT and the tests pass, but two things miss their
+mark: (a) Ctrl-C while dominators are computed took 1.90 s once, over the 1 s
+that scripts/parity/progress.py (row P1-13) allows; the next run took 0.06 s;
+(b) with --keep-unreachable the parse of the 1 GB dump peaks at 1410 MB, MAT's
+at 1243 MB. Keep phase 1 open for them?
+**Choice:** no, GO. Both are phase 6 rows (P6-09, P6-10); progress.py is not
+changed and P1-13 stays verified with the failure in its notes.
+**Reason:** neither is a wrong number, crash, invented result, red CI or blocker
+(owner note 1), and neither comes from the last change: the gate 11 build does
+both. (a) is a kernel disk wait after the signal took effect. To undo, set P1-13
+or P1-01 back to built and NEXT to `BUILD phase=1`.
+Answer:
+
 ## Q82 (2026-12-31) Gate 11 is NO-GO; phase 1 has failed more than three times
 **Question:** the fixes of gate 10 hold and all 23 reference dumps equal MAT, but
 a new dump differs when unreachable objects are kept (not the default): MAT and

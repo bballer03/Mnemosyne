@@ -1,20 +1,37 @@
 STATE: RUN
-NEXT: GATE phase=1 HARD
+NEXT: SPEC phase=2
 
 # Now
 
-**Phase:** 1 Engine (gate 11 NO-GO; its one finding, P1-82, is fixed)
+**Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** the phase 1 gate (a short one, number 12), then phase 2
+**Next three rows:** specs for the phase 2 rows (at most eight in one run), then build them
 **Blocked:** none
 **Waiting for:** nothing
 
-## Last run
-- P1-82 verified: with `--keep-unreachable`, the roots of garbage are MAT's. The rule is in specs/P1-01-02-index.md (rule 4), the code is `unreachable_roots` in core/src/graph/metrics.rs. Q82 is applied.
-- `dumps.py` also makes garbage-cycles.hprof (260 groups of garbage, written in Python): 21 reference dumps now. Add it to the gate's list; target/gate10-log/dumps.txt has the 20 others, target/p182/full.sh adds the gate dumps.
-- For the gate: only the keep mode changed. Attack it with garbage a JVM made (unloaded classes, weak references, threads that ended), since the rule was found on Object[] graphs; target/p182/gen.py and gen2.py make more random graphs, sim3.py compares.
-- A dump new to diff.py needs about 4 minutes of MAT questions per mode; both full modes together took 7 minutes.
-- petgraph is a dev-dependency of core now; tauri/Cargo.lock lost it and fixedbitset.
+## Gate 12 (short, on c72df89, clean build, empty cache, kept MAT answers): GO
+- Verified: 25 dumps equal, default and --keep-unreachable (21 reference dumps,
+  the two of gate 4, one each of gates 10 and 11; flame graph sizes and policy
+  rules are not compared when unreachable objects are kept); big-200m equal in
+  every section. Rust 941, session 62, harness tests 14, UI 515, clippy (stable
+  and 1.101), fmt and the log redaction tests pass. CI itself was not run. The
+  browser and cancel scripts were not run again (no UI, output format or cancel
+  loop changed). P1-82 holds. No reviewer subagent was used.
+- New dump: JDK 21, serial GC, 12 unloaded classes with their loaders, threads
+  that ended, weak, soft and phantom references, proxies, lambdas and method
+  handles, 29365 unreachable objects (target/gate12-new/Gate12.java). Equal to
+  MAT in every section in both modes.
+- Sent back: none. Missing: none.
+- Worst: (1) Ctrl-C while dominators are computed took 1.90 s once, over the
+  script's 1 s; a kernel disk wait, also with the gate 11 binary (P6-09, Q83);
+  (2) with unreachable objects kept, the 1 GB parse peaks at 1410 MB against
+  MAT's 1243 (P6-10); (3) a WHERE on @gcRootPath takes minutes (P1-80, phase 6).
+- Time and peak memory, Mnemosyne against MAT: 1 GB 10.20, 9.50 and 9.42 s /
+  1237 MB against 39.6 s / 1248 MB; 206 MB 1.70 s / 261 MB against 9.4 s /
+  996 MB.
+- No MAT code or text in the lines added since gate 11. No invented results
+  found.
+- Tools: target/gate12-log/gate.sh (13 minutes).
 
 ## Gate 11 (short, on f44bbe0, clean build, empty cache, kept MAT answers): NO-GO
 - Verified: 23 dumps equal, default and --keep-unreachable (20 reference dumps,
