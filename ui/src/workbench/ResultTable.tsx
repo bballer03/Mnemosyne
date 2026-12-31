@@ -1,16 +1,48 @@
-import type { MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 
 import { columnLabel, count, sizeCell } from "./format";
-import type { QueryCell, QueryColumn, QueryPage } from "./query-client";
+import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
+import { useWorkbenchStore, type Tab } from "./store";
+import {
+  CHUNK,
+  keyOf,
+  linesOf,
+  loadRows,
+  message,
+  rowsInput,
+  TREE_FIRST,
+  TREE_MORE,
+  type Item,
+  type Selected,
+  type Table,
+} from "./table";
 
-/** Package part dim, class name normal. */
+const ROW = 26;
+/** The header and the totals row, which stay in view. */
+const FIXED = 28 + ROW;
+/** Rows kept beyond the view on each side. */
+const OVERSCAN = 8;
+/** Browsers cannot scroll much further; longer tables move faster than the wheel. */
+const MAX_HEIGHT = 10_000_000;
+const MAX_RANGE = 100_000;
+
+/** Package part dim, class name normal; the package is shortened first, in its middle. */
 function ClassName({ name }: { name: string }) {
   const array = name.indexOf("[");
   const at = name.lastIndexOf(".", array < 0 ? name.length : array) + 1;
+  const last = name.lastIndexOf(".", at - 2) + 1;
   return (
-    <span title={name}>
-      <i>{name.slice(0, at)}</i>
-      {name.slice(at)}
+    <span className="wb-class" title={name}>
+      <i className="wb-package">{name.slice(0, last)}</i>
+      <i>{name.slice(last, at)}</i>
+      <span>{name.slice(at)}</span>
     </span>
   );
 }
@@ -28,61 +60,367 @@ export function ResultValue({ column, value }: { column: QueryColumn; value: Que
   }
   if (typeof value === "number") return <>{column.type === "bytes" ? sizeCell(value) : count(value)}</>;
   if (column.name === "class") return <ClassName name={String(value)} />;
-  return <>{String(value)}</>;
+  if (column.type === "address") return <i>{String(value)}</i>;
+  return <span title={String(value)}>{String(value)}</span>;
 }
-
 
 function isNumber(column: QueryColumn) {
-  return column.type === "bytes" || column.type === "count";
+  return column.type === "bytes" || column.type === "count" || column.type === "share";
 }
 
-export function ResultTable({
-  page,
-  selected,
-  onSelect,
-}: {
-  page: QueryPage;
-  selected: number[];
-  onSelect: (selected: number[]) => void;
-}) {
-  function choose(event: MouseEvent, at: number) {
-    const rest = selected.filter((other) => other !== at);
-    if (event.ctrlKey || event.metaKey) {
-      onSelect(selected.includes(at) ? rest : [...rest, at]);
-      return;
+const FILTER_HELP: Record<QueryColumn["type"], string> = {
+  text: "Regular expression",
+  address: "Regular expression",
+  count: "Such as >10, 5..20 or !=0",
+  bytes: "In bytes: such as >1000000 or 100..2000",
+  share: "Such as >5% or >0.05",
+};
+
+/** The rows of `table` in view, from the scroll position. */
+function useView(table: Table, count: number) {
+  const box = useRef<HTMLDivElement>(null);
+  const [{ top, height }, setView] = useState({ top: 0, height: 600 });
+  const measure = () => {
+    const element = box.current;
+    if (element) setView({ top: element.scrollTop, height: element.clientHeight || 600 });
+  };
+
+  useEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  // Rows sorted or filtered anew are read from the top.
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = 0;
+    measure();
+  }, [table.arrangement]);
+
+  const view = Math.max(ROW, height - FIXED);
+  const full = count * ROW;
+  const tall = Math.min(full, MAX_HEIGHT);
+  const scaled = full > MAX_HEIGHT;
+  const first = scaled
+    ? Math.round((Math.min(top, tall - view) / (tall - view)) * (count - view / ROW))
+    : Math.min(Math.floor(top / ROW), Math.max(count - 1, 0));
+  const start = Math.max(0, first - OVERSCAN);
+  const end = Math.min(count, first + Math.ceil(view / ROW) + OVERSCAN);
+  const above = scaled ? Math.max(0, top - (first - start) * ROW) : start * ROW;
+  const below = Math.max(0, tall - above - (end - start) * ROW);
+  return { box, measure, start, end, above, below };
+}
+
+function Header({ tab, column, label }: { tab: Tab; column: QueryColumn; label: string }) {
+  const table = tab.table!;
+  const width = useWorkbenchStore((state) => state.widths[column.name]);
+  const { arrange, resize } = useWorkbenchStore.getState();
+  const sorted = table.sort?.column === column.name ? table.sort : undefined;
+  const drag = useRef<{ x: number; width: number }>(undefined);
+  const cell = useRef<HTMLTableCellElement>(null);
+  const current = () => cell.current?.offsetWidth || width || 160;
+
+  function sort() {
+    // Numbers start with the largest, text with the first.
+    const descending = sorted ? !sorted.descending : isNumber(column);
+    void arrange(tab.id, { sort: { column: column.name, descending }, filters: table.filters }, column.name);
+  }
+  function byKey(event: KeyboardEvent) {
+    if (event.key === "ArrowLeft") resize(column.name, current() - 16);
+    else if (event.key === "ArrowRight") resize(column.name, current() + 16);
+    else return;
+    event.preventDefault();
+  }
+  function start(event: PointerEvent<HTMLSpanElement>) {
+    event.preventDefault();
+    drag.current = { x: event.clientX, width: current() };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function move(event: PointerEvent) {
+    if (event.buttons === 1 && drag.current) {
+      resize(column.name, drag.current.width + event.clientX - drag.current.x);
     }
-    const from: number | undefined = selected[selected.length - 1];
-    if (event.shiftKey && from !== undefined) {
-      const step = from <= at ? 1 : -1;
-      const range = Array.from({ length: Math.abs(at - from) + 1 }, (_, n) => from + n * step);
-      onSelect([...selected.filter((other) => !range.includes(other)), ...range]);
-      return;
-    }
-    onSelect([at]);
   }
 
   return (
-    <table className="wb-table">
-      <thead>
-        <tr>
-          {page.columns.map((column) => (
-            <th key={column.name} scope="col" data-column={column.name} data-number={isNumber(column) || undefined}>
-              {columnLabel(column)}
-            </th>
+    <th
+      ref={cell}
+      scope="col"
+      data-column={column.name}
+      data-number={isNumber(column) || undefined}
+      aria-sort={sorted ? (sorted.descending ? "descending" : "ascending") : undefined}
+    >
+      <div className="wb-head">
+        <button type="button" onClick={sort}>
+          {label}
+          {sorted ? <span aria-hidden="true">{sorted.descending ? " ↓" : " ↑"}</span> : null}
+        </button>
+        <FilterBox tab={tab} column={column} />
+      </div>
+      <span
+        className="wb-grip"
+        role="separator"
+        aria-label={`Resize ${label}`}
+        aria-orientation="vertical"
+        aria-valuenow={width}
+        tabIndex={0}
+        onKeyDown={byKey}
+        onPointerDown={start}
+        onPointerMove={move}
+      />
+    </th>
+  );
+}
+
+function FilterBox({ tab, column }: { tab: Tab; column: QueryColumn }) {
+  const table = tab.table!;
+  const error = table.filterError?.column === column.name ? table.filterError.message : undefined;
+
+  function apply(text: string) {
+    if (text === (table.filters[column.name] ?? "") && !error) return;
+    const filters = { ...table.filters, [column.name]: text };
+    if (!text) delete filters[column.name];
+    void useWorkbenchStore.getState().arrange(tab.id, { sort: table.sort, filters }, column.name);
+  }
+
+  return (
+    <>
+      <input
+        aria-label={`Filter ${columnLabel(column)}`}
+        aria-invalid={error ? true : undefined}
+        placeholder="filter"
+        title={FILTER_HELP[column.type]}
+        spellCheck={false}
+        defaultValue={table.filters[column.name] ?? ""}
+        onBlur={(event) => apply(event.currentTarget.value)}
+        onKeyDown={(event) => event.key === "Enter" && apply(event.currentTarget.value)}
+      />
+      {error ? (
+        <span className="wb-filter-error" role="alert">
+          {error}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+export function ResultTable({ tab }: { tab: Tab }) {
+  const table = tab.table!;
+  const widths = useWorkbenchStore((state) => state.widths);
+  const { select, changeTable } = useWorkbenchStore.getState();
+  const lines = linesOf(table);
+  const { box, measure, start, end, above, below } = useView(table, lines.length);
+  const [rangeError, setRangeError] = useState<string>();
+  const shown: Item[] = [];
+  for (let at = start; at < end; at += 1) shown.push(lines.at(at));
+  const selected = new Set(tab.selected.map((row) => row.key));
+  const change = (next: (now: Table) => Table) => changeTable(table.resultId, next);
+  const columns = table.columns;
+
+  // Fetch what is in view and not held yet.
+  useEffect(() => {
+    for (const item of shown) {
+      if (item.kind === "loading") loadRows(table, item.level, item.at, change);
+    }
+  });
+
+  const picked = (path: number[], cells: QueryCell[]): Selected => ({ key: keyOf(path), path, cells });
+
+  /** The rows from line `from` to line `to`, in that order. */
+  async function range(from: number, to: number): Promise<Selected[] | undefined> {
+    const low = Math.min(from, to);
+    const length = Math.abs(to - from) + 1;
+    if (length > MAX_RANGE) {
+      setRangeError(`A range can take ${count(MAX_RANGE)} rows at most; this one has ${count(length)}.`);
+      return undefined;
+    }
+    const held = Array.from({ length }, (_, n) => lines.at(low + n));
+    let rows: Selected[];
+    // Lines of a table that are not held yet are its rows in order: ask for them.
+    if (!table.tree && held.some((item) => item.kind === "loading")) {
+      try {
+        const page = await queryBridge()!.getQueryRows(rowsInput(table, table, [], low, length));
+        rows = page.rows.map((row) => picked([row.id], row.cells));
+      } catch (error) {
+        setRangeError(message(error));
+        return undefined;
+      }
+    } else {
+      rows = held.flatMap((item) => (item.kind === "row" ? [picked(item.path, item.row.cells)] : []));
+    }
+    return from <= to ? rows : rows.reverse();
+  }
+
+  /** The line that shows the row `key`, if its rows are held. */
+  function lineOf(key: string): number | undefined {
+    if (table.tree) {
+      for (let at = 0; at < lines.length; at += 1) {
+        const item = lines.at(at);
+        if (item.kind === "row" && keyOf(item.path) === key) return at;
+      }
+      return undefined;
+    }
+    for (const [chunk, rows] of Object.entries(table.levels[""].chunks)) {
+      const at = rows.findIndex((row) => String(row.id) === key);
+      if (at >= 0) return Number(chunk) * CHUNK + at;
+    }
+    return undefined;
+  }
+
+  async function choose(event: MouseEvent, line: number, row: Selected) {
+    setRangeError(undefined);
+    const rest = tab.selected.filter((other) => other.key !== row.key);
+    if (event.ctrlKey || event.metaKey) {
+      select(tab.id, selected.has(row.key) ? rest : [...rest, row]);
+      return;
+    }
+    const anchor = tab.selected[tab.selected.length - 1];
+    const from = event.shiftKey && anchor ? lineOf(anchor.key) : undefined;
+    if (from === undefined) {
+      select(tab.id, [row]);
+      return;
+    }
+    const rows = await range(from, line);
+    if (!rows) return;
+    const taken = new Set(rows.map((other) => other.key));
+    select(tab.id, [...tab.selected.filter((other) => !taken.has(other.key)), ...rows]);
+  }
+
+  function toggle(path: number[], open: boolean) {
+    change((now) => ({ ...now, open: { ...now.open, [keyOf(path)]: open } }));
+  }
+
+  function line(item: Item, at: number) {
+    if (item.kind === "loading") {
+      return (
+        <tr key={`loading ${at}`} className="wb-loading">
+          <td colSpan={columns.length}>
+            <i style={{ paddingLeft: item.depth * 18 }}>Loading…</i>
+          </td>
+        </tr>
+      );
+    }
+    if (item.kind === "more") {
+      const key = keyOf(item.level);
+      return (
+        <tr key={`more ${key}`}>
+          {columns.map((column, n) => (
+            <td key={column.name} data-number={isNumber(column) || undefined}>
+              {n === 0 ? (
+                <button
+                  type="button"
+                  className="wb-link"
+                  style={{ paddingLeft: item.depth * 18 }}
+                  onClick={() =>
+                    change((now) => ({
+                      ...now,
+                      listed: { ...now.listed, [key]: (now.listed[key] ?? TREE_FIRST) + TREE_MORE },
+                    }))
+                  }
+                >
+                  Show {count(Math.min(TREE_MORE, item.remaining))} more of {count(item.remaining)}
+                </button>
+              ) : column.name in item.sums ? (
+                <i>
+                  <ResultValue column={column} value={item.sums[column.name]!} />
+                </i>
+              ) : null}
+            </td>
           ))}
         </tr>
-      </thead>
-      <tbody>
-        {page.rows.map((row, at) => (
-          <tr key={at} aria-selected={selected.includes(at)} onClick={(event) => choose(event, at)}>
-            {page.columns.map((column, n) => (
-              <td key={column.name} data-number={isNumber(column) || undefined}>
-                <ResultValue column={column} value={row.cells[n]} />
-              </td>
-            ))}
-          </tr>
+      );
+    }
+    const key = keyOf(item.path);
+    const open = Boolean(table.open[key]);
+    return (
+      <tr
+        key={key}
+        aria-selected={selected.has(key)}
+        aria-level={table.tree ? item.depth + 1 : undefined}
+        onClick={(event) => void choose(event, at, picked(item.path, item.row.cells))}
+      >
+        {columns.map((column, n) => (
+          <td key={column.name} data-number={isNumber(column) || undefined}>
+            {table.tree && n === 0 ? (
+              <span className="wb-tree" style={{ paddingLeft: item.depth * 18 }}>
+                {item.row.hasChildren ? (
+                  <button
+                    type="button"
+                    aria-label={open ? "Close row" : "Open row"}
+                    aria-expanded={open}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggle(item.path, !open);
+                    }}
+                  >
+                    {open ? "▾" : "▸"}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <ResultValue column={column} value={item.row.cells[n]!} />
+              </span>
+            ) : (
+              <ResultValue column={column} value={item.row.cells[n]!} />
+            )}
+          </td>
         ))}
-      </tbody>
-    </table>
+      </tr>
+    );
+  }
+
+  const top = table.levels[""]!;
+  const filtered = Object.keys(table.filters).length > 0;
+  const covers = filtered ? `${count(top.total)} filtered rows` : `${count(top.total)} rows`;
+  // The label takes the columns before the first one that is summed.
+  const summed = columns.findIndex((column) => column.name in top.totals);
+  const label = summed < 1 ? columns.length : summed;
+  return (
+    <>
+      {table.loadError || rangeError ? (
+        <p className="wb-message wb-bad" role="alert">
+          {table.loadError ?? rangeError}
+        </p>
+      ) : null}
+      <div className="wb-scroll" ref={box} onScroll={measure}>
+        <table className="wb-table" data-tree={table.tree || undefined} aria-rowcount={lines.length}>
+          <colgroup>
+            {columns.map((column) => (
+              <col key={column.name} data-column={column.name} style={{ width: widths[column.name] }} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr>
+              {columns.map((column) => (
+                <Header key={column.name} tab={tab} column={column} label={columnLabel(column)} />
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {above > 0 ? <tr aria-hidden="true" className="wb-space" style={{ height: above }} /> : null}
+            {shown.map((item, n) => line(item, start + n))}
+            {below > 0 ? <tr aria-hidden="true" className="wb-space" style={{ height: below }} /> : null}
+          </tbody>
+          {top.total > 0 ? (
+            <tfoot>
+              <tr>
+                <td colSpan={label}>Total of {covers}</td>
+                {columns.slice(label).map((column) => (
+                  <td key={column.name} data-number={isNumber(column) || undefined}>
+                    {column.name in top.totals ? (
+                      <ResultValue column={column} value={top.totals[column.name]!} />
+                    ) : null}
+                  </td>
+                ))}
+              </tr>
+            </tfoot>
+          ) : null}
+        </table>
+        {top.total === 0 ? (
+          <p className="wb-message">
+            {table.allRows === 0 ? "The result has no rows." : "No rows match the filter."}
+          </p>
+        ) : null}
+      </div>
+    </>
   );
 }

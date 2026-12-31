@@ -2,7 +2,17 @@ import { create } from "zustand";
 
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
-import { queryBridge, type QueryPage } from "./query-client";
+import { queryBridge } from "./query-client";
+import {
+  CHUNK,
+  message,
+  newTable,
+  rearranged,
+  rowsInput,
+  type Arrange,
+  type Selected,
+  type Table,
+} from "./table";
 
 export const OVERVIEW = "overview";
 
@@ -10,10 +20,10 @@ export type Tab = {
   /** The query as typed; the same one selects its open tab. */
   id: string;
   status: "running" | "done" | "failed" | "cancelled";
-  page?: QueryPage;
+  table?: Table;
   error?: string;
-  /** Selected rows by place in `page.rows`, the last selected one last. */
-  selected: number[];
+  /** Selected rows, the last selected one last. */
+  selected: Selected[];
 };
 
 export type HeapFacts = { usedBytes: number; objects: number; classes: number };
@@ -24,11 +34,17 @@ type WorkbenchState = {
   tabs: Tab[];
   activeId: string;
   facts?: HeapFacts;
+  /** Column widths the user set, by column name. */
+  widths: Record<string, number>;
   reset: (heap: unknown) => void;
   open: (query: string) => Promise<void>;
   activate: (id: string) => void;
   close: (id: string) => void;
-  select: (id: string, selected: number[]) => void;
+  select: (id: string, selected: Selected[]) => void;
+  changeTable: (resultId: string, change: (table: Table) => Table) => void;
+  /** Sort and filter anew. `column` is the box that says why it cannot be done. */
+  arrange: (id: string, arrange: Arrange, column: string) => Promise<void>;
+  resize: (column: string, width: number) => void;
 };
 
 export function runningTab(tabs: Tab[]): Tab | undefined {
@@ -40,6 +56,9 @@ function release(resultId: string) {
   void queryBridge()?.closeQueryResult(resultId).catch(() => undefined);
 }
 
+/** Only the last sort or filter asked of a result counts. */
+const asked = new Map<string, number>();
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
   const update = (id: string, change: Partial<Tab>) =>
     set({ tabs: get().tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) });
@@ -48,6 +67,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     heap: undefined,
     tabs: [],
     activeId: OVERVIEW,
+    widths: {},
     reset: (heap) => {
       if (heap !== get().heap) set({ heap, tabs: [], activeId: OVERVIEW, facts: undefined });
     },
@@ -84,7 +104,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
             },
           });
         }
-        update(query, { status: "done", page });
+        update(query, { status: "done", table: newTable(page) });
       } catch (error) {
         if (!wanted()) return;
         const cancelled =
@@ -103,14 +123,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const { tabs, activeId } = get();
       const at = tabs.findIndex((tab) => tab.id === id);
       if (at < 0) return;
-      const { page } = tabs[at];
+      const { table } = tabs[at];
       const rest = tabs.filter((tab) => tab.id !== id);
       set({
         tabs: rest,
         activeId: activeId === id ? (rest[at]?.id ?? rest[at - 1]?.id ?? OVERVIEW) : activeId,
       });
-      if (page) release(page.resultId);
+      if (table) release(table.resultId);
     },
     select: (id, selected) => update(id, { selected }),
+    changeTable: (resultId, change) =>
+      set({
+        tabs: get().tabs.map((tab) =>
+          tab.table?.resultId === resultId ? { ...tab, table: change(tab.table) } : tab,
+        ),
+      }),
+    arrange: async (id, arrange, column) => {
+      const table = get().tabs.find((tab) => tab.id === id)?.table;
+      const bridge = queryBridge();
+      if (!table || !bridge) return;
+      const turn = (asked.get(table.resultId) ?? 0) + 1;
+      asked.set(table.resultId, turn);
+      const last = () => asked.get(table.resultId) === turn;
+      try {
+        const page = await bridge.getQueryRows(rowsInput(table, arrange, [], 0, CHUNK));
+        if (last()) get().changeTable(table.resultId, (now) => rearranged(now, arrange, page));
+      } catch (error) {
+        if (!last()) return;
+        const filterError = { column, message: message(error) };
+        get().changeTable(table.resultId, (now) => ({ ...now, filterError }));
+      }
+    },
+    resize: (column, width) => set({ widths: { ...get().widths, [column]: Math.max(48, width) } }),
   };
 });

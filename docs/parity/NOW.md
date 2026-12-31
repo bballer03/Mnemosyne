@@ -5,15 +5,25 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-02, P2-03, P2-04
+**Next three rows:** P2-03, P2-04, P2-05
 **Blocked:** none
 **Waiting for:** nothing
 
+## P2-02 done (virtual table and tree)
+- ui/src/workbench/table.ts holds a result's rows (chunks of 200), sort,
+  filters, open tree rows; `linesOf` gives the lines, `loadRows` fetches them.
+  ResultTable.tsx draws only the rows in view. Selection is `{key, path, cells}`
+  in the tab: P2-03 sends those paths as `from` and to get_query_selection.
+- A path is now row ids (`QueryRow.id`), not shown row numbers; SelectedRows
+  has no sort or filters.
+- The component tests' DOM throws on key events: test Enter in the browser.
+- Browser test 10: `-t table`, MAT_DUMP, TABLE_SCREENSHOT. All ten tests:
+  `flock ../heavy.lock bash target/p2-02/all.sh` (build ui and mnemosyne-web first).
+
 ## P2-01 done (new workbench shell)
 - ui/src/workbench: Workbench.tsx (shell), store.ts (tabs, one query at a time,
-  selection by row place), ResultTable.tsx (first 500 rows, no sort, filter or
-  tree: P2-02 replaces it), Inspector.tsx (cells of the row; P2-13 fills it),
-  query-client.ts (bridge has no get_query_rows yet: add it in P2-02).
+  selection), ResultTable.tsx, Inspector.tsx (cells of the row; P2-13 fills it),
+  query-client.ts.
 - Route /workbench, outside the old chrome, which moved from App.tsx to
   router.tsx. P2-04 adds history; P2-05 the palette ("Run a query" is a menu of
   the queries that need no objects).
@@ -28,7 +38,7 @@ NEXT: BUILD phase=2
   rows of an earlier result), get_query_rows (path, sort, filters, offset,
   limit), get_query_selection, close_query_result. Rows are addressed by paths
   of row numbers as shown. run_query and get_query_rows need a context.
-- The UI bridge (ui/src/host/tauri-bridge.ts) does not call them yet.
+- The UI bridge calls list, run, rows and close; not get_query_selection yet.
 - New row P2-26 (todo): huge object lists are slow and use GBs. Do it before
   P2-10. Do not run list_objects over all of big-1g without need.
 - Browser test 8 needs MNEMOSYNE_CLI. Session tests: `cargo test

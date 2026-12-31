@@ -1,8 +1,9 @@
 //! Registry queries for the UI: results stay in the session and the UI asks
 //! for the rows it shows. See docs/parity/specs/P2-25-run-query.md.
 //!
-//! A row is addressed by its path: one row number (from 1) for each level of
-//! the arranged result, as `run --expand` counts them.
+//! A row is addressed by its path: the id of one row for each level. An id is
+//! the row's place in its level before sorting and filtering, so that a path
+//! names the same row however the result is arranged.
 
 use std::{
     collections::HashMap,
@@ -128,8 +129,6 @@ impl Shown {
 #[serde(rename_all = "camelCase")]
 pub struct SelectedRows {
     pub result_id: String,
-    #[serde(flatten)]
-    pub shown: Shown,
     /// The path of each row.
     pub rows: Vec<Vec<usize>>,
 }
@@ -182,6 +181,8 @@ pub struct QueryRows {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryRow {
+    /// The last step of the row's path.
+    pub id: u32,
     pub cells: Vec<Value>,
     pub has_children: bool,
 }
@@ -238,13 +239,11 @@ fn cell(cell: &CellValue) -> Value {
     }
 }
 
-/// The place in its level's rows of row `number` (from 1).
-fn place(order: &[u32], number: usize) -> Result<usize, String> {
-    number
-        .checked_sub(1)
-        .and_then(|at| order.get(at))
-        .map(|&at| at as usize)
-        .ok_or_else(|| format!("no row {number}: there are {}", order.len()))
+fn row_of(table: &QueryTable, id: usize) -> Result<&Row, String> {
+    table
+        .rows
+        .get(id)
+        .ok_or_else(|| format!("no row {id}: there are {}", table.rows.len()))
 }
 
 impl QueryResult {
@@ -259,7 +258,7 @@ impl QueryResult {
             Some(from) => {
                 let source = store.get(&from.result_id)?;
                 let mut source = source.lock().map_err(|_| STORE_ERROR)?;
-                Some(source.objects(&from.rows, &from.shown, graph, dominator)?)
+                Some(source.objects(&from.rows, graph, dominator)?)
             }
             None => None,
         };
@@ -292,33 +291,36 @@ impl QueryResult {
         self.levels.get(path).unwrap_or(&self.base)
     }
 
-    /// Work out the levels down to `path` and their orders.
+    /// Work out the levels down to `path`.
     fn open(
         &mut self,
         path: &[usize],
-        shown: &Shown,
         graph: &ObjectGraph,
         dominator: &DominatorTree,
     ) -> Result<(), String> {
-        let arrange = shown.arrange();
-        // Row numbers, and so paths, are those of the rows as shown.
-        if arrange != self.arrange {
-            self.forget();
-            self.arrange = arrange;
-        }
-        for depth in 0..=path.len() {
+        for depth in 1..=path.len() {
             let here = &path[..depth];
-            if self.orders.contains_key(here) {
+            if self.levels.contains_key(here) {
                 continue;
             }
-            if let Some((&number, above)) = here.split_last() {
-                let parent = self.level(above);
-                let row = &parent.rows[place(&self.orders[above], number)?];
-                let level = parent.below(row, graph, dominator)?;
-                self.levels.insert(here.to_vec(), level);
-            }
-            let order = self.level(here).order(&self.arrange)?;
-            self.orders.insert(here.to_vec(), order);
+            let parent = self.level(&here[..depth - 1]);
+            let row = row_of(parent, here[depth - 1])?;
+            let level = parent.below(row, graph, dominator)?;
+            self.levels.insert(here.to_vec(), level);
+        }
+        Ok(())
+    }
+
+    /// Sort and filter the level at `path` as `shown` asks.
+    fn order(&mut self, path: &[usize], shown: &Shown) -> Result<(), String> {
+        let arrange = shown.arrange();
+        if arrange != self.arrange {
+            self.orders.clear();
+            self.arrange = arrange;
+        }
+        if !self.orders.contains_key(path) {
+            let order = self.level(path).order(&self.arrange)?;
+            self.orders.insert(path.to_vec(), order);
         }
         Ok(())
     }
@@ -334,7 +336,8 @@ impl QueryResult {
         graph: &ObjectGraph,
         dominator: &DominatorTree,
     ) -> Result<QueryRows, String> {
-        self.open(path, shown, graph, dominator)?;
+        self.open(path, graph, dominator)?;
+        self.order(path, shown)?;
         let table = self.level(path);
         let order = &self.orders[path];
         let row = |&at: &u32| &table.rows[at as usize];
@@ -354,8 +357,9 @@ impl QueryResult {
             totals: sums(table.sums(order.iter().map(row))),
             rows: order[start..end]
                 .iter()
-                .map(row)
-                .map(|row| QueryRow {
+                .map(|at| (*at, row(at)))
+                .map(|(id, row)| QueryRow {
+                    id,
                     cells: row.cells.iter().map(cell).collect(),
                     has_children: table.has_children(graph, dominator, row),
                 })
@@ -365,43 +369,35 @@ impl QueryResult {
         })
     }
 
-    /// The rows at `paths`.
-    fn selected(
+    /// Work out the levels that hold the rows at `paths`.
+    fn open_all(
         &mut self,
         paths: &[Vec<usize>],
-        shown: &Shown,
         graph: &ObjectGraph,
         dominator: &DominatorTree,
-    ) -> Result<Vec<&Row>, String> {
+    ) -> Result<(), String> {
         if paths.is_empty() {
             return Err("no rows selected".to_string());
         }
         for path in paths {
-            let (_, above) = path.split_last().ok_or("a row needs a row number")?;
-            self.open(above, shown, graph, dominator)?;
+            let (&id, above) = path.split_last().ok_or("a row needs a path")?;
+            self.open(above, graph, dominator)?;
+            row_of(self.level(above), id)?;
         }
-        paths
-            .iter()
-            .map(|path| {
-                let (&number, above) = path.split_last().ok_or("a row needs a row number")?;
-                Ok(&self.level(above).rows[place(&self.orders[above], number)?])
-            })
-            .collect()
+        Ok(())
     }
 
     /// The union of what the rows at `paths` stand for.
     fn objects(
         &mut self,
         paths: &[Vec<usize>],
-        shown: &Shown,
         graph: &ObjectGraph,
         dominator: &DominatorTree,
     ) -> Result<ObjectSet, String> {
-        self.selected(paths, shown, graph, dominator)?;
-        // Once more, now that no level changes, to borrow the whole result.
+        self.open_all(paths, graph, dominator)?;
         let rows = paths.iter().map(|path| {
             let above = &path[..path.len() - 1];
-            &self.level(above).rows[self.orders[above][path[above.len()] - 1] as usize]
+            &self.level(above).rows[path[above.len()]]
         });
         Ok(self.base.objects_of(graph, rows))
     }
@@ -409,22 +405,20 @@ impl QueryResult {
     pub(crate) fn selection(
         &mut self,
         paths: &[Vec<usize>],
-        shown: &Shown,
         graph: &ObjectGraph,
         dominator: &DominatorTree,
     ) -> Result<QuerySelection, String> {
         if let [path] = paths {
-            self.selected(paths, shown, graph, dominator)?;
+            self.open_all(paths, graph, dominator)?;
             let above = &path[..path.len() - 1];
-            let at = self.orders[above][path[above.len()] - 1] as usize;
-            let one = self.level(above).selection(graph, at + 1)?;
+            let one = self.level(above).selection(graph, path[above.len()] + 1)?;
             return Ok(QuerySelection {
                 objects: one.objects,
                 description: one.description,
                 oql: one.oql,
             });
         }
-        let objects = self.objects(paths, shown, graph, dominator)?;
+        let objects = self.objects(paths, graph, dominator)?;
         Ok(QuerySelection {
             objects: objects.numbers().len(),
             description: format!("{} selected rows", paths.len()),
@@ -539,6 +533,12 @@ mod tests {
         assert_eq!(cells(&arranged), expected(&table));
         assert_eq!(arranged["totals"], Value::Object(sums(table.totals())));
         assert_eq!(arranged["more"], Value::Null);
+        // A row keeps its id however the result is sorted and filtered.
+        let plain = rows(&state, json!({ "resultId": first["resultId"] })).unwrap();
+        for row in arranged["rows"].as_array().unwrap() {
+            let at = row["id"].as_u64().unwrap() as usize;
+            assert_eq!(plain["rows"][at], *row);
+        }
     }
 
     #[test]
@@ -552,14 +552,20 @@ mod tests {
             .unwrap()
             .iter()
             .position(|row| row["hasChildren"] == true)
-            .expect("a row with rows under it")
-            + 1;
+            .expect("a row with rows under it");
         let level = rows(
             &state,
             json!({ "resultId": top["resultId"], "path": [parent] }),
         )
         .unwrap();
-        let below = expand(table(), &[parent], &Arrange::default(), &graph, &dominator).unwrap();
+        let below = expand(
+            table(),
+            &[parent + 1],
+            &Arrange::default(),
+            &graph,
+            &dominator,
+        )
+        .unwrap();
         assert_eq!(cells(&level), expected(&below));
 
         let histogram = run(&state, json!({ "command": ["histogram"] })).unwrap();
@@ -567,7 +573,7 @@ mod tests {
             &state,
             json!({
                 "command": ["list_objects"],
-                "from": { "resultId": histogram["resultId"], "rows": [[1]] }
+                "from": { "resultId": histogram["resultId"], "rows": [[0]] }
             }),
         )
         .unwrap();
@@ -578,7 +584,7 @@ mod tests {
         let one = call(
             &state,
             "get_query_selection",
-            json!({ "input": { "resultId": histogram["resultId"], "rows": [[1]] } }),
+            json!({ "input": { "resultId": histogram["resultId"], "rows": [[0]] } }),
         )
         .unwrap();
         let selection = histogram_table.selection(&graph, 1).unwrap();
@@ -590,7 +596,7 @@ mod tests {
             &state,
             "get_query_selection",
             json!({ "input": {
-                "resultId": top["resultId"], "rows": [[parent], [parent, 1], [parent]]
+                "resultId": top["resultId"], "rows": [[parent], [parent, 0], [parent]]
             } }),
         )
         .unwrap();
@@ -607,7 +613,7 @@ mod tests {
         assert_eq!(error, "query 'histogram' has no argument 'nothing'");
 
         let id = run(&state, json!({ "command": ["histogram"] })).unwrap()["resultId"].clone();
-        let error = rows(&state, json!({ "resultId": id, "path": [1] })).unwrap_err();
+        let error = rows(&state, json!({ "resultId": id, "path": [0] })).unwrap_err();
         assert_eq!(error, "this result is not a tree");
         let error = rows(&state, json!({ "resultId": id, "sort": "x" })).unwrap_err();
         assert!(error.starts_with("no column 'x'"), "{error}");

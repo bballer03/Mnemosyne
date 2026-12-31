@@ -11,7 +11,7 @@ Labels: **derived** (our `core/src/query/registry.rs`, `core/src/mcp/server.rs`,
    - selection of rows of a result: count and description; run a query on them without sending object lists to the UI
    - close a result
 4. **Rules** (inferred):
-   - results are kept in the session by id and dropped on close, tab close and heap unload; a row is addressed by its path of row numbers in the arranged result
+   - results are kept in the session by id and dropped on close, tab close and heap unload; a row is addressed by its path of row ids, one for each level; an id is the row's place before sorting and filtering, so it keeps naming the same row (P2-02)
    - several selected rows give the union of their sets
    - progress and cancel as P1-13; a cancelled run keeps nothing
    - an unknown query, argument or closed id is a plain error; no cut result without saying so

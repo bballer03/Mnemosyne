@@ -39,8 +39,7 @@ export function Inspector({
   width: number;
   onResize: (width: number) => void;
 }) {
-  const last = tab?.selected[tab.selected.length - 1];
-  const row = last === undefined ? undefined : tab?.page?.rows[last];
+  const row = tab?.selected[tab.selected.length - 1];
 
   function byKey(event: KeyboardEvent) {
     if (event.key === "ArrowLeft") onResize(width + 20);
@@ -67,13 +66,13 @@ export function Inspector({
         onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
         onPointerMove={byPointer}
       />
-      {row && tab?.page ? (
+      {row && tab?.table ? (
         <>
           <p className="wb-muted">
             {tab.selected.length > 1 ? `Inspector · last selected of ${tab.selected.length}` : "Inspector"}
           </p>
           <dl className="wb-mono">
-            {tab.page.columns.map((column, n) => (
+            {tab.table.columns.map((column, n) => (
               <div key={column.name}>
                 <dt>{columnLabel(column)}</dt>
                 <dd>

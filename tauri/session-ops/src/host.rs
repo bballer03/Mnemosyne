@@ -1447,7 +1447,7 @@ pub fn get_query_selection(
         .ok_or_else(|| NO_HEAP_LOADED.to_string())?;
     let kept = state.queries.get(&input.result_id)?;
     let mut kept = kept.lock().map_err(|_| LOCK_ERROR.to_string())?;
-    kept.selection(&input.rows, &input.shown, graph, dominator)
+    kept.selection(&input.rows, graph, dominator)
 }
 
 pub fn close_query_result(result_id: String, state: &HeapSession) -> Result<(), String> {

@@ -8,18 +8,37 @@ export type QueryInfo = { name: string; help: string; objects: "none" | "optiona
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];
 
+/** `id` names the row within its level, however the level is sorted and filtered. */
+export type QueryRow = { id: number; cells: QueryCell[]; hasChildren: boolean };
+
 export type QueryPage = {
   resultId: string;
   columns: QueryColumn[];
+  tree: boolean;
+  /** The rows of the level that pass the filters. */
   totalRows: number;
+  /** Sums over those rows, of the columns that can be summed. */
   totals: Record<string, number>;
-  rows: { cells: QueryCell[]; hasChildren: boolean }[];
+  rows: QueryRow[];
   note: string | null;
+};
+
+export type RowsInput = {
+  resultId: string;
+  /** The ids of the row whose level is asked for; empty for the top level. */
+  path: number[];
+  /** `column:asc` or `column:desc`. */
+  sort?: string;
+  /** `column=criteria`. */
+  filters: string[];
+  offset: number;
+  limit: number;
 };
 
 export type QueryBridge = {
   listQueries: () => Promise<QueryInfo[]>;
   runQuery: (command: string[]) => Promise<QueryPage>;
+  getQueryRows: (input: RowsInput) => Promise<QueryPage>;
   closeQueryResult: (resultId: string) => Promise<void>;
 };
 

@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q86 (2026-12-31) P2-02: where the column filters go
+The spec asks for a filter row under the header. With one, the first data row
+starts at 172 px, over the 150 px the design allows. Choice: each column's filter
+box sits inside its 28 px header cell, beside the name. Reason: one filter per
+column stays, and the design's heights hold; a row of its own is easy to add back.
+Answer:
+
 ## Q85 (2026-12-31) P2-01: Ctrl W in a browser
 Chrome keeps Ctrl W to close its own tab, so a page in local server mode cannot
 use it. Choice: the workbench closes a result tab on Ctrl W (works in the

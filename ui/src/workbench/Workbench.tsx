@@ -18,6 +18,7 @@ import { Inspector, useInspector } from "./Inspector";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
 import { OVERVIEW, runningTab, useWorkbenchStore, type HeapFacts, type Tab } from "./store";
+import { TREE_FIRST } from "./table";
 
 const NOT_AVAILABLE = "not available";
 
@@ -35,10 +36,16 @@ function facts(heap: HeapFacts | undefined): [string, string][] {
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
 function selectionSummary(tab: Tab): string {
-  const { columns, rows } = tab.page!;
+  const { columns } = tab.table!;
+  const grouped = columns.some((column) => column.name === "objects");
+  const keys = new Set(tab.selected.map((row) => row.key));
+  // A group counts the rows under it, so those are not counted again.
+  const counted = tab.selected.filter(
+    (row) => !grouped || !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
+  );
   const sum = (name: string, without: number) => {
     const at = columns.findIndex((column) => column.name === name);
-    return tab.selected.reduce((total, row) => total + (at < 0 ? without : Number(rows[row].cells[at])), 0);
+    return counted.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
   };
   return `${count(tab.selected.length)} selected · ${count(sum("objects", 1))} objects · ${size(sum("shallow_size", 0))} shallow`;
 }
@@ -121,7 +128,6 @@ function QueryMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
 }
 
 function Result({ tab }: { tab: Tab }) {
-  const select = useWorkbenchStore((state) => state.select);
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -131,7 +137,7 @@ function Result({ tab }: { tab: Tab }) {
       </p>
     );
   }
-  return <ResultTable page={tab.page!} selected={tab.selected} onSelect={(rows) => select(tab.id, rows)} />;
+  return <ResultTable key={tab.table!.resultId} tab={tab} />;
 }
 
 function Overview({ heap }: { heap: HeapFacts | undefined }) {
@@ -206,7 +212,10 @@ export function Workbench() {
     );
   }
 
-  const page = tab?.page;
+  const table = tab?.table;
+  const top = table?.levels[""];
+  // A tree lists only some of its rows until asked for more.
+  const listed = table?.tree ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
   return (
     <div className="wb">
       <DesktopOpenHeapMenuHandler />
@@ -247,10 +256,10 @@ export function Workbench() {
         <main>
           <div className="wb-toolbar">
             <span className="wb-muted">{title(activeId)}</span>
-            {page ? <span className="wb-muted wb-end">Units: MB</span> : null}
+            {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
             <button
               type="button"
-              className={page ? undefined : "wb-end"}
+              className={table ? undefined : "wb-end"}
               aria-pressed={inspector.open}
               onClick={inspector.toggle}
             >
@@ -262,13 +271,13 @@ export function Workbench() {
         {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
       </div>
       <footer>
-        {page ? (
+        {table ? (
           <span>
-            {count(page.rows.length)} of {count(page.totalRows)} rows
+            {count(listed!)} of {count(table.allRows)} rows
           </span>
         ) : null}
-        {page && tab!.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab!)}</span> : null}
-        {page?.note ? <span>{page.note}</span> : null}
+        {table && tab!.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab!)}</span> : null}
+        {table?.note ? <span>{table.note}</span> : null}
         <RunningStatus />
       </footer>
     </div>

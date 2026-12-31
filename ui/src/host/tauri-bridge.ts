@@ -6,11 +6,13 @@
  * A page served by the local server (`mnemosyne-web`) gets the same bridges over
  * HTTP. No-ops in any other browser / Vitest so browser-first flows stay honest.
  */
+import type { QueryPage } from "../workbench/query-client";
 import { formatHostError } from "./format-host-error";
 import { localHostToken, localInvoke } from "./local-host";
 import type { PickHeapFileResult } from "../features/artifact-loader/desktop-heap-client";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import {
+  createOperationId,
   isOperationEnvelope,
   isOperationCancelledError,
   parseCancelOperationResult,
@@ -265,6 +267,17 @@ export async function injectHostBridges(): Promise<boolean> {
     listQueries: () => call("list_queries"),
     runQuery: (command) =>
       invokeOperation("query", (context) => call("run_query", { input: { command, context } })),
+    // Not through `invokeOperation`: a page of rows must not take the place of
+    // the running query, whose progress is shown and which Cancel stops.
+    getQueryRows: async (input) => {
+      const { workspaceId, revision } = useInvestigationStore.getState();
+      const context = { workspaceId, revision, operationId: createOperationId() };
+      const result = await call<unknown>("get_query_rows", { input: { ...input, context } });
+      if (!isOperationEnvelope<QueryPage>(result)) {
+        throw new Error("Operation host returned a response without an operation envelope.");
+      }
+      return result.data;
+    },
     closeQueryResult: (resultId) => call("close_query_result", { resultId }),
   };
 

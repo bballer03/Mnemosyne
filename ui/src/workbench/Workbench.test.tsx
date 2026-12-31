@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
 import { OPERATION_CANCELLED_CODE } from "../host/operation-protocol";
-import type { QueryBridge, QueryPage } from "./query-client";
+import type { QueryBridge, QueryPage, RowsInput } from "./query-client";
 import { useWorkbenchStore } from "./store";
 import { Workbench } from "./Workbench";
 
@@ -17,9 +17,10 @@ const page: QueryPage = {
     { name: "objects", type: "count" },
     { name: "shallow_size", type: "bytes" },
   ],
+  tree: false,
   totalRows: 1,
   totals: { objects: 3, shallow_size: 48 },
-  rows: [{ cells: ["a.B", 3, 48], hasChildren: false }],
+  rows: [{ id: 0, cells: ["a.B", 3, 48], hasChildren: false }],
   note: null,
 };
 
@@ -27,16 +28,22 @@ const page: QueryPage = {
 function fakeHost() {
   const runs: { resolve: (page: QueryPage) => void; reject: (error: Error) => void }[] = [];
   const closed: string[] = [];
+  const asked: RowsInput[] = [];
+  const answer: { rows?: (input: RowsInput) => QueryPage } = {};
   const bridge: QueryBridge = {
     listQueries: async () => [
       { name: "histogram", help: "", objects: "optional" },
       { name: "list_objects", help: "", objects: "required" },
     ],
     runQuery: () => new Promise((resolve, reject) => runs.push({ resolve, reject })),
+    getQueryRows: async (input) => {
+      asked.push(input);
+      return answer.rows!(input);
+    },
     closeQueryResult: async (resultId) => void closed.push(resultId),
   };
   window.__MNEMOSYNE_QUERY_BRIDGE__ = bridge;
-  return { runs, closed };
+  return { runs, closed, asked, answer };
 }
 
 function show() {
@@ -75,6 +82,7 @@ describe("Workbench", () => {
     runs[0].resolve(page);
     await view.findByText("48 B heap · 3 objects · 1 classes");
     expect(view.getByText("1 of 1 rows")).toBeInTheDocument();
+    expect(view.getByText("Total of 1 rows")).toBeInTheDocument();
   });
 
   it("offers only the queries that need no objects", async () => {
@@ -112,5 +120,105 @@ describe("Workbench", () => {
     runs[0].resolve(page);
     await waitFor(() => expect(closed).toEqual(["r1"]));
     expect(view.queryByRole("tab", { name: "Histogram" })).toBeNull();
+  });
+
+  const two: QueryPage = {
+    ...page,
+    totalRows: 2,
+    rows: [page.rows[0]!, { id: 1, cells: ["c.D", 5, 80], hasChildren: false }],
+  };
+
+  it("sorts and filters in the host, and keeps the selected row by its id", async () => {
+    const { runs, asked, answer } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.resolve(two);
+    fireEvent.click(await view.findByTitle("c.D"));
+
+    answer.rows = () => ({ ...two, rows: [two.rows[1]!, two.rows[0]!] });
+    fireEvent.click(view.getByRole("button", { name: "Objects" }));
+    await waitFor(() => expect(view.getByRole("columnheader", { name: /^Objects/ })).toHaveAttribute("aria-sort", "descending"));
+    expect(asked[0]).toMatchObject({ sort: "objects:desc", filters: [], offset: 0 });
+    const selected = () => view.container.querySelector('tr[aria-selected="true"]')!.textContent;
+    expect(selected()).toContain("c.D");
+
+    const box = view.getByRole("textbox", { name: "Filter Class" });
+    answer.rows = () => ({ ...two, totalRows: 0, rows: [] });
+    fireEvent.change(box, { target: { value: "zz" } });
+    fireEvent.blur(box);
+    await view.findByText("No rows match the filter.");
+    expect(asked[1]!.filters).toEqual(["class=zz"]);
+    expect(view.getByText("0 of 2 rows")).toBeInTheDocument();
+  });
+
+  it("says at its box why a filter is bad, and changes nothing", async () => {
+    const { runs, answer } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.resolve(two);
+    const box = await view.findByRole("textbox", { name: "Filter Objects" });
+    answer.rows = () => {
+      throw new Error("'x' is not a number filter");
+    };
+    fireEvent.change(box, { target: { value: "x" } });
+    fireEvent.blur(box);
+    expect((await view.findByRole("alert")).textContent).toBe("'x' is not a number filter");
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(view.getByTitle("c.D")).toBeInTheDocument();
+    expect(view.getByText("2 of 2 rows")).toBeInTheDocument();
+  });
+
+  it("opens a tree row, listing 25 and then 50 more", async () => {
+    const { runs, asked, answer } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.resolve({ ...page, tree: true, rows: [{ id: 4, cells: ["a.Parent", 3, 48], hasChildren: true }] });
+    answer.rows = () => ({
+      ...page,
+      tree: true,
+      totalRows: 90,
+      totals: { objects: 90, shallow_size: 900 },
+      rows: Array.from({ length: 90 }, (_, id) => ({ id, cells: [`a.Child${id}`, 1, 10], hasChildren: false })),
+    });
+    fireEvent.click(await view.findByRole("button", { name: "Open row" }));
+    await view.findByTitle("a.Child0");
+    expect(asked[0]!.path).toEqual([4]);
+    expect(view.getByRole("button", { name: "Show 50 more of 65" })).toBeInTheDocument();
+    expect(view.queryByTitle("a.Child25")).toBeNull();
+    // What the rows not listed add up to.
+    expect(view.getByRole("button", { name: /^Show 50/ }).closest("tr")!.textContent).toContain("65650 B");
+    fireEvent.click(view.getByRole("button", { name: "Close row" }));
+    expect(view.queryByTitle("a.Child0")).toBeNull();
+  });
+
+  it("keeps the rows in the page few, however many the result has", async () => {
+    const { runs } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    const rows = Array.from({ length: 500 }, (_, id) => ({ id, cells: [`a.C${id}`, 1, 16], hasChildren: false }));
+    runs[0]!.resolve({ ...page, totalRows: 863, rows });
+    await view.findByTitle("a.C0");
+    expect(view.container.querySelectorAll("tbody tr").length).toBeLessThan(100);
+  });
+
+  it("reaches the last row of a result taller than a browser can scroll", async () => {
+    const { runs, asked, answer } = fakeHost();
+    const view = show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    const row = (id: number) => ({ id, cells: [`a.C${id}`, 1, 16], hasChildren: false });
+    answer.rows = ({ offset, limit }) => ({
+      ...page,
+      totalRows: 1_000_000,
+      rows: Array.from({ length: limit }, (_, n) => row(offset + n)),
+    });
+    runs[0]!.resolve({ ...page, totalRows: 1_000_000, rows: Array.from({ length: 500 }, (_, id) => row(id)) });
+    await view.findByTitle("a.C0");
+    // The view is 600 px high here, of which 54 px are the header and totals.
+    const box = view.container.querySelector(".wb-scroll")!;
+    Object.defineProperty(box, "scrollTop", { value: 10_000_000 - (600 - 54), writable: true });
+    fireEvent.scroll(box);
+    await view.findByTitle("a.C999999");
+    expect(asked.map((input) => input.offset)).toContain(999_800);
+    expect(view.container.querySelectorAll("tbody tr").length).toBeLessThan(100);
   });
 });

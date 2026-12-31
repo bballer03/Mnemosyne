@@ -33,6 +33,9 @@
  * (generated-compressed.hprof); WORKBENCH_SCREENSHOT keeps a dark and a light
  * picture.
  *
+ * The tenth takes DUMP, OBJECTS, MNEMOSYNE_CLI and MAT_DUMP, MAT's test dump
+ * mat/sun_jdk6_18_x64.hprof; TABLE_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -41,7 +44,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { connect } from "node:net";
 import { request } from "node:http";
-import { chromium } from "playwright-core";
+import { chromium, type Page } from "playwright-core";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
 const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
@@ -468,7 +471,7 @@ type QueryPage = {
   resultId: string;
   columns: { type: string }[];
   totalRows: number;
-  rows: { cells: unknown[]; hasChildren: boolean }[];
+  rows: { id: number; cells: unknown[]; hasChildren: boolean }[];
 };
 
 function written(page: QueryPage): string[] {
@@ -548,14 +551,15 @@ test("registry queries run through the local server with the rows of the CLI", a
 
     const tree = await operation("run_query", { command: ["dominator_tree"], limit: 20 });
     expect(written(tree)).toEqual(cliRows(["--limit", "20", "dominator_tree"]));
-    const parent = tree.rows.findIndex((row) => row.hasChildren) + 1;
-    expect(parent).toBeGreaterThan(0);
-    const level = await operation("get_query_rows", { resultId: tree.resultId, path: [parent], limit: 20 });
-    expect(written(level)).toEqual(cliRows(["--expand", String(parent), "--limit", "20", "dominator_tree"]));
+    // Row N of `run` has the id N - 1 where nothing sorted or filtered it.
+    const parent = tree.rows.findIndex((row) => row.hasChildren);
+    expect(parent).toBeGreaterThanOrEqual(0);
+    const level = await operation("get_query_rows", { resultId: tree.resultId, path: [tree.rows[parent]!.id], limit: 20 });
+    expect(written(level)).toEqual(cliRows(["--expand", String(parent + 1), "--limit", "20", "dominator_tree"]));
 
     const listed = await operation("run_query", {
       command: ["list_objects"],
-      from: { resultId: histogram.resultId, rows: [[2]] },
+      from: { resultId: histogram.resultId, rows: [[1]] },
       limit: 20,
     });
     expect(written(listed)).toEqual(cliRows(["--row", "2", "--limit", "20", "histogram"]));
@@ -606,7 +610,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     expect(top).toContain(Number(objects).toLocaleString("en-US"));
     expect((await rows.first().boundingBox())!.y).toBeLessThanOrEqual(150);
     const status = page.getByRole("contentinfo");
-    await status.getByText("500 of 863 rows").waitFor();
+    await status.getByText("863 of 863 rows").waitFor();
 
     // Two queries give two tabs.
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
@@ -666,3 +670,176 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     await server.exited;
   }
 }, 120_000);
+
+test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree rows", async () => {
+  const { MNEMOSYNE_CLI, MAT_DUMP, TABLE_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI || !MAT_DUMP) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB, MNEMOSYNE_CLI and MAT_DUMP");
+  }
+  const browser = await chromium.launch({ channel: "chrome" });
+  const errors: string[] = [];
+
+  async function onDump(dump: string, work: (page: Page) => Promise<void>) {
+    const server = Bun.spawn([resolve(MNEMOSYNE_WEB!), resolve(dump), "--ui", resolve(import.meta.dir, "../dist")], {
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      const first = await server.stdout.getReader().read();
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(new TextDecoder().decode(first.value).trim());
+      await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+      await page.getByRole("link", { name: "New workbench" }).click();
+      await page.locator("tbody tr[aria-selected]").first().waitFor({ timeout: 60_000 });
+      await work(page);
+      await page.close();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }
+  const shot = async (page: Page, name: string) => {
+    if (TABLE_SCREENSHOT) await page.screenshot({ path: resolve(TABLE_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+  };
+  const data = (page: Page) => page.locator("tbody tr[aria-selected]");
+  /** The class, objects and shallow cells of the rows in the page. */
+  const texts = (page: Page) =>
+    data(page).evaluateAll((rows) =>
+      rows.map((row) =>
+        [...row.querySelectorAll("td")].map((cell) => (cell.querySelector("[title]")?.getAttribute("title") ?? cell.textContent)!),
+      ),
+    );
+  const rowElements = (page: Page) => page.locator("tbody tr").count();
+  const toEnd = (page: Page) => page.locator(".wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+  const filter = async (page: Page, column: string, criteria: string) => {
+    const box = page.getByRole("textbox", { name: `Filter ${column}` });
+    await box.fill(criteria);
+    await box.press("Enter");
+  };
+
+  try {
+    await onDump(DUMP, async (page) => {
+      const status = page.getByRole("contentinfo");
+      await status.getByText("863 of 863 rows").waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+      await page.getByText("Total of 863 rows").waitFor();
+      expect(await page.locator("tfoot").innerText()).toContain(OBJECTS);
+
+      // The last row, which was in no page fetched at first.
+      const all = cliRows(["histogram"]);
+      await toEnd(page);
+      const last = all[all.length - 1]!.split(" | ")[0]!;
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+
+      // P1-09 acceptance: MAT's eight rows.
+      await filter(page, "Objects", ">1000");
+      await status.getByText("8 of 863 rows").waitFor();
+      const classes = page.getByRole("button", { name: "Class" });
+      await classes.click();
+      await page.locator('th[data-column="class"][aria-sort="ascending"]').waitFor();
+      expect((await texts(page)).map((row) => [row[0], row[1]])).toEqual([
+        ["byte[]", "10,325"],
+        ["DumpSet$Node", "20,000"],
+        ["DumpSet$Value", "1,802"],
+        ["java.lang.Integer", "1,306"],
+        ["java.lang.Object[]", "1,061"],
+        ["java.lang.String", "8,238"],
+        ["java.util.concurrent.ConcurrentHashMap$Node", "2,107"],
+        ["java.util.HashMap$Node", "1,556"],
+      ]);
+      await page.getByText("Total of 8 filtered rows").waitFor();
+      expect(await page.locator("tfoot").innerText()).toContain("46,395");
+
+      // Selection stays with its row when sorted and filtered anew.
+      await data(page).nth(5).click();
+      await classes.click();
+      await page.locator('th[data-column="class"][aria-sort="descending"]').waitFor();
+      expect(await page.locator('tr[aria-selected="true"]').innerText()).toContain("String");
+      expect((await texts(page))[2]![0]).toBe("java.lang.String");
+      await shot(page, "-filtered");
+
+      // A bad filter is said at its box and changes nothing.
+      await filter(page, "Shallow", "much");
+      await page.getByRole("alert").getByText("'much' is not a number filter").waitFor();
+      expect(await data(page).count()).toBe(8);
+      await shot(page, "-bad-filter");
+      await filter(page, "Shallow", "");
+      await filter(page, "Objects", "");
+      await status.getByText("863 of 863 rows").waitFor();
+      expect(await page.getByRole("alert").count()).toBe(0);
+
+      await filter(page, "Class", "java\\.util\\..*");
+      await page.getByText(/^Total of \d+ filtered rows$/).waitFor();
+      await page.getByRole("button", { name: "Shallow" }).click();
+      await page.locator('th[data-column="shallow_size"][aria-sort="descending"]').waitFor();
+      await filter(page, "Class", "nothing has this name");
+      await page.getByText("No rows match the filter.").waitFor();
+      await filter(page, "Class", "java\\.util\\..*");
+      await data(page).first().waitFor();
+      const first = (await texts(page))[0]!;
+      expect(first.slice(0, 2)).toEqual(["java.util.concurrent.ConcurrentHashMap$Node[]", "37"]);
+      expect(first[2]).toBe("89.6 KB");
+      await filter(page, "Class", "");
+      await status.getByText("863 of 863 rows").waitFor();
+
+      // Widths by keyboard and by drag, kept when the tab is left.
+      const header = page.locator('th[data-column="objects"]');
+      const width = async () => Math.round((await header.boundingBox())!.width);
+      const before = await width();
+      const grip = page.getByRole("separator", { name: "Resize Objects" });
+      await grip.press("ArrowRight");
+      expect(await width()).toBeGreaterThan(before);
+      const at = (await grip.boundingBox())!;
+      const wider = await width();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(at.x + 80, at.y + at.height / 2);
+      await page.mouse.up();
+      const dragged = await width();
+      expect(dragged).toBeGreaterThan(wider + 40);
+      await page.getByRole("tab", { name: "Overview" }).click();
+      await page.getByRole("tab", { name: "Histogram" }).click();
+      expect(await width()).toBe(dragged);
+
+      // Shift takes a range, also past the rows held.
+      await data(page).first().click();
+      await toEnd(page);
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      await data(page).last().click({ modifiers: ["Shift"] });
+      await status.getByText(`863 selected · ${OBJECTS} objects`).waitFor();
+
+      // A tree: 25 rows, rows under a row, then 50 more.
+      await page.getByRole("button", { name: "Run a query" }).click();
+      await page.getByRole("menuitem", { name: "dominator_tree" }).click();
+      await status.getByText(/^25 of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
+      const top = cliRows(["--limit", "25", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
+      expect((await texts(page)).map((row) => row[0]!.replace(/^[▸▾]/, ""))).toEqual(top);
+      await page.getByRole("button", { name: "Open row" }).first().click();
+      const below = cliRows(["--expand", "1", "--limit", "3", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
+      await page.locator('tbody tr[aria-level="2"]').first().waitFor();
+      const opened = await page.locator('tbody tr[aria-level="2"] td:first-child').allInnerTexts();
+      for (const address of below) expect(opened.join()).toContain(address);
+      await shot(page, "-tree");
+      await page.getByRole("button", { name: "Close row" }).click();
+      expect(await page.locator('tbody tr[aria-level="2"]').count()).toBe(0);
+      await toEnd(page);
+      await page.getByRole("button", { name: /^Show 50 more of / }).click();
+      await status.getByText(/^75 of [\d,]+ rows$/).waitFor();
+    });
+
+    await onDump(MAT_DUMP, async (page) => {
+      const out = Bun.spawnSync([resolve(MNEMOSYNE_CLI), "run", resolve(MAT_DUMP), "histogram"]);
+      const rows = out.stdout.toString().split("\n").filter((line) => line.includes(" | "));
+      const last = rows[rows.length - 1]!.split(" | ")[0]!;
+      await toEnd(page);
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+      await shot(page, "-end");
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+}, 180_000);
