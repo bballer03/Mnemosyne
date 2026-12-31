@@ -17,7 +17,7 @@ use super::{
 use crate::analysis::ProvenanceMarker;
 use crate::analysis::LIST_CEILING;
 use crate::errors::{CoreError, CoreResult};
-use crate::hprof::java_class_name;
+use crate::hprof::{decode_name, java_class_name};
 use crate::operation::NoopOperationObserver;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
@@ -602,7 +602,7 @@ fn parse_string_record<R: Read>(
     let string_len = length as usize - id_size as usize;
     let mut buffer = vec![0u8; string_len];
     reader.read_exact(&mut buffer)?;
-    let value = String::from_utf8_lossy(&buffer).into_owned();
+    let value = decode_name(buffer);
     // As in the object graph: later dumps may add names, not replace them.
     if passed && strings.contains_key(&string_id) {
         return Ok(());

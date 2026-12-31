@@ -449,7 +449,7 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         let start = self.pos;
         while let Some(ch) = self.peek_char() {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            if ch.is_alphanumeric() || ch == '_' || ch == '.' {
                 self.pos += ch_len(ch);
             } else {
                 break;
@@ -494,7 +494,7 @@ impl<'a> Parser<'a> {
             return false;
         }
         let boundary = rest[keyword.len()..].chars().next();
-        if matches!(boundary, Some(ch) if ch.is_ascii_alphanumeric() || ch == '_') {
+        if matches!(boundary, Some(ch) if ch.is_alphanumeric() || ch == '_') {
             return false;
         }
         self.pos += keyword.len();
@@ -747,5 +747,15 @@ mod tests {
     fn parser_rejects_negative_object_id_in_traversal_function() {
         let error = parse_query("SELECT * FROM outbounds(-1)").expect_err("should fail");
         assert!(error.to_string().contains("expected object id"));
+    }
+
+    #[test]
+    fn parser_reads_field_names_outside_ascii() {
+        let query = parse_query("SELECT n\u{e4}xt FROM \"a.B\" WHERE \u{1D518}wert > 690")
+            .expect("query should parse");
+        assert!(format!("{:?}", query.select).contains("n\u{e4}xt"));
+        assert!(format!("{:?}", query.filter).contains("\u{1D518}wert"));
+        // A keyword ends where its word ends.
+        assert!(parse_query("SELECT\u{e4} FROM \"a.B\"").is_err());
     }
 }

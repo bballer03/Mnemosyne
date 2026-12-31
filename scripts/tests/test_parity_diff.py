@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks that the parity harness can tell equal from different."""
 
+import struct
 import sys
 import tempfile
 import unittest
@@ -152,6 +153,30 @@ class MatAnswersTest(unittest.TestCase):
         diff.mat_query(dump, "histogram", limit=5)
         diff.mat_query(dump, "other")
         self.assertEqual(self.calls(dump), 3)
+
+    def test_a_letter_mat_splits_gets_its_real_name(self):
+        def record(tag, body):
+            return struct.pack(">BII", tag, 0, len(body)) + body
+
+        def split(text):  # As the JVM writes it: each surrogate on its own.
+            units = text.encode("utf-16-le")
+            return record(1, bytes(8) + b"".join(
+                chr(units[i] | units[i + 1] << 8).encode("utf-8", "surrogatepass")
+                for i in range(0, len(units), 2)))
+
+        self.source.write_bytes(
+            b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 8, 0) + record(12, bytes(50))
+            + split("a/Gr\u00f6\U0001d518X") + split("[La/B\U0001d518;") + split("a/Plain")
+            # MAT shows these two alike, so neither can be told.
+            + split("a/C\U0001d518") + split("a/C\U0001d519"))
+        dump = self.open()
+        home = dump.parent / "mat"
+        bad = "\ufffd\ufffd"
+        self.assertEqual(
+            diff.real_names(home, f"a.Gr\u00f6{bad}X,1\na.B{bad}[],2\na.C{bad},3\nb.D{bad},4\na.Plain,5\n"),
+            f"a.Gr\u00f6\U0001d518X,1\na.B\U0001d518[],2\na.C{bad},3\nb.D{bad},4\na.Plain,5\n")
+        self.assertEqual(diff.shown_names(home, "histogram a.Gr\u00f6\U0001d518X"),
+                         f"histogram a.Gr\u00f6{bad}X")
 
     def test_a_text_page_is_kept_too(self):
         for _ in range(2):

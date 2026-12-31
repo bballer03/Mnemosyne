@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the query registry. Each query has a category.
 
 ### Changed
+- Fixed: class and field names with letters outside the basic Unicode plane are
+  read right (they showed as six U+FFFD), and queries accept field names outside
+  ASCII.
+- Fixed: a query's class pattern may have several `*` (`FROM "*String*"` found
+  nothing).
 - Inbound and outbound references (`inspect`, OQL `inbounds()`/`outbounds()`,
   the desktop's reference lists, the object diff reference chain) are Eclipse
   MAT's: they include the class object, list each object once and leave out

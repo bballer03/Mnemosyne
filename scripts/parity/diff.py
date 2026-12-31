@@ -21,6 +21,8 @@ Exit status: 0 everything equal, 1 differences, 2 a tool failed.
 import argparse
 import csv
 import fcntl
+import functools
+import gzip
 import hashlib
 import io
 import itertools
@@ -565,6 +567,26 @@ def diff_object_diff(dump, classes):
     actual = {d["class_name"]: d["after_retained_bytes"]
               for d in report["added"] + report["retained_changed"]}
     return [(name, size, actual.get(name)) for name, size in classes if actual.get(name) != size]
+
+
+# `FROM` patterns: a star stands for any text, in any place.
+STARS = ["java.lang.*", "*.String", "*String*", "java.*Map*", "*a*util*Entry*", "*[]", "*[]*[]", "*"]
+
+
+def diff_star_patterns(dump, mat):
+    """[(pattern, MAT, ours)] where a query does not find as many objects as MAT's
+    histogram has in the classes the pattern fits."""
+    rows = []
+    for pattern in STARS:
+        fits = re.compile(".*".join(map(re.escape, pattern.split("*"))), re.S)
+        expected = sum(count for name, (count, _) in mat.items() if fits.fullmatch(name))
+        out = subprocess.run(
+            [str(BIN), "query", str(dump), f'SELECT @objectId FROM "{pattern}"', *KEEP_OURS],
+            capture_output=True, text=True, check=True).stdout
+        found = int(re.search(r"^Matched: (\d+)", out, re.M)[1])
+        if found != expected:
+            rows.append((pattern, expected, found))
+    return rows
 
 
 def diff_changed_classes(dump, mat):
@@ -1550,7 +1572,73 @@ def mat_build():
     return "\n".join(sorted(p.name for p in (MAT.parent / "plugins").glob("org.eclipse.mat.*")))
 
 
+def name_records(path):
+    """The bytes of every name record of a dump."""
+    with (gzip.open if path.name.endswith(".gz") else open)(path, "rb") as file:
+        while file.read(1) not in (b"\0", b""):
+            pass
+        id_size = struct.unpack(">I8x", file.read(12))[0]
+        while len(header := file.read(9)) == 9:
+            tag, _, length = struct.unpack(">BII", header)
+            if tag == 1:
+                yield file.read(length)[id_size:]
+            else:
+                file.seek(length, 1)
+
+
+@functools.cache
+def split_names(path):
+    """{name as MAT shows it: real name} of a dump. The JVM writes a letter outside
+    the basic plane as two surrogates of three bytes, and NUL as C0 80. MAT reads
+    them as plain UTF-8, so it shows two U+FFFD for each."""
+    names = {}
+    for data in name_records(path):
+        shown = SPLIT_LETTER.sub("\ufffd\ufffd".encode(), data)
+        if shown != data:
+            real = SPLIT_LETTER.sub(split_letter, data)
+            names.setdefault(java_name(shown.decode(errors="replace")), set()).add(
+                java_name(real.decode(errors="replace")))
+    # Two real names that MAT shows alike stay as MAT has them, and are reported.
+    return {shown: real.pop() for shown, real in names.items() if len(real) == 1}
+
+
+SPLIT_LETTER = re.compile(rb"\xed[\xa0-\xaf][\x80-\xbf]\xed[\xb0-\xbf][\x80-\xbf]|\xc0\x80")
+
+
+def split_letter(match):
+    if len(match[0]) == 2:
+        return b"\0"
+    pair = match[0].decode("utf-8", "surrogatepass")
+    return pair.encode("utf-16-le", "surrogatepass").decode("utf-16-le").encode()
+
+
+def real_names(home, text):
+    """MAT's answer with the real name wherever it shows two U+FFFD for a letter."""
+    if not text or "\ufffd\ufffd" not in text:
+        return text
+    names = split_names(Path(mat_dump(home)))
+    if not names:
+        return text
+    longest_first = sorted(names, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, longest_first)), lambda m: names[m[0]], text)
+
+
+def shown_names(home, text):
+    """The other way, for a question to MAT."""
+    if all(c <= "\uffff" for c in text):
+        return text
+    for shown, real in split_names(Path(mat_dump(home))).items():
+        text = text.replace(real, shown)
+    return text
+
+
 def ask_mat(dump, command, options, pattern):
+    command = shown_names(dump.parent / "mat", command)
+    page, log = ask_mat_as_is(dump, command, options, pattern)
+    return real_names(dump.parent / "mat", page), log
+
+
+def ask_mat_as_is(dump, command, options, pattern):
     """(page, log) for one MAT query. The page is None if MAT did not write exactly
     one file that matches `pattern`."""
     home = dump.parent / "mat"
@@ -1572,6 +1660,12 @@ def ask_mat(dump, command, options, pattern):
 
 
 def ask_mat_report(dump, report, count):
+    report = shown_names(dump.parent / "mat", report)
+    pages = ask_mat_report_as_is(dump, report, count)
+    return {number: real_names(dump.parent / "mat", page) for number, page in pages.items()}
+
+
+def ask_mat_report_as_is(dump, report, count):
     """{query number: CSV} of a report with `count` queries named c<number>_."""
     home = dump.parent / "mat"
     answer = home / "answers" / f"{digest(report)}.json"
@@ -1709,6 +1803,7 @@ def compare_dump(source, dump, show):
         *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
           for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
+        ("star patterns", None if no_graph else diff_star_patterns(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),
     ]

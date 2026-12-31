@@ -1,19 +1,21 @@
 STATE: RUN
-NEXT: BUILD phase=1 HARD
+NEXT: GATE phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 10 was NO-GO: one fault, P1-79)
+**Phase:** 1 Engine (gate 10 was NO-GO; its one fault is fixed)
 **Current row:** none
-**Next three rows:** P1-79, the phase 1 gate (a short one), phase 2
+**Next three rows:** the phase 1 gate (a short one), phase 2
 **Blocked:** none
-**Waiting for:** Q81 in QUESTIONS.md
+**Waiting for:** nothing
 
-## Fix from gate 10
-- P1-79 (todo): a class name with a letter outside the basic plane is read
-  wrong, and a query by that name matches 0 objects. Two places decode names:
-  `read_string` in core/src/hprof/binary_parser.rs and `parse_string_record` in
-  core/src/hprof/overview.rs. Test dump: target/gate10-new/gate10.hprof.
+## Last session
+- P1-79 verified: names with letters outside the basic plane are read right, and class and field names outside ASCII work in queries.
+- P1-81 (new) verified: `FROM "*String*"` answered 0 objects; now a `*` may stand in any place. New diff.py section "star patterns".
+- Proof: target/p179/full.sh runs both diff.py modes (23 dumps), the Rust and session suites and both Clippys side by side in 6 minutes (Rust 939). 1 GB `leaks --refresh`: 10.1 s, 9.5 s with the binary before, one run each; gate 10 saw 9.1 to 10.5 s for that dump. No UI or desktop code changed.
+- The Rust suite took over 7 minutes for one test (344 s at gate 10): the test-only `insert_object` listed every row on each append. Fixed; now about 20 s.
+- Owner's note "try again" applied and removed: no row was blocked, and the finding of gate 10 is fixed (this also answers Q81).
+- For the gate: diff.py translates MAT's names only when a dump has such letters (`split_names`); look at that code first. star.py in target/p179 runs the new section alone in seconds.
 
 ## Gate 10 (short, on 42099da, clean build, empty cache, kept MAT answers): NO-GO
 - Verified: 22 dumps equal, default and --keep-unreachable (20 reference dumps
@@ -96,7 +98,7 @@ NEXT: BUILD phase=1 HARD
 - 206 MB / 5 M object dump without those two sections: all 32 other sections equal to MAT.
 - MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
 
-## Last session
+## Before that
 - P1-76 verified after gate 9: a flame graph holds at most 100000 frames for every root (Q79), and a small `--max-frames` no longer takes 52 s with 40000 classes. The dominator root aborted too, on target/gate4-new/gate4-longchain.hprof (22 MB): use that dump and target/p176b/many.hprof (40000 classes, Many.java) in every check of limits. Proof: target/p176b/, 20 dumps in both modes, Rust, session and UI suites, clippy (stable and 1.101), fmt. target/p176b/full.sh takes 13 minutes, so run it in the background.
 - Owner's note "try again" applied: no row was blocked, and the finding of gate 9 is fixed.
 
@@ -371,8 +373,3 @@ NEXT: BUILD phase=1 HARD
 - tauri/ can be type-checked here: set SYSTEM_DEPS_{JAVASCRIPTCOREGTK,WEBKIT2GTK}_4_1_NO_PKG_CONFIG=1 and _LIB=<name>, then `cargo check`; then `git checkout tauri/gen` and delete gen/schemas/linux-schema.json.
 - `analyze` and `leaks` with --refresh take 0.2 s on generated-garbage. There is no /usr/bin/time here.
 - /tmp is a 4.9 GB memory disk and MAT writes there: do not save `SELECT @gcRootPath FROM "*"` of a generated dump (3.2 GB, P1-15). gdb cannot attach to a running process (ptrace_scope).
-
-## Note from the owner
-Try every blocked row again with a different approach. Split a row that is too
-big. If a gate failed, fix its findings first. Never weaken the proof. Remove
-this note when done.

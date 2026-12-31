@@ -13,7 +13,7 @@ use super::tags::*;
 use super::values::{self, Values};
 use crate::errors::{CoreError, CoreResult};
 use crate::graph::metrics::handle_unreachable;
-use crate::hprof::java_class_name;
+use crate::hprof::{decode_name, java_class_name};
 use crate::operation;
 use crate::operation::{
     NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
@@ -368,7 +368,7 @@ fn read_string<R: Read>(
     let str_len = length as usize - id_size as usize;
     let mut buf = vec![0u8; str_len];
     reader.read_exact(&mut buf)?;
-    let value = String::from_utf8_lossy(&buf).into_owned();
+    let value = decode_name(buf);
     put(&mut state.graph.strings, id, value, passed);
     Ok(())
 }

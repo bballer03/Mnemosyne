@@ -15,6 +15,8 @@ phase 6", and set the first line of NOW.md to `STATE: RUN` (for the second, set
 the gate is not mine to decide. My advice: fix it (two places and a parse cache
 version), then a short gate.
 Answer:
+Applied 2026-12-31: your note in NOW.md ("if a gate failed, fix its findings first")
+set STATE: RUN, so P1-79 was fixed and the short gate runs next.
 
 ## Q80 (2026-12-31) The deep object diff.py checks on the long-chain dump
 **Choice:** on a dump with the `Gate4$Ünïcode_Ωmega` chain, the deep object is
