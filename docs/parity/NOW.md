@@ -1,21 +1,39 @@
-STATE: RUN
-NEXT: GATE phase=1
+STATE: WAITING
+NEXT: BUILD phase=1 HARD
 
 # Now
 
-**Phase:** 1 Engine (gate 10 was NO-GO; its one fault is fixed)
+**Phase:** 1 Engine (gate 11 NO-GO: one difference, with unreachable objects kept)
 **Current row:** none
-**Next three rows:** the phase 1 gate (a short one), phase 2
+**Next three rows:** P1-82, the phase 1 gate (a short one), phase 2
 **Blocked:** none
-**Waiting for:** nothing
+**Waiting for:** Q82 (fix P1-82, or move it to phase 6 and start phase 2)
 
-## Last session
-- P1-79 verified: names with letters outside the basic plane are read right, and class and field names outside ASCII work in queries.
-- P1-81 (new) verified: `FROM "*String*"` answered 0 objects; now a `*` may stand in any place. New diff.py section "star patterns".
-- Proof: target/p179/full.sh runs both diff.py modes (23 dumps), the Rust and session suites and both Clippys side by side in 6 minutes (Rust 939). 1 GB `leaks --refresh`: 10.1 s, 9.5 s with the binary before, one run each; gate 10 saw 9.1 to 10.5 s for that dump. No UI or desktop code changed.
-- The Rust suite took over 7 minutes for one test (344 s at gate 10): the test-only `insert_object` listed every row on each append. Fixed; now about 20 s.
-- Owner's note "try again" applied and removed: no row was blocked, and the finding of gate 10 is fixed (this also answers Q81).
-- For the gate: diff.py translates MAT's names only when a dump has such letters (`split_names`); look at that code first. star.py in target/p179 runs the new section alone in seconds.
+## Fixes from gate 11
+- P1-82: with `--keep-unreachable`, a cycle of garbage that nothing references gets another root than in MAT. Dump target/gate11-new/gate11.hprof.gz; `python3 target/gate11-new/children.py DUMP ADDRESS` shows who MAT and Mnemosyne dominate by an object (needs MNEMOSYNE_BIN and the Java 21 PATH). Find MAT's rule with small dumps before changing `entry_points`.
+
+## Gate 11 (short, on f44bbe0, clean build, empty cache, kept MAT answers): NO-GO
+- Verified: 23 dumps equal, default and --keep-unreachable (20 reference dumps,
+  the two of gate 4, the one of gate 10); big-200m equal in every section. Rust
+  939, session 62, harness tests 14, UI 515, browser 7/7, clippy (stable and
+  1.101), fmt and the log redaction tests pass. CI itself was not run. The
+  cancel and progress scripts were not run again (no long loop changed).
+- P1-79 and P1-81 hold.
+- Sent back: none. Missing: P1-82 (new).
+- New dump: JDK 21, parallel GC, no compact strings, gzip, lone surrogates and
+  NUL in strings, supplementary letters in classes, fields, enum constants, a
+  loader and a thread. Equal to MAT in every section by default; with
+  unreachable objects kept, only P1-82 differs.
+- Worst: (1) P1-82; (2) 1 GB open leaves little room under 10 s; (3) a WHERE on
+  @gcRootPath takes minutes (P1-80, phase 6).
+- The same kind of fault: only the root choice for unreachable cycles; every
+  command with --keep-unreachable shares it, through `handle_unreachable`.
+- Time and peak memory, Mnemosyne against MAT: 1 GB 9.89, 9.63 and 9.61 s /
+  1237 MB against 39.3 s / 1237 MB; 206 MB 1.74 s / 261 MB against 9.2 s /
+  1179 MB.
+- No MAT code or text in the lines added since gate 10. No invented results
+  found. No reviewer subagent was used.
+- Tools: target/gate11-log/gate.sh and rest.sh (about 40 minutes together).
 
 ## Gate 10 (short, on 42099da, clean build, empty cache, kept MAT answers): NO-GO
 - Verified: 22 dumps equal, default and --keep-unreachable (20 reference dumps
@@ -97,6 +115,14 @@ NEXT: GATE phase=1
 - No MAT code or text in the lines added since gate 6. No invented results found.
 - 206 MB / 5 M object dump without those two sections: all 32 other sections equal to MAT.
 - MAT needs Java 21 and a run's PATH may give 17: `PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH` for diff.py.
+
+## Before that
+- P1-79 verified: names with letters outside the basic plane are read right, and class and field names outside ASCII work in queries.
+- P1-81 (new) verified: `FROM "*String*"` answered 0 objects; now a `*` may stand in any place. New diff.py section "star patterns".
+- Proof: target/p179/full.sh runs both diff.py modes (23 dumps), the Rust and session suites and both Clippys side by side in 6 minutes (Rust 939). 1 GB `leaks --refresh`: 10.1 s, 9.5 s with the binary before, one run each; gate 10 saw 9.1 to 10.5 s for that dump. No UI or desktop code changed.
+- The Rust suite took over 7 minutes for one test (344 s at gate 10): the test-only `insert_object` listed every row on each append. Fixed; now about 20 s.
+- Owner's note "try again" applied and removed: no row was blocked, and the finding of gate 10 is fixed (this also answers Q81).
+- For the gate: diff.py translates MAT's names only when a dump has such letters (`split_names`); look at that code first. star.py in target/p179 runs the new section alone in seconds.
 
 ## Before that
 - P1-76 verified after gate 9: a flame graph holds at most 100000 frames for every root (Q79), and a small `--max-frames` no longer takes 52 s with 40000 classes. The dominator root aborted too, on target/gate4-new/gate4-longchain.hprof (22 MB): use that dump and target/p176b/many.hprof (40000 classes, Many.java) in every check of limits. Proof: target/p176b/, 20 dumps in both modes, Rust, session and UI suites, clippy (stable and 1.101), fmt. target/p176b/full.sh takes 13 minutes, so run it in the background.

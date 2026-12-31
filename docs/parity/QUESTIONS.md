@@ -2,6 +2,22 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q82 (2026-12-31) Gate 11 is NO-GO; phase 1 has failed more than three times
+**Question:** the fixes of gate 10 hold and all 23 reference dumps equal MAT, but
+a new dump differs when unreachable objects are kept (not the default): MAT and
+Mnemosyne make a different object the root of a cycle of garbage, so three class
+retained sizes differ (P1-82). Fix it and gate again, or move it to phase 6 and
+start phase 2?
+**Choice:** stop and wait (STATE: WAITING), as the loop rules say for a phase
+that has failed three times. To go on, answer "fix P1-82" or "move P1-82 to
+phase 6", and set the first line of NOW.md to `STATE: RUN` (for the second, set
+`NEXT:` to the phase 2 step).
+**Reason:** your owner note 1 keeps a wrong number in the current phase. It was a
+known gap (P0-12 notes: MAT's choice was not copied) that no dump had shown. My
+advice: fix it, with one try at finding MAT's rule, then a short gate. If each
+gate keeps finding one rare case, phase 6 is the place for the next ones.
+Answer:
+
 ## Q81 (2026-12-31) Gate 10 is NO-GO; phase 1 has failed more than three times
 **Question:** all 22 dumps equal MAT and the fixes of gate 9 hold, but a new dump
 showed that a class name with a letter outside the basic plane (U+1D518, for
