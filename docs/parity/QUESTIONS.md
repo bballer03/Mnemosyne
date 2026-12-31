@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q76 (2026-12-31) Rows with equal sort keys may come in another order than MAT's
+**Question:** the gate 8 dump has two package groups with 500 objects each;
+sorted by objects, MAT and Mnemosyne list them in opposite orders. Is that a
+wrong number that phase 1 must fix?
+**Choice:** no. Same rows and numbers; ties keep our own stable order (spec
+P1-08). The harness compares by position, so it is row P6-07, not phase 1.
+**Reason:** owner note 1 keeps in a phase only wrong numbers, crashes, invented
+results, red CI and blockers.
+Answer:
+
 ## Q75 (2026-12-31) An MCP reply holds at most 100000 rows (P1-64)
 **Choice:** `limit` above 100000 is cut to 100000 in `query_heap` and every
 `run_*` query, without an error; `truncated` or `more` says rows are left out.

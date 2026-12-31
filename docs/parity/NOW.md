@@ -1,12 +1,40 @@
 STATE: RUN
-NEXT: GATE phase=1
+NEXT: BUILD phase=1
 
 # Now
 
-**Phase:** 1 Engine (gate 7: NO-GO, its one fix is done)
+**Phase:** 1 Engine (gate 8: NO-GO, one fix)
 **Current row:** none
-**Next three rows:** the phase 1 gate again (gate 8), then phase 2
+**Next three rows:** P1-76 (the fix), the phase 1 gate again, then phase 2
 **Blocked:** none
+
+## Fixes from gate 8 (do first)
+1. P1-76: a huge `max_paths` (gc-path, MCP find_gc_path) or `top_n` (MCP
+   analyze_heap by_referrer) aborts the process. Put a ceiling on every count a
+   caller can give, say when an answer is cut, and prove it on both big dumps.
+
+This is the second failed phase 1 gate. A third one means STATE: WAITING.
+
+## Gate 8 (on a52da3f, clean build, empty cache)
+- Verified: 20 dumps equal to a fresh MAT, default and --keep-unreachable. The
+  5 M object dump is now equal in every section. Rust 932, session 62, UI,
+  Python tests, clippy (stable and 1.101), fmt and CI pass. Browser 7/7 with
+  HUB=0x00000000F0803E00 (the dumps were regenerated). Timings and peaks match
+  gate 7. Cancels sent were answered within 1 s (cancel.py rc 1 is P1-70).
+- Sent back: no verified row failed its own evidence. Missing: P1-76.
+- New dump: JDK 21 generational ZGC, written by the JVM on OutOfMemoryError
+  (target/gate8-new/Gate8.java). All equal but the order of two tied groups
+  (Q76, P6-07), in both modes.
+- Worst: (1) the two aborts above; (2) a request for every section and no
+  minimum does not finish in 10 minutes (in P1-76); (3) analyze with every
+  analysis takes 24 s on 1 GB (P1-72).
+- Time and peak memory, Mnemosyne against MAT: 1 GB 10.3 to 10.6 s / 1238 MB
+  against 39 s / 1236 MB; 206 MB 1.7 s / 261 MB against 9.0 s / 1114 MB; 98 MB
+  0.1 s / 20 MB against 1.6 s / 297 MB. The 1 GB open was 9.0 to 9.4 s on quiet
+  runs at gate 7.
+- No MAT code or text in the lines added since gate 7 (server.rs, diff.py). No
+  invented results found.
+- Tools: target/gate8-log/gate.sh and evidence.sh.
 
 ## Gate 7 (on 38bc8d7, clean build, empty cache)
 - Verified: 20 dumps equal to a fresh MAT (default 640 section lines, and --keep-unreachable); new JDK 17 dump with 16 byte alignment, a deadlock and pending finalizers (target/gate7-new/Gate7.java) equal in both modes. Rust, session, UI, Python tests, clippy (stable and 1.101), fmt and CI pass. Browser 7/7 (HUB is now 0x00000000F0407CB8). Progress, tmpfiles, gc-path, flame graph, OQL, diff and leaks timings hold; cold open of 1 GB 9.0 to 9.4 s over 6 quiet runs (10.2 to 10.4 s in the first 2). Cancels sent were answered within 1 s.
