@@ -71,12 +71,8 @@ pub(super) fn system_properties(snapshot: &impl Snapshot) -> Result<Vec<Row>, St
                 None => CellValue::Null,
                 Some(id) => CellValue::Str(shown(snapshot, id)),
             };
-            let cells = vec![
-                CellValue::Str(collection.clone()),
-                text(Some(key)),
-                text(value),
-            ];
-            let subject = snapshot.number_of(value.unwrap_or(key));
+            let cells = vec![CellValue::Str(collection.clone()), text(key), text(value)];
+            let subject = value.or(key).and_then(|id| snapshot.number_of(id));
             Row::new(cells, RowOf::Value(subject))
         })
         .collect())
@@ -112,10 +108,13 @@ fn reference(snapshot: &impl Snapshot, id: ObjectId, field: &str) -> Option<Obje
     }
 }
 
-/// The (key, value) objects of a `Properties`, bucket by bucket and down each
-/// chain: of its `map` since Java 9, of its own `table` before. `None` if it
-/// has no table.
-fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<(ObjectId, Option<ObjectId>)>> {
+/// The key and value of one entry of a map, each of which a damaged dump may
+/// lack.
+type Entry = (Option<ObjectId>, Option<ObjectId>);
+
+/// The entries of a `Properties`, bucket by bucket and down each chain: of its
+/// `map` since Java 9, of its own `table` before. `None` if it has no table.
+fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<Entry>> {
     let table = reference(snapshot, map, "map")
         .and_then(|inner| reference(snapshot, inner, "table"))
         .or_else(|| reference(snapshot, map, "table"))?;
@@ -126,12 +125,20 @@ fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<(ObjectId, Opt
     for slot in snapshot.elements(table) {
         let mut entry = slot;
         while let Some(id) = entry.filter(|&id| seen.insert(id)) {
-            // A `ConcurrentHashMap` calls the value `val`, and a bin that is a
-            // tree has no key: its entries hang from `first`.
-            if let Some(key) = reference(snapshot, id, "key") {
-                let value =
-                    reference(snapshot, id, "val").or_else(|| reference(snapshot, id, "value"));
-                found.push((key, value));
+            // A bin that is a tree has no key: its entries hang from `first`.
+            // A `ConcurrentHashMap` calls the value `val` and holds no null,
+            // so its nodes without a key are no entries.
+            let field = |name| snapshot.field(snapshot.object(id)?, name);
+            let object = |value| match value {
+                FieldValue::ObjectRef(to) => to,
+                _ => None,
+            };
+            if let Some(key) = field("key").map(object) {
+                match field("val") {
+                    Some(value) if key.is_some() => found.push((key, object(value))),
+                    Some(_) => {}
+                    None => found.push((key, field("value").and_then(object))),
+                }
             }
             entry = reference(snapshot, id, "next").or_else(|| reference(snapshot, id, "first"));
         }
@@ -153,7 +160,7 @@ pub(super) fn property_anywhere(snapshot: &impl Snapshot, keys: &[&str]) -> Opti
     keys.iter().find_map(|&wanted| {
         found.iter().find_map(|entries| {
             entries.iter().find_map(|&(key, value)| {
-                (extract_string_value(snapshot, key).as_deref() == Some(wanted))
+                (extract_string_value(snapshot, key?).as_deref() == Some(wanted))
                     .then(|| extract_string_value(snapshot, value?))
                     .flatten()
             })

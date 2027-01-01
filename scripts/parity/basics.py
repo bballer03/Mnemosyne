@@ -39,8 +39,8 @@ def diff_unreachable_objects(d, dump):
     ours = [tuple(row) for row in cells(ask(d, dump, "unreachable_objects"))]
     faults = []
     if sorted(theirs) != sorted(ours):
-        faults.append(("unreachable_objects", sorted(set(theirs) - set(ours))[:8],
-                       sorted(set(ours) - set(theirs))[:8], len(theirs), len(ours)))
+        faults.append((f"unreachable_objects ({len(theirs)} vs {len(ours)} rows)",
+                       sorted(set(theirs) - set(ours))[:8], sorted(set(ours) - set(theirs))[:8]))
     sizes = [row[2] for row in ours]
     if sizes != sorted(sizes, reverse=True):
         faults.append(("unreachable_objects order", "largest first", sizes[:8]))
@@ -52,7 +52,8 @@ def entry(row):
     control characters of a text as `\\uxxxx`."""
     collection, key, value = row[:3]
     name, address = collection.rsplit(" @ ", 1)
-    plain = lambda t: t and re.sub(r"[\x00-\x1f]", lambda m: f"\\u{ord(m[0]):04x}", t)
+    # MAT writes "<null>" for no text.
+    plain = lambda t: None if t in (None, "<null>") else re.sub(r"[\x00-\x1f]", lambda m: f"\\u{ord(m[0]):04x}", t)
     return (name, int(address, 16), plain(key), plain(value))
 
 
@@ -71,5 +72,5 @@ def diff_system_properties(d, dump):
         d.our_rows(dump, ["system_properties"])
         return []
     at = next((i for i, (a, b) in enumerate(zip(theirs, ours)) if a != b), min(len(theirs), len(ours)))
-    return [("system_properties", f"{len(theirs)} vs {len(ours)}, row {at}",
+    return [(f"system_properties ({len(theirs)} vs {len(ours)} rows), row {at}",
              theirs[at:at + 1], ours[at:at + 1])]
