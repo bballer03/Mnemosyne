@@ -92,14 +92,14 @@ P4-01,4,threads,Thread overview with stacks and locals as an expandable tree,thr
 P4-02,4,threads,Thread details,thread_details,partial,verified,"scripts/parity/diff.py ""thread details and stacks"" equal on all 23 reference dumps, and threads checks on 4 with unreachable objects kept",Spec: docs/parity/specs/P4-01-03-threads.md. MAT's JDK-specific request and task sections are left out. two-heaps: see QB4
 P4-03,4,threads,Thread stacks,thread_stack,partial,verified,"scripts/parity/diff.py ""thread details and stacks"" equal on all 23 reference dumps, and threads checks on 4 with unreachable objects kept",Spec: docs/parity/specs/P4-01-03-threads.md. A thread with no stack to read says not available; MAT gives up at it. two-heaps: see QB4
 P4-04,4,classloaders,Class loader explorer,ClassLoaderExplorerQuery,partial,verified,"scripts/parity/diff.py ""class loader explorer"" (scripts/parity/loaders.py): equal on all 23 dumps, in a full diff.py run and in the section with unreachable objects kept","New query class_loader_explorer [-tree] [objects] (CLI run, MCP run_class_loader_explorer). MAT prints only the first level: it is compared for the heap and three sets; the rows under a loader are compared with MAT's classes and parent fields (up to 12 loaders a tree). The parent link is ClassLoader's own field: Java 9's built-in loaders have a second one. Loaders are written class @ address; no reference dump has a loader MAT names otherwise, so that is not done. A loader row stands for the loader object and a class row for its instances; the set of a loader's defined classes is not offered. A parent row has no counts, so that a level adds up. 1 GB dump: 2.5 s, 1,078 MiB peak (histogram 1.4 s, 945 MiB). The old analyze --classloaders report stays: it also holds the leak heuristics and duplicate classes (P4-05)."
-P4-05,4,classloaders,Duplicate classes,duplicate_classes,exists,todo,,Not compared with MAT yet
-P4-06,4,collections,Known-collection table: how to read size and backing array per JDK and library class,inspections/collectionextract,partial,todo,,Do this first. The other collection rows depend on it
-P4-07,4,collections,Collections grouped by size,collections_grouped_by_size,missing,todo,,
-P4-08,4,collections,Collection fill ratio,collection_fill_ratio,partial,todo,,
-P4-09,4,collections,Array fill ratio,array_fill_ratio,missing,todo,,
-P4-10,4,collections,Arrays grouped by size,arrays_grouped_by_size,missing,todo,,
-P4-11,4,collections,Map collision ratio,map_collision_ratio,missing,todo,,
-P4-12,4,collections,Hash entries,hash_entries,missing,todo,,
+P4-05,4,classloaders,Duplicate classes,duplicate_classes,exists,todo,,Spec: docs/parity/specs/P4-05-duplicate-classes.md. Not compared with MAT yet
+P4-06,4,collections,Known-collection table: how to read size and backing array per JDK and library class,inspections/collectionextract,partial,todo,,"Spec: docs/parity/specs/P4-06-known-collections.md. Do this first. The other collection rows depend on it; proved through P4-07, P4-08, P4-11, P4-12"
+P4-07,4,collections,Collections grouped by size,collections_grouped_by_size,missing,todo,,Spec: docs/parity/specs/P4-07-10-collection-distributions.md.
+P4-08,4,collections,Collection fill ratio,collection_fill_ratio,partial,todo,,Spec: docs/parity/specs/P4-07-10-collection-distributions.md.
+P4-09,4,collections,Array fill ratio,array_fill_ratio,missing,todo,,Spec: docs/parity/specs/P4-07-10-collection-distributions.md.
+P4-10,4,collections,Arrays grouped by size,arrays_grouped_by_size,missing,todo,,Spec: docs/parity/specs/P4-07-10-collection-distributions.md.
+P4-11,4,collections,Map collision ratio,map_collision_ratio,missing,todo,,Spec: docs/parity/specs/P4-11-12-maps.md.
+P4-12,4,collections,Hash entries,hash_entries,missing,todo,,Spec: docs/parity/specs/P4-11-12-maps.md.
 P4-13,4,collections,Extract list values,extract_list_values,missing,todo,,
 P4-14,4,collections,Extract hash set values,hash_set_values,missing,todo,,
 P4-15,4,collections,Primitive arrays with a constant value,primitive_arrays_with_a_constant_value,missing,todo,,

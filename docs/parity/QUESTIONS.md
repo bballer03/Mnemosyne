@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB5 (2027-01-02) P4-06: collection layouts of IBM JVMs and of MAT's own classes
+**Question:** MAT's table also reads IBM J9 class layouts and MAT's internal
+collections. Do we need them?
+**Choice:** no, HotSpot and OpenJDK layouts only. To undo, add rows to the table.
+**Reason:** no reference dump has them, so they could not be proved equal to MAT.
+Answer:
+
 ## QB4 (2027-01-01) P4-01 to P4-03: which stacks belong to a heap in a file of several
 **Question:** on two-heaps.hprof, with the first heap read, MAT shows the stack of the
 second dump (TwoHeaps.java line 26; the first dump was taken at line 19). Copy MAT?
