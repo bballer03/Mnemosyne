@@ -414,7 +414,7 @@ impl QueryResult {
             .map(|&id| (id, table.row(id as usize, graph, dominator)))
             .collect();
         let rows: Vec<&Row> = shown.iter().map(|(_, row)| row.as_ref()).collect();
-        let mut about = table.about(&rows, graph).into_iter();
+        let mut about = table.about(&rows, graph, dominator).into_iter();
         Ok(QueryRows {
             result_id: id.to_string(),
             columns: table.columns,

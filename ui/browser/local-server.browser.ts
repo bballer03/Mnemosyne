@@ -858,7 +858,9 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       await runQuery(page, "dominator_tree");
       await status.getByText(/^25 of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
       const top = cliRows(["--limit", "25", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
-      expect((await texts(page)).map((row) => row[0]!.replace(/^[▸▾]/, ""))).toEqual(top);
+      // The address is part of the "Object" column.
+      const objects = await data(page).locator("td:first-child").allTextContents();
+      expect(objects.map((object) => /@ (0x[0-9A-F]+)/.exec(object)?.[1])).toEqual(top);
       await page.getByRole("button", { name: "Open row" }).first().click();
       const below = cliRows(["--expand", "1", "--limit", "3", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
       await page.locator('tbody tr[aria-level="2"]').first().waitFor();
@@ -2120,6 +2122,142 @@ test("the inspector says what the selected object is, and its references take th
     await group.click();
     const counted = (await group.locator("td").nth(1).innerText()).trim();
     await inspector.getByText(`${counted} objects`, { exact: true }).waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the dominator tree shows what keeps objects alive, as objects or grouped", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open dominator tree" }).click({ timeout: 60_000 });
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    /** Name, address, objects and retained size of each row of a level, as the page writes them. */
+    const shown = (level: number) =>
+      page.locator(`tbody tr[aria-selected][aria-level="${level}"]`).evaluateAll((all) =>
+        all.map((row) => {
+          const object = row.querySelector(".wb-object")!;
+          const grouped = row.closest("table")!.querySelector('th[data-column="objects"]') !== null;
+          const cells = [...row.querySelectorAll("td")].map((cell) => cell.textContent!.trim());
+          return [
+            object.querySelector(".wb-class")!.getAttribute("title")!,
+            object.querySelector("i:not(.wb-class i):not(.wb-roots)")?.textContent?.slice(2) ?? "",
+            ...(grouped ? [cells[1]!] : []),
+            cells[grouped ? 3 : 2]!,
+          ];
+        }),
+      );
+    /** The same of the rows `run` prints. */
+    const told = (args: string[]) =>
+      cliRows(args).map((line) => {
+        const cells = line.split(" | ");
+        const grouped = cells.length === 6;
+        return [
+          cells[1]!,
+          cells[0] === "null" ? "" : cells[0]!,
+          ...(grouped ? [count(Number(cells[2]))] : []),
+          sizeCell(Number(cells[grouped ? 4 : 3])),
+        ];
+      });
+    const shows = async (level: number, expected: string[][]) => {
+      await page.waitForFunction(
+        ([level, name]) =>
+          document.querySelector(`tbody tr[aria-level="${level}"] .wb-class`)?.getAttribute("title") === name,
+        [level, expected[0]![0]!] as const,
+        { timeout: 30_000 },
+      );
+      expect((await shown(level)).slice(0, expected.length)).toEqual(expected);
+    };
+    const groups = page.getByRole("group", { name: "Show as" });
+    const group = (label: string) => groups.getByRole("button", { name: label, exact: true }).click();
+    const pressed = () => groups.locator('[aria-pressed="true"]').innerText();
+    const open = (row: number) => rows.nth(row).getByRole("button", { name: "Open row" }).click();
+
+    // Objects: what nothing else dominates, largest retained first.
+    await shows(1, told(["--limit", "8", "dominator_tree"]));
+    expect(await pressed()).toBe("Objects");
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("retained_size");
+    expect(await page.locator("th", { hasText: "Object" }).count()).toBe(1);
+
+    // A row under another starts with the field that holds it.
+    await open(0);
+    await shows(2, told(["--expand", "1", "--limit", "8", "dominator_tree"]));
+    const held = page.locator('tbody tr[aria-level="2"]').first();
+    const holder = await held.locator(".wb-field").innerText();
+    const child = (await shown(2))[0]![1]!;
+    const [top] = cliRows(["--limit", "1", "dominator_tree"]);
+    const referenced = cliRows(["--expand", "10", "object_info", top!.split(" | ")[0]!]);
+    expect(referenced.some((line) => line.startsWith(`${holder} |`) && line.includes(child))).toBe(true);
+    // Every row is one line high, whatever a string holds.
+    const heights = await rows.evaluateAll((all) => all.map((row) => row.getBoundingClientRect().height));
+    expect(new Set(heights).size).toBe(1);
+    await shot("");
+
+    // By class: the numbers of the spec, and what a class dominates by class.
+    await group("Class");
+    await shows(1, told(["--limit", "8", "dominator_tree", "-by_class"]));
+    expect((await shown(1))[0]).toEqual(["java.lang.Class", "", "825", sizeCell(3_825_808)]);
+    await open(0);
+    await shows(2, told(["--expand", "1", "--limit", "5", "dominator_tree", "-by_class"]));
+    await shot("-class");
+
+    // A group stands for its objects.
+    await rows.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^List objects$|outgoing/ }).first().click();
+    await page.waitForFunction(() => document.querySelector("footer")!.textContent!.includes("825"));
+    await page.getByRole("tab", { name: "Dominator tree by class" }).click();
+
+    // By class loader: loaders, then classes, then objects.
+    await group("Class loader");
+    await shows(1, told(["dominator_tree", "-by_class_loader"]));
+    expect(await rows.count()).toBe(4);
+    await open(1);
+    await shows(2, told(["--expand", "2", "--limit", "5", "dominator_tree", "-by_class_loader"]));
+    await open(2);
+    await shows(3, told(["--expand", "2,1", "--limit", "5", "dominator_tree", "-by_class_loader"]));
+    await shot("-loader");
+
+    // By package, with the filter of the toolbar.
+    await group("Package");
+    await shows(1, told(["--limit", "8", "dominator_tree", "-by_package"]));
+    await shot("-package");
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    await filter.fill("^java");
+    await filter.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 2);
+    expect((await shown(1)).map((row) => row[0])).toEqual(["java", "javax"]);
+    await filter.fill("");
+    await filter.press("Enter");
+
+    // A grouping seen before is shown again without a new run.
+    const runs: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/run_query") && runs.push(sent.url()));
+    await group("Objects");
+    await shows(1, told(["--limit", "3", "dominator_tree"]));
+    expect(runs).toEqual([]);
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

@@ -2,6 +2,22 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q92 (2027-01-01) P2-14: what the grouped dominator tree does differently
+Choices: (a) `dominator_tree` takes the flags `-by_class`, `-by_class_loader`
+and `-by_package` (CLI and MCP); grouped rows have columns address, class (the
+group's name), objects, shallow, retained, share. (b) MAT's class loader rows
+are each one byte short (its four rows add up to less than its own heap size);
+Mnemosyne shows the true sums. (c) The bootstrap loader is "<bootstrap>", as in
+the histogram, not MAT's "<system class loader>". (d) A class under a package
+opens to its objects, as one under a loader does. (e) A row under an array is
+named `[i]` whatever the array's size (the spec says MAT stops at 512 bytes),
+as the design shows. (f) The page shows the share with one decimal, as the
+design and the other screens do; `run` has two, as the spec says. (g) The
+design's "Hide below 0.1%" and "Export" are not built (no spec; export is
+P2-23 or later).
+Reason: spec and design with the smallest change; each is easy to change.
+Answer:
+
 ## Q91 (2027-01-01) P2-13: the inspector's query
 Choices: (a) a new registry query, `object_info <object>` (CLI `run` and an MCP
 tool), which takes exactly one object and backs the inspector. (b) A class lists

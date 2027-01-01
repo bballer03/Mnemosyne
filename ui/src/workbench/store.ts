@@ -51,7 +51,16 @@ export const GROUPINGS = [
   { flag: "-by_class_loader", label: "Class loader" },
 ] as const;
 
-const groupingOf = (word: string) => GROUPINGS.find((grouping) => grouping.flag === word);
+/** The same of `dominator_tree`. */
+export const DOMINATOR_GROUPINGS = [
+  { flag: undefined, label: "Objects" },
+  { flag: "-by_class", label: "Class" },
+  { flag: "-by_package", label: "Package" },
+  { flag: "-by_class_loader", label: "Class loader" },
+] as const;
+
+const groupingOf = (word: string) =>
+  [...GROUPINGS, ...DOMINATOR_GROUPINGS].find((grouping) => grouping.flag === word);
 
 /** A closed result with more rows than this is dropped, not kept for history. */
 const KEEP_ROWS = 1_000_000;

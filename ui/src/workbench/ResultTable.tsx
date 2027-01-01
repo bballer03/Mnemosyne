@@ -66,14 +66,16 @@ export function ResultValue({ column, value }: { column: QueryColumn; value: Que
   return <span title={String(value)}>{String(value)}</span>;
 }
 
-/** An object as one value: the field that links it, class, address, text and roots. */
+/** An object as one value: the field that links it, class, address, text and roots.
+ * A group of objects has a name and no address. */
 function ObjectValue({ cells, columns, about }: { cells: QueryCell[]; columns: QueryColumn[]; about?: About }) {
   const of = (name: string) => String(cells[columns.findIndex((column) => column.name === name)]);
+  const group = cells[columns.findIndex((column) => column.name === "address")] === null;
   return (
     <span className="wb-object">
       {about?.field ? <span className="wb-field" title={about.field}>{about.field}</span> : null}
       <ClassName name={of("class")} />
-      <i>@ {of("address")}</i>
+      {group ? null : <i>@ {of("address")}</i>}
       {about?.value !== undefined ? <span className="wb-value" title={about.value}>"{about.value}"</span> : null}
       {about?.roots?.length ? <i className="wb-roots">{about.roots.join(", ")}</i> : null}
     </span>
@@ -311,11 +313,12 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const retained = table.columns.findIndex((column) => column.name === "retained_size");
   const change = (next: (now: Table) => Table) => changeTable(table.resultId, next);
   const columns = table.columns;
-  // An object list shows its address with the class, as one "Object" column.
+  // A tree of objects shows the address with the class, as one "Object" column.
+  const joined = table.tree && columns[0]?.name === "address" && columns[1]?.name === "class";
   const drawn = columns
     .map((column, at) => ({ column, at }))
-    .filter(({ column }) => !(table.objects && column.name === "address"));
-  const treeColumn = table.objects ? "class" : columns[0]!.name;
+    .filter(({ column }) => !(joined && column.name === "address"));
+  const treeColumn = joined ? "class" : columns[0]!.name;
 
   function ask(path: number[]) {
     // A button in a selected row asks for all the selected rows.
@@ -561,7 +564,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                     type="button"
                     aria-label={open ? "Close row" : "Open row"}
                     aria-expanded={open}
-                    title={item.row.about ? `${count(item.row.about.children)} references` : undefined}
+                    title={table.objects && item.row.about ? `${count(item.row.about.children)} references` : undefined}
                     onClick={(event) => {
                       event.stopPropagation();
                       toggle(item.path, !open);
@@ -572,7 +575,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                 ) : (
                   <span />
                 )}
-                {table.objects ? (
+                {joined ? (
                   <ObjectValue cells={item.row.cells} columns={columns} about={item.row.about} />
                 ) : (
                   <ResultValue column={column} value={item.row.cells[n]!} />
@@ -621,7 +624,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         onKeyDown={onKey}
         onScroll={measure}
       >
-        <table className="wb-table" data-tree={table.tree || undefined} data-objects={table.objects || undefined} aria-rowcount={lines.length}>
+        <table className="wb-table" data-tree={table.tree || undefined} data-objects={joined || undefined} aria-rowcount={lines.length}>
           <colgroup>
             {drawn.map(({ column }) => (
               <col key={column.name} data-column={column.name} style={{ width: widths[column.name] }} />
@@ -635,7 +638,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                   key={column.name}
                   tab={tab}
                   column={column}
-                  label={table.objects && column.name === "class" ? "Object" : columnLabel(column)}
+                  label={joined && column.name === "class" ? "Object" : columnLabel(column)}
                   defaultSort={defaultSort}
                   filter={!unfiltered?.includes(column.name)}
                 />

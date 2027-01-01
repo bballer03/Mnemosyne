@@ -1,11 +1,16 @@
-/** The toolbar of a histogram: what it is grouped by, and the class filter (P2-08). */
+/** The toolbars of a histogram (P2-08) and a dominator tree (P2-14): how the rows are grouped, and the class filter. */
 import { columnLabel, count } from "./format";
 import { inView } from "./ResultTable";
-import { GROUPINGS, useWorkbenchStore, type Run, type Tab } from "./store";
+import { DOMINATOR_GROUPINGS, GROUPINGS, useWorkbenchStore, type Run, type Tab } from "./store";
 
 /** The words of a run that is a histogram. */
 export function isHistogram(run: Run | undefined): string[] | undefined {
   return run?.command[0] === "histogram" ? run.command : undefined;
+}
+
+/** The same of a dominator tree. */
+export function isDominators(run: Run | undefined): string[] | undefined {
+  return run?.command[0] === "dominator_tree" ? run.command : undefined;
 }
 
 function ClassFilter({ tab }: { tab: Tab }) {
@@ -66,26 +71,46 @@ function RetainedControls({ tab, busy }: { tab: Tab; busy: boolean }) {
   );
 }
 
-export function HistogramBar({ tab, command, busy }: { tab: Tab; command: string[]; busy: boolean }) {
+type BarProps = { tab: Tab; command: string[]; busy: boolean };
+
+function Groups({
+  tab,
+  command,
+  busy,
+  label,
+  groupings,
+}: BarProps & { label: string; groupings: readonly { flag: string | undefined; label: string }[] }) {
   const { regroup } = useWorkbenchStore.getState();
-  const grouped = GROUPINGS.find((grouping) => grouping.flag && command.includes(grouping.flag))?.flag;
+  const grouped = groupings.find((grouping) => grouping.flag && command.includes(grouping.flag))?.flag;
   return (
     <>
-      <div className="wb-groups" role="group" aria-label="Group by">
-        <span className="wb-muted">Group by</span>
-        {GROUPINGS.map(({ flag, label }) => (
+      <div className="wb-groups" role="group" aria-label={label}>
+        <span className="wb-muted">{label}</span>
+        {groupings.map((grouping) => (
           <button
-            key={label}
+            key={grouping.label}
             type="button"
-            aria-pressed={flag === grouped}
+            aria-pressed={grouping.flag === grouped}
             disabled={busy}
-            onClick={() => regroup(tab.id, flag)}
+            onClick={() => regroup(tab.id, grouping.flag)}
           >
-            {label}
+            {grouping.label}
           </button>
         ))}
       </div>
       {tab.table ? <ClassFilter key={tab.table.resultId} tab={tab} /> : null}
+    </>
+  );
+}
+
+export function DominatorBar(props: BarProps) {
+  return <Groups {...props} label="Show as" groupings={DOMINATOR_GROUPINGS} />;
+}
+
+export function HistogramBar({ tab, command, busy }: BarProps) {
+  return (
+    <>
+      <Groups tab={tab} command={command} busy={busy} label="Group by" groupings={GROUPINGS} />
       {tab.table?.columns.some((column) => column.name === "retained_size") ? (
         <RetainedControls tab={tab} busy={busy} />
       ) : null}

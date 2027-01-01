@@ -1197,6 +1197,8 @@ HISTOGRAM_OPS = [
     ([(1, "7")], None),
     ([(0, "no.such.Class")], None),
 ]
+DOMINATOR_GROUPINGS = {"by_class": "BY_CLASS", "by_class_loader": "BY_CLASSLOADER",
+                       "by_package": "BY_PACKAGE"}
 TREE_OPS = [
     ([(1, ">100")], 2),
     ([(2, "100..10000")], 1),
@@ -1204,6 +1206,134 @@ TREE_OPS = [
     ([(3, ">1%")], 1),
     ([(3, "!..0.01")], 2),
 ]
+
+
+def diff_dominator_groups(dump):
+    """[(command, MAT, ours)]: `run dominator_tree` grouped by class, class
+    loader and package has MAT's top level. MAT's headless mode writes only that
+    level. Under a class are, by class, what MAT says its objects dominate;
+    under loaders and packages every top dominator is found once, and every
+    group counts what is under it."""
+    rows = []
+    top = {}
+    for row in csv_rows(mat_query(dump, "dominator_tree")):
+        name, address = re.match(r"([\s\S]+?) @ (0x[0-9a-f]+)", row[0]).groups()
+        top[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(row[1]), int(row[2]))
+    by_name = {}
+    for address, (name, _, _) in top.items():
+        kind = "java.lang.Class" if name.startswith("class ") else name
+        by_name.setdefault(kind, []).append(address)
+
+    def key(grouping, name):
+        if grouping != "by_class_loader":
+            return java_name(name)
+        address = re.search(r"@ (0x[0-9a-fA-F]+)", name)
+        return int(address[1], 16) if address else 0
+
+    def ours(grouping, path=()):
+        lines = our_rows(dump, ["dominator_tree", "-" + grouping], expand=path)
+        return [line.split(" | ") for line in lines]
+
+    def sums(lines):
+        return tuple(sum(int(line[i]) for line in lines) for i in (2, 3, 4))
+
+    for grouping, mat_flag in DOMINATOR_GROUPINGS.items():
+        mat = csv_rows(mat_query(dump, f"dominator_tree -groupBy {mat_flag}"))
+        # MAT's rows of a class loader are each one byte short of their
+        # objects' sizes: its rows add up to less than its own heap size.
+        short = 1 if grouping == "by_class_loader" else 0
+        first = ours(grouping)
+        actual = sorted((key(grouping, n), int(o), int(s), int(r)) for _, n, o, s, r, _ in first)
+        # Where a loader's objects have no shallow size at all (class objects
+        # without statics), MAT writes the loader's own size instead.
+        empty = {k for k, _, shallow, _ in actual if shallow == 0} if short else set()
+
+        def shallow_of(loader, written):
+            if loader not in empty:
+                return written + short
+            own = csv_rows(mat_query(
+                dump, f'oql "SELECT x.@usedHeapSize FROM OBJECTS {hex(loader)} x"'))
+            return 0 if int(own[0][0]) == written else written + short
+
+        expected = sorted((key(grouping, n), int(o), shallow_of(key(grouping, n), int(s)),
+                           int(r) + short) for n, o, s, r, *_ in mat)
+        if expected != actual:
+            rows.append((f"{grouping} rows", sorted(set(expected) - set(actual))[:5],
+                         sorted(set(actual) - set(expected))[:5]))
+        sizes = [int(line[4]) for line in first]
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{grouping} order", "largest retained first", sizes[:5]))
+        mat = csv_rows(mat_query(dump, f"dominator_tree -groupBy {mat_flag}",
+                                 options=["-filter=#1=>1", "-sort_column=#1"]))
+        kept = [line.split(" | ") for line in our_rows(
+            dump, ["dominator_tree", "-" + grouping], filters=["objects=>1"], sort="objects")]
+        if [int(r[1]) for r in mat] != [int(r[2]) for r in kept]:
+            rows.append((f"{grouping} filtered and sorted", mat[:5], kept[:5]))
+
+    # Loaders and packages: walk the whole tree of groups while it is small,
+    # and else the largest groups.
+    for grouping in ("by_class_loader", "by_package"):
+        waiting = [((), "", ours(grouping))]
+        opened, found, whole = 0, {}, True
+        while waiting and opened < GROUPS_OPENED:
+            path, above, lines = waiting.pop(0)
+            for number, line in enumerate(lines[:GROUPS_OPENED], 1):
+                address, name = line[0], line[1]
+                if address != "null":
+                    at = int(address, 16)
+                    found[at] = found.get(at, 0) + 1
+                    described = top.get(at, ("",))[0].removeprefix("class ")
+                    got = (int(line[3]), int(line[4]))
+                    if top.get(at, (None, None, None))[1:] != got or (
+                            grouping == "by_package" and java_name(described) != java_name(name)) or (
+                            grouping == "by_class_loader" and java_name(name) != above):
+                        rows.append((f"{grouping} object under {path}", top.get(at), line))
+                    continue
+                if len(path) > 12 or opened >= GROUPS_OPENED:
+                    whole = False
+                    continue
+                opened += 1
+                below = ours(grouping, path + (number,))
+                if sums(below) != tuple(int(v) for v in line[2:5]):
+                    rows.append((f"{grouping} sums of {name}", line[2:5], sums(below)))
+                sizes = [int(r[4]) for r in below]
+                if sizes != sorted(sizes, reverse=True):
+                    rows.append((f"{grouping} order under {name}", "largest retained first", sizes[:5]))
+                waiting.append((path + (number,), java_name(name), below))
+            whole &= len(lines) <= GROUPS_OPENED
+        whole &= not waiting
+        if whole and (sorted(found) != sorted(top) or set(found.values()) - {1}):
+            rows.append((f"{grouping} objects", len(top), (len(found), sum(found.values()))))
+
+    # By class: the levels under the largest classes that MAT can be asked of.
+    level = ours("by_class")
+    asked = 0
+    for number, line in enumerate(level[:40], 1):
+        members = by_name.get(line[1]) or by_name.get(java_name(line[1]))
+        if not members or len(members) > 2000 or int(line[4]) == int(line[3]):
+            continue
+        asked += 1
+        if asked > 4:
+            break
+        addresses = ", ".join(hex(a) for a in members)
+        select = f"SELECT OBJECTS dominators(s) FROM OBJECTS {addresses} s"
+        found = {int(r[0]): (int(r[1]), int(r[2])) for r in csv_rows(mat_query(
+            dump, "oql \"SELECT x.@objectAddress, x.@usedHeapSize, x.@retainedHeapSize "
+            f"FROM OBJECTS ( {select} ) x\""))}
+        below = ours("by_class", (number,))
+        want = (len(found), sum(v[0] for v in found.values()), sum(v[1] for v in found.values()))
+        if sums(below) != want:
+            rows.append((f"by_class under {line[1]}", want, sums(below)))
+        theirs = parse_histogram(mat_query(dump, f"histogram {select}"))
+        # MAT's histogram counts a class object under java.lang.Class too.
+        expected = sorted((java_name(n), v[0], v[1]) for n, v in theirs.items() if v[0])
+        actual = {}
+        for _, name, objects, shallow, _, _ in below:
+            before = actual.get(java_name(name), (0, 0))
+            actual[java_name(name)] = (before[0] + int(objects), before[1] + int(shallow))
+        if expected != sorted((n, *v) for n, v in actual.items()):
+            rows.append((f"by_class classes under {line[1]}", expected[:5], sorted(actual.items())[:5]))
+    return rows
 
 
 def diff_overview(dump):
@@ -1958,6 +2088,7 @@ def compare_dump(source, dump, show):
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
+        ("grouped dominator tree", None if no_graph else diff_dominator_groups(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),

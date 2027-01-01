@@ -5,9 +5,24 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-14, P2-15, P2-16
+**Next three rows:** P2-15, P2-16, P2-17
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-14 done (dominator tree, grouped)
+- registry.rs: `dominator_tree` rows are `Body::Objects` (made when read), groups
+  are `RowOf::Dominators`; grouped columns are `GROUPED_TREE_COLUMNS`. Code that
+  orders or sums object rows goes by column name.
+- P2-15 (`show_dominator_tree`): same query body with another top set in
+  `run_query_on` (drop members dominated by a member, largest retained first);
+  the UI's T key and menu come from the registry, `isDominators` in
+  Histogram.tsx must take the name too.
+- UI: a tree with address and class columns draws one "Object" column.
+- Checks: target/p2-14/diff.sh, diffk.sh (10 minutes each),
+  `flock ../heavy.lock bash target/p2-14/all.sh` (all 21 browser tests; build
+  ui, mnemosyne-cli and mnemosyne-web first: `cargo build --release
+  --manifest-path tauri/session-ops/Cargo.toml --target-dir tauri/target --bin
+  mnemosyne-web`), target/p2-14/time.py (1 GB dump).
 
 ## P2-13 done (inspector)
 - core/src/query/inspect.rs: `object_info`, rows named object, class, ... value;

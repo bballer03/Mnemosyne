@@ -20,7 +20,7 @@ import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
-import { HistogramBar, isHistogram } from "./Histogram";
+import { DominatorBar, HistogramBar, isDominators, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
@@ -181,12 +181,13 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
 type ResultProps = {
   tab: Tab;
   /** Set for a histogram: the used heap its rows are parts of. */
+  dominators?: boolean;
   histogram?: { heap: number | undefined };
   onMenu: (at: At) => void;
   onQuery: (query: string) => void;
 };
 
-function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
+function Result({ tab, histogram, dominators, onMenu, onQuery }: ResultProps) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -204,8 +205,15 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
       onMenu={onMenu}
       onQuery={onQuery}
       share={histogram && { of: "shallow_size", whole: histogram.heap }}
-      defaultSort={histogram && { column: "shallow_size", descending: true }}
-      unfiltered={histogram && ["class"]}
+      defaultSort={
+        histogram
+          ? { column: "shallow_size", descending: true }
+          : dominators
+            ? { column: "retained_size", descending: true }
+            : undefined
+      }
+      // The class filter of both is in the toolbar.
+      unfiltered={histogram || dominators ? ["class"] : undefined}
     />
   );
 }
@@ -262,6 +270,7 @@ export function Workbench() {
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
   const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
+  const dominators = isDominators(recent.find((run) => run.id === activeId));
 
   useEffect(() => {
     reset(artifact);
@@ -400,6 +409,8 @@ export function Workbench() {
             <History at={history} onOpenChange={setHistory} />
             {tab && histogram ? (
               <HistogramBar tab={tab} command={histogram} busy={busy} />
+            ) : tab && dominators ? (
+              <DominatorBar tab={tab} command={dominators} busy={busy} />
             ) : (
               <span className="wb-muted">{tab?.title}</span>
             )}
@@ -420,6 +431,7 @@ export function Workbench() {
               <Result
                 tab={tab}
                 histogram={histogram && { heap: heap && Number(heap.used_heap) }}
+                dominators={dominators !== undefined}
                 onMenu={openRowMenu}
                 onQuery={runOnSelection}
               />
