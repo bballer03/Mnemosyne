@@ -46,6 +46,10 @@ REPO = Path(__file__).resolve().parents[2]
 MAT = Path(os.environ.get("MAT_HOME", REPO.parent / "mat-app")) / "ParseHeapDump.sh"
 BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"))
 
+# MAT refuses to start with an older Java than this.
+MAT_JAVA = 21
+JVMS = Path("/usr/lib/jvm")
+
 MAT_CACHE = REPO / "target/parity-mat"
 # In MAT's log when an OQL query has no rows. It writes no table then.
 NO_ROWS = "OQLQuery$OQLTextResult"
@@ -1585,9 +1589,31 @@ def mat_class_sets(dump, classes):
     return sizes
 
 
-def run(command, log):
+def java_version(java):
+    """The major version of a `java` program, 0 if there is none."""
+    try:
+        text = subprocess.run([str(java), "-version"], capture_output=True, text=True).stderr
+    except OSError:
+        return 0
+    version = re.search(r'version "(\d+)', text)
+    return int(version[1]) if version else 0
+
+
+@functools.cache
+def mat_env():
+    """The environment to start MAT in: its launcher takes the first java on PATH, so
+    an installed one that is new enough goes first when that one is too old."""
+    if java_version("java") >= MAT_JAVA:
+        return None
+    for java in sorted(JVMS.glob("*/bin/java")):
+        if java_version(java) >= MAT_JAVA:
+            return {**os.environ, "PATH": f"{java.parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+    return None  # MAT then says itself which version it needs.
+
+
+def run(command, log, env=None):
     with open(log, "w") as out:
-        status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT).returncode
+        status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, env=env).returncode
     # On stderr with a file of several heaps; the checks read what comes on stdout.
     text = Path(log).read_text(errors="surrogateescape")
     if "note: the file holds " in text:
@@ -1725,7 +1751,7 @@ def ask_mat_report_as_is(dump, report, count):
     run([str(MAT), mat_dump(home.resolve()), *KEEP_MAT, "-data",
          str(home.resolve() / "workspace"), "-unzip",
          *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several else []),
-         str(xml)], home / "mat.log")
+         str(xml)], home / "mat.log", mat_env())
     pages = {int(re.match(r"c(\d+)_", p.name)[1]): p.read_text()
              for p in home.glob("*_sets/pages/c*.csv")}
     if len(pages) != count:
@@ -1745,7 +1771,7 @@ def run_mat(home, command, options, pattern, several_snapshots):
     run([str(MAT), mat_dump(home), *KEEP_MAT, "-data", str(home / "workspace"),
          f"-command={command}", *options, "-unzip",
          *([f"-snapshot_identifier={FIRST_SNAPSHOT}"] if several_snapshots else []),
-         "org.eclipse.mat.api:query"], home / "mat.log")
+         "org.eclipse.mat.api:query"], home / "mat.log", mat_env())
     pages = [p for p in home.glob(pattern) if p.is_file()]
     log = (home / "mat.log").read_text()
     return pages[0].read_text() if len(pages) == 1 else None, log
