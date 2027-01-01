@@ -40,7 +40,7 @@ def mat_pages(d, dump, command):
         d.run([str(d.MAT), d.mat_dump(resolved), *d.KEEP_MAT, "-data",
                str(resolved / "workspace"), f"-command={command}", "-format=txt", "-unzip",
                *([f"-snapshot_identifier={d.FIRST_SNAPSHOT}"] if several else []),
-               "org.eclipse.mat.api:query"], home / "mat.log")
+               "org.eclipse.mat.api:query"], home / "mat.log", d.mat_env())
         pages = []
         for page in resolved.glob("*_Query/pages/*.txt"):
             name = re.fullmatch(r"(.*?)(\d+)", page.stem)

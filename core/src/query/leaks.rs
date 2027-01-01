@@ -471,6 +471,7 @@ pub(crate) fn table<S: Snapshot>(
                 of: RowOf::Section(Arc::new(Section {
                     what,
                     set: ObjectSet::new(suspect.members),
+                    rows: Vec::new(),
                 })),
             }
         })

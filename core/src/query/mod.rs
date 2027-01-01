@@ -1,3 +1,4 @@
+mod consumers;
 mod executor;
 mod leaks;
 mod overview;

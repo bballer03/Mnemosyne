@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
+- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +561,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
+## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -576,9 +576,11 @@ selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview`,
 `run_biggest_objects`, `run_find_leaks` or `run_big_drops_in_dominator_tree`, required for
 `run_list_objects` and `run_show_retained_set`); the query's flags as booleans
 (`retained` takes the objects' retained set; `min_retained_size` adds that
-column to a histogram: the size each row retains at least); `row` (list the objects that
+column to a histogram: the size each row retains at least; `run_top_consumers`
+takes one of `by_class`, `by_class_loader` and `by_package`, and `threshold`, a
+whole percent, default 1); `row` (list the objects that
 row N of the result stands for); `sort` and `filter` (below); `offset`
-(default 0) and `limit` (default 100, at most 100000; read more with `offset`); `expand` (trees only, that is `run_dominator_tree` and a grouped histogram: show the level under a row, one row
+(default 0) and `limit` (default 100, at most 100000; read more with `offset`); `expand` (trees only, that is `run_dominator_tree`, a grouped histogram and `run_top_consumers` with `by_package`: show the level under a row, one row
 number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
 parameter is an error.
 

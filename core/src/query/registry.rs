@@ -10,6 +10,7 @@ use std::sync::Arc;
 use regex::Regex;
 use serde::Serialize;
 
+use super::consumers::{self, Consumers};
 use super::{execute_query_statement, leaks, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
@@ -124,9 +125,10 @@ const MIN_RETAINED_SIZE: &str = "min_retained_size";
 const BY_SUPERCLASS: &str = "by_superclass";
 const BY_CLASS_LOADER: &str = "by_class_loader";
 const BY_PACKAGE: &str = "by_package";
+const BY_CLASS: &str = "by_class";
 
-/// The flags that make a histogram a tree of groups and classes.
-const GROUPINGS: [&str; 3] = [BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
+/// The flags that say what rows are grouped by.
+const GROUPINGS: [&str; 4] = [BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE, BY_CLASS];
 
 /// What the bootstrap loader, which is no object, is called.
 const BOOTSTRAP: &str = "<bootstrap>";
@@ -147,6 +149,45 @@ const RETAINED_FLAG: FlagSpec = flag(
     RETAINED,
     "take the retained set: the objects and all they alone keep alive",
 );
+
+const TOP_CONSUMERS: &str = "top_consumers";
+const CONSUMER_FLAGS: &[FlagSpec] = &[
+    flag(BY_CLASS, "add up the biggest objects by class"),
+    flag(
+        BY_CLASS_LOADER,
+        "add up the biggest objects by the loader of their class",
+    ),
+    flag(
+        BY_PACKAGE,
+        "a tree of packages with what their objects retain",
+    ),
+    FlagSpec {
+        name: THRESHOLD,
+        help: "list what retains more than this percent of the total (default 1)",
+        value: FlagValue::Number,
+    },
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+];
+
+/// The columns of `top_consumers` by class and by class loader. Each of the top
+/// dominators is counted in one row.
+const CONSUMER_GROUP_COLUMNS: &[Column] = &[
+    column("name", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+];
+
+const PACKAGE_COLUMNS: &[Column] = &[
+    column("package", ColumnKind::Text, false),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+    column("top_dominators", ColumnKind::Count, true),
+];
 
 /// The flags that change which objects the values stand for.
 const SET_FLAGS: &[FlagSpec] = &[
@@ -272,6 +313,16 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: dominator_tree,
     },
     QuerySpec {
+        name: TOP_CONSUMERS,
+        category: "Leaks",
+        help: "List what retains the most: objects, classes, class loaders or packages",
+        flags: CONSUMER_FLAGS,
+        objects: Objects::Optional,
+        columns: TREE_COLUMNS,
+        tree: false,
+        rows: top_consumers,
+    },
+    QuerySpec {
         name: "find_leaks",
         category: "Leaks",
         help: "List the leak suspects: what retains most of the heap and where it piles up",
@@ -365,6 +416,8 @@ pub(super) enum RowOf {
 pub(super) struct Section {
     pub what: String,
     pub set: ObjectSet,
+    /// The rows under it in a tree.
+    pub rows: Vec<Row>,
 }
 
 /// A row of a grouped histogram with rows under it.
@@ -806,6 +859,7 @@ impl QueryTable {
             dominator,
             threshold: None,
             skip: None,
+            part: None,
         };
         let rows = match &row.of {
             &RowOf::Object(parent) => {
@@ -813,7 +867,8 @@ impl QueryTable {
             }
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Node(_, rows) => rows.to_vec(),
-            RowOf::Class(_) | RowOf::Section(_) => Vec::new(),
+            RowOf::Section(section) => section.rows.clone(),
+            RowOf::Class(_) => Vec::new(),
         };
         Ok(QueryTable {
             query: self.query,
@@ -838,6 +893,7 @@ impl QueryTable {
             }
             RowOf::Group(group) => !group.rows.is_empty(),
             RowOf::Node(_, rows) => !rows.is_empty(),
+            RowOf::Section(section) => !section.rows.is_empty(),
             _ => false,
         }
     }
@@ -942,6 +998,7 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
         dominator,
         threshold: None,
         skip: None,
+        part: None,
     };
     QueryTable {
         query: "list_objects",
@@ -1102,20 +1159,34 @@ pub fn run_query_on(
         dominator,
         threshold,
         skip,
+        part: groupings.first().copied(),
     };
     let mut columns = query.columns;
+    if query.name == TOP_CONSUMERS {
+        columns = match source.part {
+            Some(BY_PACKAGE) => PACKAGE_COLUMNS,
+            Some(_) => CONSUMER_GROUP_COLUMNS,
+            None => columns,
+        };
+    }
     let mut rows = (query.rows)(&source, input.as_ref());
     if flags.contains(MIN_RETAINED_SIZE) {
         columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
         source.add_min_retained_sizes(&mut rows, input.as_ref());
     }
-    if let Some(&grouping) = groupings.first() {
+    // `top_consumers` makes its groups itself; only its packages are a tree.
+    let tree = if query.name == TOP_CONSUMERS {
+        source.part == Some(BY_PACKAGE)
+    } else if let Some(&grouping) = groupings.first() {
         rows = source.group(rows, grouping);
-    }
+        true
+    } else {
+        query.tree
+    };
     Ok(QueryTable {
         query: query.name,
         columns,
-        tree: query.tree || !groupings.is_empty(),
+        tree,
         rows,
         input,
     })
@@ -1243,6 +1314,7 @@ trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn list_objects(&self, input: &ObjectSet) -> Vec<Row>;
     fn dominator_tree(&self) -> Vec<Row>;
+    fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn find_leaks(&self) -> Vec<Row>;
     fn big_drops(&self) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
@@ -1256,6 +1328,8 @@ struct Source<'a, S> {
     threshold: Option<u32>,
     /// `-skip`, if given.
     skip: Option<Regex>,
+    /// The grouping flag, if one is given.
+    part: Option<&'a str>,
 }
 
 fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
@@ -1268,6 +1342,10 @@ fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
 
 fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.dominator_tree()
+}
+
+fn top_consumers(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
+    source.top_consumers(input)
 }
 
 fn find_leaks(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
@@ -1284,6 +1362,18 @@ fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
 
 fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.biggest_objects()
+}
+
+/// What the class loader at `id` is called: 0 is the bootstrap loader.
+pub(super) fn loader_name(snapshot: &impl Snapshot, id: u64) -> String {
+    match snapshot.number_of(id).filter(|_| id != 0) {
+        Some(number) => {
+            let class = snapshot.class_name(snapshot.class_of(number));
+            format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
+        }
+        None if id == 0 => BOOTSTRAP.to_string(),
+        None => format!("<unknown> @ 0x{id:08X}"),
+    }
 }
 
 /// A row that stands for no object.
@@ -1373,14 +1463,7 @@ impl<S: Snapshot> Source<'_, S> {
         let mut rows: Vec<Row> = loaders
             .into_iter()
             .map(|(id, classes)| {
-                let name = match self.snapshot.number_of(id).filter(|_| id != 0) {
-                    Some(number) => {
-                        let class = self.snapshot.class_name(self.snapshot.class_of(number));
-                        format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
-                    }
-                    None if id == 0 => BOOTSTRAP.to_string(),
-                    None => format!("<unknown> @ 0x{id:08X}"),
-                };
+                let name = loader_name(self.snapshot, id);
                 let what = format!("instances of the classes defined by {name}");
                 group_row(name, what, None, classes)
             })
@@ -1540,6 +1623,28 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 
     fn dominator_tree(&self) -> Vec<Row> {
         self.dominator_level(VIRTUAL_ROOT_ID)
+    }
+
+    fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row> {
+        let percent = self.threshold.unwrap_or(consumers::THRESHOLD);
+        let found = Consumers::new(self.snapshot, self.dominator, input, percent);
+        match self.part {
+            Some(BY_CLASS) => found.by_class(),
+            Some(BY_CLASS_LOADER) => found.by_class_loader(),
+            Some(BY_PACKAGE) => found.by_package(),
+            _ => {
+                let ids = self.snapshot.object_ids().0;
+                found
+                    .objects()
+                    .map(|number| {
+                        let mut row = self.object_row(number, ids[number as usize]);
+                        let retained = found.retained(number);
+                        row.cells.push(CellValue::Share(retained, found.total));
+                        row
+                    })
+                    .collect()
+            }
+        }
     }
 
     fn find_leaks(&self) -> Vec<Row> {
