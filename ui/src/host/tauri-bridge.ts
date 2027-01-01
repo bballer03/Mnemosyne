@@ -278,6 +278,10 @@ export async function injectHostBridges(): Promise<boolean> {
       }
       return result.data;
     },
+    calculateRetained: (resultId, rows, precise) =>
+      invokeOperation("query", (context) =>
+        call("calculate_retained", { input: { resultId, rows, precise, context } }),
+      ),
     closeQueryResult: (resultId) => call("close_query_result", { resultId }),
   };
 

@@ -288,7 +288,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 352px;
+  flex: 0 1 352px;
+  min-width: 140px;
   height: 30px;
   box-sizing: border-box;
   padding: 0 10px;
@@ -375,3 +376,15 @@
 .wb-overview li span { display: block; font-weight: 500; }
 .wb-overview li span { font-weight: 400; }
 .wb .wb-overview .wb-link { margin: 0; }
+
+/* The retained controls sit with the units at the right of the histogram toolbar. */
+.wb .wb-retained { display: flex; gap: 14px; margin-left: auto; white-space: nowrap; color: var(--mut); }
+.wb .wb-retained + .wb-end { margin-left: 0; }
+.wb .wb-retained button:last-child { color: var(--acc); }
+.wb .wb-retained button:disabled, .wb .wb-calculate:disabled { opacity: 0.5; }
+.wb .wb-groups { white-space: nowrap; }
+.wb .wb-table .wb-calculate { margin: 0; font: inherit; }
+.wb-toolbar { white-space: nowrap; }
+/* A histogram has five columns: the class gives room to the numbers' filters. */
+.wb-table:has(col[data-column="heap_share"]) col[data-column="class"] { width: 34%; }
+.wb-table col[data-column="heap_share"] { width: 180px; }

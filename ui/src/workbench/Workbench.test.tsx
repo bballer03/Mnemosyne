@@ -89,6 +89,7 @@ function fakeHost() {
       asked.push(input);
       return answer.rows!(input);
     },
+    calculateRetained: async () => [],
     closeQueryResult: async (resultId) => void closed.push(resultId),
   };
   window.__MNEMOSYNE_QUERY_BRIDGE__ = bridge;

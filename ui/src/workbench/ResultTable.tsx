@@ -10,7 +10,7 @@ import {
 import { cellText, columnLabel, count, NOT_AVAILABLE, sizeCell, sharePercent } from "./format";
 import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
 import type { At } from "./Menu";
-import { useWorkbenchStore, type Tab } from "./store";
+import { isBusy, useWorkbenchStore, type Tab } from "./store";
 import {
   CHUNK,
   keyOf,
@@ -129,9 +129,14 @@ function useView(table: Table, count: number) {
   return { box, measure, reveal, first, start, end, above, below };
 }
 
-function ShareValue({ value, whole }: { value: QueryCell; whole: number | undefined }) {
+function ShareValue({ value, whole, atLeast }: { value: QueryCell; whole: number | undefined; atLeast?: boolean }) {
   if (whole === undefined || typeof value !== "number") return <i>{NOT_AVAILABLE}</i>;
-  return <ResultValue column={SHARE_COLUMN} value={[value, whole]} />;
+  if (!atLeast) return <ResultValue column={SHARE_COLUMN} value={[value, whole]} />;
+  return (
+    <>
+      <b style={{ width: sharePercent([value, whole]) }} />≥ {cellText(SHARE_COLUMN, [value, whole])}
+    </>
+  );
 }
 
 const SHARE_COLUMN: QueryColumn = { name: "heap_share", type: "share" };
@@ -240,6 +245,27 @@ export const LETTERS: Record<string, string> = {
   r: "show_retained_set",
 };
 
+/** The paths of the rows in view, for "Calculate" in the toolbar. */
+export const inView: { paths: number[][] } = { paths: [] };
+
+/** A size that may be a lower bound, or not yet worked out. */
+function Retained({ value, atLeast, onAsk, busy }: { value: QueryCell; atLeast?: boolean; onAsk: () => void; busy: boolean }) {
+  if (typeof value === "number") return <>{atLeast ? "≥ " : ""}{sizeCell(value)}</>;
+  return (
+    <button
+      type="button"
+      className="wb-link wb-calculate"
+      disabled={busy}
+      onClick={(event) => {
+        event.stopPropagation();
+        onAsk();
+      }}
+    >
+      Calculate
+    </button>
+  );
+}
+
 /** A last column the host does not send: each row's part of the used heap. */
 export type Share = { of: string; whole: number | undefined };
 
@@ -267,17 +293,31 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const shown: Item[] = [];
   for (let at = start; at < end; at += 1) shown.push(lines.at(at));
   const selected = new Set(tab.selected.map((row) => row.key));
+  const busy = useWorkbenchStore(isBusy);
+  const retained = table.columns.findIndex((column) => column.name === "retained_size");
   const change = (next: (now: Table) => Table) => changeTable(table.resultId, next);
   const columns = table.columns;
 
+  function ask(path: number[]) {
+    // A button in a selected row asks for all the selected rows.
+    const paths = selected.has(keyOf(path)) ? tab.selected.map((row) => row.path) : [path];
+    void useWorkbenchStore.getState().calculate(tab.id, paths);
+  }
+
   // Fetch what is in view and not held yet.
   useEffect(() => {
+    inView.paths = shown.flatMap((item) => (item.kind === "row" ? [item.path] : []));
     for (const item of shown) {
       if (item.kind === "loading") loadRows(table, item.level, item.at, change);
     }
   });
 
-  const picked = (path: number[], cells: QueryCell[]): Selected => ({ key: keyOf(path), path, cells });
+  const picked = (path: number[], { cells, atLeast }: { cells: QueryCell[]; atLeast?: boolean }): Selected => ({
+    key: keyOf(path),
+    path,
+    cells,
+    atLeast,
+  });
 
   /** The rows from line `from` to line `to`, in that order. */
   async function range(from: number, to: number): Promise<Selected[] | undefined> {
@@ -293,13 +333,13 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     if (!table.tree && held.some((item) => item.kind === "loading")) {
       try {
         const page = await queryBridge()!.getQueryRows(rowsInput(table, table, [], low, length));
-        rows = page.rows.map((row) => picked([row.id], row.cells));
+        rows = page.rows.map((row) => picked([row.id], row));
       } catch (error) {
         setRangeError(message(error));
         return undefined;
       }
     } else {
-      rows = held.flatMap((item) => (item.kind === "row" ? [picked(item.path, item.row.cells)] : []));
+      rows = held.flatMap((item) => (item.kind === "row" ? [picked(item.path, item.row)] : []));
     }
     return from <= to ? rows : rows.reverse();
   }
@@ -359,7 +399,13 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       }
     }
     const rows = [...tab.selected].sort((a, b) => (shownAt.get(a.key) ?? 0) - (shownAt.get(b.key) ?? 0));
-    const text = [columns.map(columnLabel), ...rows.map((row) => columns.map((column, n) => cellText(column, row.cells[n]!)))]
+    const text = [columns.map(columnLabel), ...rows.map((row) =>
+        columns.map((column, n) => {
+          // A size not worked out is left empty.
+          if (n === retained) return row.cells[n] === null ? "" : `${row.atLeast ? "≥ " : ""}${sizeCell(Number(row.cells[n]))}`;
+          return cellText(column, row.cells[n]!);
+        }),
+      )]
       .map((cells) => cells.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
       .join("\n");
     try {
@@ -489,11 +535,11 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         key={key}
         aria-selected={selected.has(key)}
         aria-level={table.tree ? item.depth + 1 : undefined}
-        onClick={(event) => void choose(event, at, picked(item.path, item.row.cells))}
+        onClick={(event) => void choose(event, at, picked(item.path, item.row))}
         onContextMenu={(event) => {
           event.preventDefault();
           // A row outside the selection is selected in its place.
-          if (!selected.has(key)) select(tab.id, [picked(item.path, item.row.cells)]);
+          if (!selected.has(key)) select(tab.id, [picked(item.path, item.row)]);
           onMenu({ x: event.clientX, y: event.clientY });
         }}
       >
@@ -518,6 +564,8 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                 )}
                 <ResultValue column={column} value={item.row.cells[n]!} />
               </span>
+            ) : n === retained ? (
+              <Retained value={item.row.cells[n]!} atLeast={item.row.atLeast} busy={busy} onAsk={() => ask(item.path)} />
             ) : (
               <ResultValue column={column} value={item.row.cells[n]!} />
             )}
@@ -525,7 +573,12 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         ))}
         {share ? (
           <td data-column="heap_share">
-            <ShareValue value={item.row.cells[columns.findIndex((column) => column.name === share.of)]!} whole={share.whole} />
+            {/* By retained size once it is there, by shallow size until then. */}
+            <ShareValue
+              value={item.row.cells[retained] ?? item.row.cells[columns.findIndex((column) => column.name === share.of)]!}
+              atLeast={typeof item.row.cells[retained] === "number" && item.row.atLeast}
+              whole={share.whole}
+            />
           </td>
         ) : null}
       </tr>

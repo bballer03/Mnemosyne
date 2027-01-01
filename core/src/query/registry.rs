@@ -157,6 +157,22 @@ const HISTOGRAM_MIN_RETAINED_COLUMNS: &[Column] = &[
     column("min_retained_size", ColumnKind::Bytes, false),
 ];
 
+/// A histogram whose retained sizes are worked out row by row, when asked for.
+const HISTOGRAM_RETAINED_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
+/// What the objects behind a row keep alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retained {
+    pub bytes: u64,
+    /// A quick lower bound, not the size of the retained set.
+    pub at_least: bool,
+}
+
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 
@@ -292,6 +308,9 @@ struct Group {
     what: String,
     /// The class whose own objects the row counts besides its rows'.
     own: Option<ClassId>,
+    /// Set for a class loader's row: its retained size counts the loader, if it
+    /// is an object, and its classes' class objects, besides their instances.
+    loader: Option<Option<u32>>,
     rows: Vec<Row>,
 }
 
@@ -343,7 +362,12 @@ fn group_row(name: String, what: String, own: Option<Row>, mut rows: Vec<Row>) -
             CellValue::Int(objects),
             CellValue::Int(bytes),
         ],
-        of: RowOf::Group(Arc::new(Group { what, own, rows })),
+        of: RowOf::Group(Arc::new(Group {
+            what,
+            own,
+            loader: None,
+            rows,
+        })),
     }
 }
 
@@ -707,6 +731,105 @@ impl QueryTable {
             .collect();
         ordering.sort(&mut order, &self.rows);
         Ok(order)
+    }
+
+    /// Give a class histogram a `retained_size` column, its cells empty until
+    /// [`Self::retained`] fills them. Any other table stays as it is.
+    pub fn add_retained_column(&mut self) {
+        if self.columns != HISTOGRAM_COLUMNS && self.columns != HISTOGRAM_RETAINED_COLUMNS {
+            return;
+        }
+        self.columns = HISTOGRAM_RETAINED_COLUMNS;
+        for row in &mut self.rows {
+            row.cells.resize(self.columns.len(), CellValue::Null);
+        }
+    }
+
+    /// Whether the table has the column [`Self::add_retained_column`] gives.
+    pub fn takes_retained(&self) -> bool {
+        self.columns == HISTOGRAM_RETAINED_COLUMNS
+    }
+
+    /// The retained size of the objects of each of `rows`, by place in the
+    /// table. `precise` measures each retained set; else class rows have the
+    /// estimate of `-min_retained_size` and a group the same of its objects.
+    pub fn retained(
+        &self,
+        rows: &[usize],
+        precise: bool,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Result<Vec<Retained>, String> {
+        let source = Source {
+            snapshot,
+            dominator,
+        };
+        let row = |at: usize| {
+            self.rows
+                .get(at)
+                .ok_or_else(|| format!("no row {at}: there are {}", self.rows.len()))
+        };
+        let mut sizes = vec![None; rows.len()];
+        if !precise {
+            // One walk of the dominator tree serves all the class rows.
+            let (mut places, mut classes) = (Vec::new(), Vec::new());
+            for (place, &at) in rows.iter().enumerate() {
+                if matches!(row(at)?.of, RowOf::Class(_)) {
+                    let mut copy = row(at)?.clone();
+                    copy.cells.truncate(HISTOGRAM_COLUMNS.len());
+                    places.push(place);
+                    classes.push(copy);
+                }
+            }
+            source.add_min_retained_sizes(&mut classes, self.input.as_ref());
+            for (place, class) in places.into_iter().zip(classes) {
+                if let [_, CellValue::Int(objects), _, CellValue::Int(bytes)] = class.cells[..] {
+                    sizes[place] = Some(Retained {
+                        bytes: bytes as u64,
+                        // Of the whole heap, the class object is counted too.
+                        at_least: self.input.is_none() || objects > 1,
+                    });
+                }
+            }
+        }
+        let others = rows.iter().zip(sizes).map(|(&at, size)| {
+            if let Some(size) = size {
+                return Ok(size);
+            }
+            let mut set = self.objects_of(snapshot, [row(at)?]);
+            // Of the whole heap, a class counts its class object too, and a class
+            // loader its classes' and itself, as MAT's retained sizes do.
+            if self.input.is_none() {
+                let (classes, loader) = match &row(at)?.of {
+                    RowOf::Class(_) => (classes_under(row(at)?), None),
+                    RowOf::Group(group) => match group.loader {
+                        Some(loader) => (classes_under(row(at)?), loader),
+                        None => (HashSet::new(), None),
+                    },
+                    RowOf::Object(_) => (HashSet::new(), None),
+                };
+                let objects = classes.iter().filter_map(|&id| snapshot.number_of(id));
+                set = ObjectSet::new(set.0.into_iter().chain(objects).chain(loader).collect());
+            }
+            Ok(if precise {
+                let retained = retained_set(snapshot, &set.0);
+                Retained {
+                    bytes: retained
+                        .iter()
+                        .map(|&number| snapshot.shallow_size(number))
+                        .sum(),
+                    at_least: false,
+                }
+            } else {
+                let member = |number| set.0.binary_search(&number).is_ok();
+                Retained {
+                    bytes: dominator
+                        .min_retained_sizes(1, |number| [member(number).then_some(0), None])[0],
+                    at_least: set.0.len() > 1,
+                }
+            })
+        });
+        others.collect()
     }
 
     /// The rows under `row` of a tree, not arranged.
@@ -1159,6 +1282,7 @@ fn plain_row(what: &str, cells: Vec<CellValue>) -> Row {
         of: RowOf::Group(Arc::new(Group {
             what: what.to_string(),
             own: None,
+            loader: None,
             rows: Vec::new(),
         })),
     }
@@ -1248,7 +1372,13 @@ impl<S: Snapshot> Source<'_, S> {
                     None => format!("<unknown> @ 0x{id:08X}"),
                 };
                 let what = format!("instances of the classes defined by {name}");
-                group_row(name, what, None, classes)
+                let mut row = group_row(name, what, None, classes);
+                if let RowOf::Group(group) = &mut row.of {
+                    if let Some(group) = Arc::get_mut(group) {
+                        group.loader = Some(self.snapshot.number_of(id).filter(|_| id != 0));
+                    }
+                }
+                row
             })
             .collect();
         largest_first(&mut rows);

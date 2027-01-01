@@ -3,13 +3,14 @@ import { create } from "zustand";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
-import { queryBridge, type QueryCell, type SelectedRows } from "./query-client";
+import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows } from "./query-client";
 import {
   CHUNK,
   message,
   newTable,
   rearranged,
   rowsInput,
+  withRetained,
   type Arrange,
   type Selected,
   type Table,
@@ -69,6 +70,10 @@ type WorkbenchState = {
   visits: string[];
   at: number;
   facts?: HeapFacts;
+  /** Retained sizes are measured, not estimated. */
+  exact: boolean;
+  /** The retained sizes being worked out now: rows done, of how many. */
+  calculating?: { done: number; of: number; stopped?: boolean };
   /** Column widths the user set, by column name. */
   widths: Record<string, number>;
   reset: (heap: unknown) => void;
@@ -91,7 +96,17 @@ type WorkbenchState = {
   /** Sort and filter anew. `column` is the box that says why it cannot be done. */
   arrange: (id: string, arrange: Arrange, column: string) => Promise<void>;
   resize: (column: string, width: number) => void;
+  toggleExact: () => void;
+  /** Work out the retained size of the rows at `paths` of a tab. */
+  calculate: (id: string, paths: number[][]) => Promise<void>;
+  /** Ask for no more rows; the one being worked on is cancelled apart. */
+  stopCalculating: () => void;
 };
+
+/** One query or calculation runs at a time. */
+export function isBusy({ tabs, calculating }: Pick<WorkbenchState, "tabs" | "calculating">): boolean {
+  return calculating !== undefined || runningTab(tabs) !== undefined;
+}
 
 export function runningTab(tabs: Tab[]): Tab | undefined {
   return tabs.find((tab) => tab.status === "running");
@@ -164,6 +179,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     heap: undefined,
     ...fresh(),
     widths: {},
+    exact: false,
+    toggleExact: () => set({ exact: !get().exact }),
+    stopCalculating: () => {
+      const { calculating } = get();
+      if (calculating) set({ calculating: { ...calculating, stopped: true } });
+    },
+    calculate: async (id, paths) => {
+      const bridge = queryBridge();
+      const { heap, exact, tabs } = get();
+      const resultId = tabs.find((tab) => tab.id === id)?.table?.resultId;
+      if (!bridge || !resultId || paths.length === 0 || isBusy(get())) return;
+      set({ calculating: { done: 0, of: paths.length } });
+      // Each measured size is a walk of the heap, so they are asked one by one
+      // and shown as they come. One walk estimates them all.
+      const batches = exact ? paths.map((path) => [path]) : [paths];
+      const write = (change: Partial<Table> | undefined, found: RetainedRow[]) =>
+        set({
+          tabs: get().tabs.map((tab) => {
+            if (tab.table?.resultId !== resultId) return tab;
+            const written = withRetained(tab.table, tab.selected, found);
+            return { ...tab, table: { ...written.table, ...change }, selected: written.selected };
+          }),
+        });
+      try {
+        for (const batch of batches) {
+          const now = get().calculating;
+          if (!now || now.stopped || get().heap !== heap) break;
+          const found = await bridge.calculateRetained(resultId, batch, exact);
+          write(undefined, found);
+          set({ calculating: { ...get().calculating!, done: now.done + batch.length } });
+        }
+      } catch (error) {
+        if (outcome(error).status !== "cancelled") write({ loadError: message(error) }, []);
+      }
+      set({ calculating: undefined });
+      // Sorted or filtered by these sizes, the rows are now to be arranged anew.
+      const table = get().tabs.find((tab) => tab.table?.resultId === resultId)?.table;
+      if (table && (table.sort?.column === "retained_size" || "retained_size" in table.filters)) {
+        await get().arrange(id, { sort: table.sort, filters: table.filters }, "retained_size");
+      }
+    },
     reset: (heap) => {
       if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined });
     },
@@ -216,7 +272,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         return;
       }
       // One query at a time: the progress and Cancel belong to one operation.
-      if (!bridge || runningTab(tabs)) return;
+      if (!bridge || isBusy(get())) return;
       const tab: Tab = { id, title, status: "running", selected: [] };
       set({
         tabs: open ? tabs.map((other) => (other.id === id ? tab : other)) : [...tabs, tab],

@@ -5,9 +5,21 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-09, P2-10, P2-11
+**Next three rows:** P2-26, P2-10, P2-11
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-09 done (retained size of histogram rows)
+- `calculate_retained` host operation; `calculate` in store.ts; Histogram.tsx has
+  "Retained: estimate|exact" and "Calculate shown|N selected".
+- The host's histograms have a `retained_size` column `run` has not.
+- MAT keeps computed retained sizes in its index folder: ask it for estimates
+  on a fresh one (target/p2-08/mat_rows.py does).
+- Browser test 17: `-t "retained sizes on request"`, RETAINED_SCREENSHOT. All
+  seventeen: `flock ../heavy.lock bash target/p2-08/all.sh`.
+- The session tests were broken since P2-07 (they took `histogram` to be the
+  first query); fixed here. Run them when session-ops or the registry changes.
+- Do P2-26 before P2-10: object lists of big dumps need it.
 
 ## P2-08 done (histogram screen)
 - ui/src/workbench/Histogram.tsx (toolbar); `regroup` in store.ts; ResultTable

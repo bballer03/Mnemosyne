@@ -12,7 +12,8 @@ use std::{
 
 use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::query::{
-    run_query_on, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Row, QUERIES,
+    run_query_on, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Retained, Row,
+    QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -104,6 +105,35 @@ pub struct QueryResult {
     levels: HashMap<Vec<usize>, QueryTable>,
     /// The rows each level shows, in order, by path.
     orders: HashMap<Vec<usize>, Vec<u32>>,
+    /// The retained sizes worked out, by row path.
+    retained: HashMap<Vec<usize>, Retained>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedInput {
+    pub result_id: String,
+    /// The path of each row.
+    pub rows: Vec<Vec<usize>>,
+    /// Measure each retained set instead of the quick lower bound.
+    #[serde(default)]
+    pub precise: bool,
+    pub context: Option<OperationContext>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedRow {
+    pub path: Vec<usize>,
+    pub bytes: u64,
+    pub at_least: bool,
+}
+
+/// Put a size into the row at place `at`; only a histogram has the column.
+fn write_retained(table: &mut QueryTable, at: usize, size: Retained) {
+    if let Some(cell) = table.rows[at].cells.last_mut() {
+        *cell = CellValue::Int(size.bytes as i64);
+    }
 }
 
 /// The sort and filters of a request, as `run` takes them.
@@ -185,6 +215,9 @@ pub struct QueryRow {
     pub id: u32,
     pub cells: Vec<Value>,
     pub has_children: bool,
+    /// The row's retained size is a lower bound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -262,11 +295,14 @@ impl QueryResult {
             }
             None => None,
         };
+        let mut base = run_query_on(&input.command, given, graph, dominator)?;
+        base.add_retained_column();
         let mut result = Self {
-            base: run_query_on(&input.command, given, graph, dominator)?,
+            base,
             arrange: Arrange::default(),
             levels: HashMap::new(),
             orders: HashMap::new(),
+            retained: HashMap::new(),
         };
         let id = Uuid::new_v4().to_string();
         let page = result.rows(
@@ -305,7 +341,13 @@ impl QueryResult {
             }
             let parent = self.level(&here[..depth - 1]);
             let row = row_of(parent, here[depth - 1])?;
-            let level = parent.below(row, graph, dominator)?;
+            let mut level = parent.below(row, graph, dominator)?;
+            level.add_retained_column();
+            for (row, &size) in &self.retained {
+                if row.split_last().is_some_and(|(_, above)| above == here) {
+                    write_retained(&mut level, row[depth], size);
+                }
+            }
             self.levels.insert(here.to_vec(), level);
         }
         Ok(())
@@ -360,6 +402,10 @@ impl QueryResult {
                 .map(|at| (*at, row(at)))
                 .map(|(id, row)| QueryRow {
                     id,
+                    at_least: self
+                        .retained
+                        .get(&[path, &[id as usize]].concat())
+                        .is_some_and(|size| size.at_least),
                     cells: row.cells.iter().map(cell).collect(),
                     has_children: table.has_children(graph, dominator, row),
                 })
@@ -367,6 +413,86 @@ impl QueryResult {
             more,
             note: graph.heap_note(),
         })
+    }
+
+    /// The retained sizes of the rows at `paths`, computing those not held.
+    /// A measured size is never replaced by an estimate. [`Self::keep_retained`]
+    /// keeps them, once the work is known not to have been cancelled.
+    pub(crate) fn retained(
+        &mut self,
+        paths: &[Vec<usize>],
+        precise: bool,
+        graph: &ObjectGraph,
+        dominator: &DominatorTree,
+    ) -> Result<Vec<RetainedRow>, String> {
+        self.open_all(paths, graph, dominator)?;
+        if !self.base.takes_retained() {
+            return Err("this result has no retained size to calculate".to_string());
+        }
+        let held = |path: &Vec<usize>| {
+            self.retained
+                .get(path)
+                .copied()
+                .filter(|size| !precise || !size.at_least)
+        };
+        let mut wanted: HashMap<&[usize], Vec<&Vec<usize>>> = HashMap::new();
+        let mut sizes = HashMap::new();
+        for path in paths {
+            match held(path) {
+                Some(size) => {
+                    sizes.insert(path, size);
+                }
+                None => wanted
+                    .entry(&path[..path.len() - 1])
+                    .or_default()
+                    .push(path),
+            }
+        }
+        for (above, mut rows) in wanted {
+            rows.sort_unstable();
+            rows.dedup();
+            let ids: Vec<usize> = rows.iter().map(|path| path[above.len()]).collect();
+            let computed = self
+                .level(above)
+                .retained(&ids, precise, graph, dominator)?;
+            sizes.extend(rows.into_iter().zip(computed));
+        }
+        Ok(paths
+            .iter()
+            .map(|path| {
+                let size = sizes[path];
+                RetainedRow {
+                    path: path.clone(),
+                    bytes: size.bytes,
+                    at_least: size.at_least,
+                }
+            })
+            .collect())
+    }
+
+    /// Keep computed sizes, in the rows too so that they sort and filter. The
+    /// order shown stays until a sort or filter is asked for again.
+    pub(crate) fn keep_retained(&mut self, rows: &[RetainedRow]) {
+        for row in rows {
+            let Some((&at, above)) = row.path.split_last() else {
+                continue;
+            };
+            let size = Retained {
+                bytes: row.bytes,
+                at_least: row.at_least,
+            };
+            self.retained.insert(row.path.clone(), size);
+            let arrange = &self.arrange;
+            let mut uses = arrange.sort.iter().chain(&arrange.filters);
+            if uses.any(|words| words.starts_with("retained_size")) {
+                self.orders.clear();
+            }
+            let level = self.levels.get_mut(above);
+            let level = level.or_else(|| above.is_empty().then_some(&mut self.base));
+            if let Some(level) = level {
+                write_retained(level, at, size);
+            }
+        }
     }
 
     /// Work out the levels that hold the rows at `paths`.
@@ -497,10 +623,14 @@ mod tests {
         let (state, ..) = loaded();
         let listed = call(&state, "list_queries", json!({})).unwrap();
         assert_eq!(listed.as_array().unwrap().len(), QUERIES.len());
-        assert_eq!(listed[0]["name"], "histogram");
-        assert_eq!(listed[0]["objects"], "optional");
-        assert_eq!(listed[0]["tree"], true);
-        assert!(listed[0]["flags"].as_array().unwrap().len() > 3);
+        let queries = listed.as_array().unwrap();
+        let histogram = queries
+            .iter()
+            .find(|query| query["name"] == "histogram")
+            .unwrap();
+        assert_eq!(histogram["objects"], "optional");
+        assert_eq!(histogram["tree"], true);
+        assert!(histogram["flags"].as_array().unwrap().len() > 3);
     }
 
     #[test]
@@ -508,6 +638,7 @@ mod tests {
         let (state, graph, dominator) = loaded();
         let first = run(&state, json!({ "command": ["histogram"], "limit": 1 })).unwrap();
         let mut table = run_query(&words(&["histogram"]), &graph, &dominator).unwrap();
+        table.add_retained_column();
         assert_eq!(cells(&first), expected(&table)[..1]);
         assert_eq!(first["totalRows"], table.rows.len());
         assert_eq!(first["totals"], Value::Object(sums(table.totals())));
@@ -649,5 +780,41 @@ mod tests {
             .unwrap_err();
         assert!(error.starts_with("operation_cancelled"), "{error}");
         assert!(state.queries.is_empty());
+    }
+
+    #[test]
+    fn retained_sizes_are_kept_with_the_result_and_sort_it() {
+        let (state, _, _) = loaded();
+        let page = run(&state, json!({ "command": ["histogram"] })).unwrap();
+        let id = page["resultId"].clone();
+        assert!(page["rows"][0]["cells"][3].is_null());
+        let calculate = |rows: Value, precise: bool| {
+            let input =
+                json!({ "resultId": id, "rows": rows, "precise": precise, "context": context() });
+            call(&state, "calculate_retained", json!({ "input": input }))
+                .map(|envelope| envelope["data"].clone())
+        };
+
+        let first = page["rows"][0]["id"].clone();
+        let estimate = calculate(json!([[first]]), false).unwrap();
+        assert_eq!(estimate[0]["atLeast"], true);
+        let exact = calculate(json!([[first]]), true).unwrap();
+        assert_eq!(exact[0]["atLeast"], false);
+        assert!(exact[0]["bytes"].as_u64() >= estimate[0]["bytes"].as_u64());
+        // A measured size is not replaced by an estimate.
+        assert_eq!(calculate(json!([[first]]), false).unwrap(), exact);
+
+        let sorted = rows(
+            &state,
+            json!({ "resultId": id, "sort": "retained_size:desc" }),
+        )
+        .unwrap();
+        assert_eq!(sorted["rows"][0]["id"], first);
+        assert_eq!(sorted["rows"][0]["cells"][3], exact[0]["bytes"]);
+        assert!(sorted["rows"][1]["cells"][3].is_null());
+        assert!(calculate(json!([[99_999]]), false).is_err());
+        let listed = run(&state, json!({ "command": ["dominator_tree"] })).unwrap();
+        let input = json!({ "resultId": listed["resultId"], "rows": [[0]], "context": context() });
+        assert!(call(&state, "calculate_retained", json!({ "input": input })).is_err());
     }
 }

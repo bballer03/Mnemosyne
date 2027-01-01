@@ -52,6 +52,11 @@ pub async fn dispatch(
         "list_queries" => json(host::list_queries()),
         "run_query" => json(host::run_query(arg(args, "input")?, events, state)?),
         "get_query_rows" => json(host::get_query_rows(arg(args, "input")?, events, state)?),
+        "calculate_retained" => json(host::calculate_retained(
+            arg(args, "input")?,
+            events,
+            state,
+        )?),
         "get_query_selection" => json(host::get_query_selection(arg(args, "input")?, state)?),
         "close_query_result" => json(host::close_query_result(arg(args, "resultId")?, state)?),
         "regroup_histogram" => json(host::regroup_histogram(arg(args, "groupBy")?, state).await?),

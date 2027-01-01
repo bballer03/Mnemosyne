@@ -56,6 +56,7 @@ fn main() {
             commands::list_queries,
             commands::run_query,
             commands::get_query_rows,
+            commands::calculate_retained,
             commands::get_query_selection,
             commands::close_query_result,
             commands::regroup_histogram,

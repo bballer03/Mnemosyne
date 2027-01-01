@@ -493,9 +493,11 @@ type QueryPage = {
   rows: { id: number; cells: unknown[]; hasChildren: boolean }[];
 };
 
+/** A histogram from the host has a retained column `run` has not, empty until asked for. */
 function written(page: QueryPage): string[] {
   return page.rows.map((row) =>
     row.cells
+      .filter((cell) => cell !== null)
       .map((cell, at) => {
         if (page.columns[at].type !== "share") return String(cell);
         const [part, whole] = cell as [number, number];
@@ -1471,9 +1473,10 @@ test("the histogram groups its classes, filters them and shows each row's share 
     const texts = () =>
       rows.evaluateAll((all) =>
         all.map((row) =>
-          [...row.querySelectorAll("td")].map(
-            (cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!,
-          ),
+          [...row.querySelectorAll("td")]
+            // The retained column is test 17's.
+            .filter((cell) => !cell.querySelector(".wb-calculate"))
+            .map((cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!),
         ),
       );
     const USED_HEAP = 5_653_648;
@@ -1568,6 +1571,148 @@ test("the histogram groups its classes, filters them and shows each row's share 
     await group("Package");
     await shows([cells("byte[]", 10_325, 3_857_160)]);
     expect((await tabs()).at(-1)).toBe("Histogram byte[] by package");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the histogram works out retained sizes on request, as an estimate or exactly", async () => {
+  const { MNEMOSYNE_CLI, RETAINED_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    // Every size the host gave. `held` keeps the next request waiting.
+    const given: { bytes: number; atLeast: boolean }[] = [];
+    let asked = 0;
+    let held = Promise.resolve();
+    await page.route("**/invoke/calculate_retained", async (route) => {
+      asked += 1;
+      await held;
+      const response = await route.fetch();
+      const body = await response.text();
+      // The local server answers in JSON lines: progress, then `ok` or `error`.
+      given.push(...(JSON.parse(body.trim().split("\n").at(-1)!).ok?.data ?? []));
+      await route.fulfill({ response, body });
+    });
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (RETAINED_SCREENSHOT) await page.screenshot({ path: resolve(RETAINED_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    /** The class and retained cells of each row in the page. */
+    const retained = () =>
+      rows.evaluateAll((all) =>
+        all.map((row) => [row.querySelector(".wb-class")!.getAttribute("title")!, row.children[3]!.textContent!]),
+      );
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    const apply = async (pattern: string, shown: number) => {
+      await filter.fill(pattern);
+      await filter.press("Enter");
+      await page.waitForFunction((count) => document.querySelectorAll("tbody tr[aria-selected]").length === count, shown);
+    };
+    const until = async (count: number) => {
+      for (let tries = 0; given.length < count && tries < 300; tries += 1) await Bun.sleep(50);
+      await page.locator(".wb-running").waitFor({ state: "detached" });
+      expect(given.length).toBe(count);
+    };
+
+    await apply("^(byte\\[\\]|java\\.lang\\.String|DumpSet\\$Value|DumpSet\\$Leaf)$", 4);
+    const names = (await retained()).map(([name]) => name!);
+    expect(names).toEqual(["byte[]", "java.lang.String", "DumpSet$Value", "DumpSet$Leaf"]);
+    expect((await retained()).map(([, size]) => size)).toEqual(["Calculate", "Calculate", "Calculate", "Calculate"]);
+
+    // The estimate: one walk, MAT's numbers and those of `-min_retained_size`.
+    await page.getByRole("button", { name: "Calculate shown" }).click();
+    await until(4);
+    const estimates = [3_857_160, 3_611_360, 172_992, 361_632];
+    expect(given.map((size) => size.bytes)).toEqual(estimates);
+    const told = cliRows(["--limit", "100000", "histogram", "-min_retained_size"]).map((line) => line.split(" | "));
+    expect(names.map((name) => Number(told.find((row) => row[0] === name)![3]))).toEqual(estimates);
+    expect((await retained()).map(([, size]) => size)).toEqual(estimates.map((bytes) => `≥ ${sizeCell(bytes)}`));
+    expect(await rows.first().locator("td").last().innerText()).toBe(`≥ ${sharePercent([3_857_160, 5_653_648]).toFixed(1)}%`);
+    await shot("-estimate");
+
+    // Exact replaces the estimate, and equals the retained set of the CLI.
+    given.length = 0;
+    await page.getByRole("button", { name: "Retained: estimate" }).click();
+    await page.getByRole("button", { name: "Calculate shown" }).click();
+    await until(4);
+    // A class row counts its class object too, as MAT's does.
+    const measured = names.map((name) =>
+      cliRows(["--limit", "100000", "show_retained_set", name, "-include_class_instance"]).reduce(
+        (sum, line) => sum + Number(line.split(" | ")[2]),
+        0,
+      ),
+    );
+    expect(given.map((size) => size.bytes)).toEqual(measured);
+    expect(given.map((size) => size.atLeast)).toEqual([false, false, false, false]);
+    expect((await retained()).map(([, size]) => size)).toEqual(measured.map((bytes) => sizeCell(bytes)));
+    await shot("-exact");
+
+    // Sorting uses the sizes, largest first.
+    await page.locator("thead").getByRole("button", { name: "Retained" }).click();
+    await page.locator('th[data-column="retained_size"][aria-sort="descending"]').waitFor();
+    const order = names.map((name, at) => ({ name, bytes: measured[at]! })).sort((a, b) => b.bytes - a.bytes);
+    await page.waitForFunction(
+      (third) => document.querySelectorAll("tbody tr[aria-selected] .wb-class")[2]?.getAttribute("title") === third,
+      order[2]!.name,
+    );
+    expect((await retained()).map(([name]) => name)).toEqual(order.map((row) => row.name));
+
+    // A cell's button asks for its row alone; with rows selected, for those.
+    await page.locator("thead").getByRole("button", { name: "Retained" }).click();
+    await page.locator('th[data-column="retained_size"][aria-sort="ascending"]').waitFor();
+    await apply("^DumpSet\\$(Node|Empty)$", 2);
+    given.length = 0;
+    await rows.first().getByRole("button", { name: "Calculate" }).click();
+    await until(1);
+    expect(await rows.getByRole("button", { name: "Calculate" }).count()).toBe(1);
+    await rows.first().click();
+    await rows.nth(1).click({ modifiers: ["Shift"] });
+    expect(await page.getByRole("button", { name: "Calculate 2 selected" }).count()).toBe(1);
+
+    // A group is measured as the objects under it.
+    await filter.fill("");
+    await filter.press("Enter");
+    await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Package" }).click();
+    await apply("^java$", 1);
+    given.length = 0;
+    await rows.first().getByRole("button", { name: "Calculate" }).click();
+    await until(1);
+    const group = cliRows(["--limit", "100000", "show_retained_set", "java\\..*"]);
+    expect(given[0]!.bytes).toBe(group.reduce((sum, line) => sum + Number(line.split(" | ")[2]), 0));
+
+    // Cancel stops after the row being measured: no other row is asked for.
+    await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Class", exact: true }).click();
+    await filter.fill("");
+    await filter.press("Enter");
+    await apply("^java\\.util\\.HashMap(\\$Node)?$", 2);
+    asked = 0;
+    let release = () => {};
+    held = new Promise<void>((done) => (release = done));
+    await page.getByRole("button", { name: /^Calculate (shown|2 selected)$/ }).click();
+    await page.getByText("Calculating retained size, 0 of 2").waitFor();
+    await shot("-running");
+    await page.locator(".wb-running").getByRole("button", { name: "Cancel" }).click();
+    release();
+    await page.locator(".wb-running").waitFor({ state: "detached" });
+    expect(asked).toBe(1);
+    expect(await page.getByRole("alert").count()).toBe(0);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

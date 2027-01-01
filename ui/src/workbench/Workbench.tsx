@@ -22,7 +22,7 @@ import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
 import { HistogramBar, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
-import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
+import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
@@ -70,6 +70,7 @@ function selectedRows(tab: Tab | undefined) {
 }
 
 async function cancelRunning() {
+  useWorkbenchStore.getState().stopCalculating();
   const store = useInvestigationStore.getState();
   const active = store.activeOperation;
   if (!active || !store.requestOperationCancellation(active)) return;
@@ -84,7 +85,8 @@ async function cancelRunning() {
 function RunningStatus() {
   const operation = useInvestigationStore((state) => state.activeOperation);
   const tab = useWorkbenchStore((state) => runningTab(state.tabs));
-  if (!tab) return null;
+  const calculating = useWorkbenchStore((state) => state.calculating);
+  if (!tab && !calculating) return null;
 
   const percent =
     operation && !operation.indeterminate && operation.total
@@ -92,8 +94,9 @@ function RunningStatus() {
       : "";
   return (
     <span className="wb-running">
-      {operation?.status === "cancelling" ? "Cancelling" : "Running"} {tab.title}
-      {percent}
+      {calculating
+        ? `${calculating.stopped ? "Cancelling" : "Calculating"} retained size, ${count(calculating.done)} of ${count(calculating.of)}`
+        : `${operation?.status === "cancelling" ? "Cancelling" : "Running"} ${tab!.title}${percent}`}
       <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancelRunning()}>
         Cancel
       </button>
@@ -120,10 +123,10 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
   const history = useWorkbenchStore((state) => state.history);
   const tabs = useWorkbenchStore((state) => state.tabs);
   const closed = useWorkbenchStore((state) => state.closed);
+  const busy = useWorkbenchStore(isBusy);
   const back = useWorkbenchStore((state) => visitAt(state, -1) !== undefined);
   const forward = useWorkbenchStore((state) => visitAt(state, 1) !== undefined);
   const { go, reopen } = useWorkbenchStore.getState();
-  const busy = runningTab(tabs) !== undefined;
 
   return (
     <div className="wb-history">
@@ -226,7 +229,7 @@ export function Workbench() {
   // The row menu belongs to the tab it was opened on.
   const [rowMenu, setRowMenu] = useState<At & { id: string }>();
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
-  const busy = runningTab(tabs) !== undefined;
+  const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
 
   useEffect(() => {

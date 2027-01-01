@@ -3,7 +3,14 @@
  * filtered, and the rows of a tree that are open. The host does the sorting,
  * filtering and summing over all rows.
  */
-import { queryBridge, type QueryCell, type QueryPage, type QueryRow, type RowsInput } from "./query-client";
+import {
+  queryBridge,
+  type QueryCell,
+  type QueryPage,
+  type QueryRow,
+  type RetainedRow,
+  type RowsInput,
+} from "./query-client";
 
 export const CHUNK = 200;
 /** A tree level lists this many rows, and this many more on each request. */
@@ -38,7 +45,7 @@ export type Table = Arrange & {
   loadError?: string;
 };
 
-export type Selected = { key: string; path: number[]; cells: QueryCell[] };
+export type Selected = { key: string; path: number[]; cells: QueryCell[]; atLeast?: boolean };
 
 export const keyOf = (path: number[]) => path.join(".");
 
@@ -190,4 +197,33 @@ export function rearranged(table: Table, arrange: Arrange, page: QueryPage): Tab
     filterError: undefined,
     loadError: undefined,
   };
+}
+
+/** `cells` with the retained size `found` for their row. */
+function withSize(columns: Table["columns"], cells: QueryCell[], found: RetainedRow): QueryCell[] {
+  return cells.map((cell, at) => (columns[at]!.name === "retained_size" ? found.bytes : cell));
+}
+
+/** The table and its selected rows with the retained sizes `found` written in. */
+export function withRetained(table: Table, selected: Selected[], found: RetainedRow[]) {
+  const byKey = new Map(found.map((row) => [keyOf(row.path), row]));
+  const written = <Row extends { cells: QueryCell[]; atLeast?: boolean }>(row: Row, key: string): Row => {
+    const size = byKey.get(key);
+    return size ? { ...row, cells: withSize(table.columns, row.cells, size), atLeast: size.atLeast } : row;
+  };
+  const levels = Object.fromEntries(
+    Object.entries(table.levels).map(([above, level]) => [
+      above,
+      {
+        ...level,
+        chunks: Object.fromEntries(
+          Object.entries(level.chunks).map(([chunk, rows]) => [
+            chunk,
+            rows.map((row) => written(row, above ? `${above}.${row.id}` : String(row.id))),
+          ]),
+        ),
+      },
+    ]),
+  );
+  return { table: { ...table, levels }, selected: selected.map((row) => written(row, row.key)) };
 }

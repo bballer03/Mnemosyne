@@ -1,5 +1,6 @@
 /** The toolbar of a histogram: what it is grouped by, and the class filter (P2-08). */
-import { columnLabel } from "./format";
+import { columnLabel, count } from "./format";
+import { inView } from "./ResultTable";
 import { GROUPINGS, useWorkbenchStore, type Run, type Tab } from "./store";
 
 /** The words of a run that is a histogram. */
@@ -39,6 +40,32 @@ function ClassFilter({ tab }: { tab: Tab }) {
   );
 }
 
+/** Estimate or exact, and one button for the selected rows or all in view. */
+function RetainedControls({ tab, busy }: { tab: Tab; busy: boolean }) {
+  const exact = useWorkbenchStore((state) => state.exact);
+  const { toggleExact, calculate } = useWorkbenchStore.getState();
+  const selected = tab.selected.length;
+  return (
+    <div className="wb-retained">
+      <button
+        type="button"
+        title="Estimate: a quick lower bound. Exact: measure each row's retained set."
+        disabled={busy}
+        onClick={toggleExact}
+      >
+        Retained: {exact ? "exact" : "estimate"}
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void calculate(tab.id, selected ? tab.selected.map((row) => row.path) : inView.paths)}
+      >
+        Calculate {selected ? `${count(selected)} selected` : "shown"}
+      </button>
+    </div>
+  );
+}
+
 export function HistogramBar({ tab, command, busy }: { tab: Tab; command: string[]; busy: boolean }) {
   const { regroup } = useWorkbenchStore.getState();
   const grouped = GROUPINGS.find((grouping) => grouping.flag && command.includes(grouping.flag))?.flag;
@@ -59,6 +86,9 @@ export function HistogramBar({ tab, command, busy }: { tab: Tab; command: string
         ))}
       </div>
       {tab.table ? <ClassFilter key={tab.table.resultId} tab={tab} /> : null}
+      {tab.table?.columns.some((column) => column.name === "retained_size") ? (
+        <RetainedControls tab={tab} busy={busy} />
+      ) : null}
     </>
   );
 }
