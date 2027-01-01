@@ -106,7 +106,14 @@ pub(super) fn search(
         }
         let number = reached[at].0;
         let mut referrers: Vec<u32> = snapshot.incoming_numbers(number).collect();
-        referrers.sort_unstable();
+        // Where the object is a class, its instances come before the other
+        // referrers, as in MAT; then the order of the dump's addresses.
+        referrers.sort_unstable_by_key(|&referrer| {
+            (
+                snapshot.class_of(referrer) != ids[number as usize],
+                referrer,
+            )
+        });
         if !excluded.is_empty() {
             referrers.retain(|&referrer| !skips(snapshot, referrer, number, excluded, &locals));
         }

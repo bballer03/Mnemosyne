@@ -1,13 +1,24 @@
 STATE: RUN
-NEXT: BUILD phase=2
+NEXT: BUILD phase=2 HARD
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-17, P2-18, P2-19
+**Next three rows:** P2-19, P2-20, P2-21
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-17, P2-18 done (paths to GC roots)
+- core/src/query/paths.rs: the search, -excludes, -numberOfPaths. A result's
+  rows are `RowOf::Path`; `QueryTable.paths` says how many. links.rs
+  `each_reference` names every reference (also "<Java Local>" of a thread).
+- P2-19 (merged paths): design/Paths.png lower panel; -excludes parsing is
+  `path_options` and `excluded_classes` in registry.rs, presets in
+  ui/src/workbench/paths.ts (`PRESETS`, `PathChoices` in RowMenu.tsx).
+- MAT's tree text opens the first branch only (diff.py `mat_path_rows`).
+- Checks: target/p2-17/diff.sh, all.sh (25 browser tests, heavy.lock), cmp.py
+  (single targets against MAT), time.py.
 
 ## P2-16 done (immediate dominators)
 - `FlagSpec.value`: an argument with a value (`-skip`); the dialog draws a text

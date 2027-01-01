@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
-import { firstRun, openPaths, PATHS, withPaths } from "./paths";
+import { firstRun, openPaths, PATHS, pathsTitle, withPaths } from "./paths";
 import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows } from "./query-client";
 import {
   CHUNK,
@@ -105,7 +105,9 @@ type WorkbenchState = {
   /** Show a tab's query grouped another way, in the tab's place. */
   regroup: (id: string, flag: string | undefined) => void;
   /** Find one path more to the GC roots, in the tab that has them. */
-  nextPath: (id: string) => Promise<void>;
+  nextPath: (id: string) => Promise<unknown>;
+  /** Search a tab's paths again under other exclusions, in its place. */
+  exclude: (id: string, excludes: string[]) => Promise<string | undefined>;
   /** Drop the tab of a run that gave nothing, and go back to the tab before. */
   discard: (id: string) => void;
   activate: (id: string) => void;
@@ -168,16 +170,20 @@ const TITLE_CHARS = 48;
 /** The query, then what it ran on: class names without their packages. */
 function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
-  const words = args.filter((word, at) => word !== "-numberOfPaths" && args[at - 1] !== "-numberOfPaths").map((word) => {
+  const own = query === PATHS ? pathsTitle(args) : args;
+  const words = own.map((word) => {
     if (word === "-inbound") return "incoming";
     if (word === "-skip") return "skip";
     if (word === "") return "nothing";
+    if (word.startsWith("(")) return word;
     const grouping = groupingOf(word);
     if (grouping) return `by ${grouping.label.toLowerCase()}`;
     return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
   });
   const title = [sentenceCase(query!), ...on, ...words].join(" ");
-  return title.length > TITLE_CHARS ? `${title.slice(0, TITLE_CHARS)}…` : title;
+  // Paths say which references they leave out, at the end.
+  const room = query === PATHS ? TITLE_CHARS + 24 : TITLE_CHARS;
+  return title.length > room ? `${title.slice(0, room)}…` : title;
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
@@ -198,6 +204,67 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     visits: [OVERVIEW],
     at: 0,
   });
+
+  /**
+   * The paths of a tab searched again: for one more, or with `excludes` (the
+   * `-excludes` arguments of the run) for the first under other exclusions.
+   */
+  const repath = async (id: string, excludes?: string[]) => {
+    const bridge = queryBridge();
+    const { heap, tabs, history } = get();
+    const before = tabs.find((tab) => tab.id === id);
+    const run = history.find((other) => other.id === id);
+    const table = before?.table;
+    // The object by its address: the rows it was chosen from may be gone.
+    const address = table?.levels[""]?.chunks[0]?.[0]?.subject;
+    if (!bridge || !before || !run || !table?.paths || !address || isBusy(get())) return;
+    const kept = run.command.flatMap((word, at) => (word === "-excludes" ? [word, run.command[at + 1]!] : []));
+    const words = [PATHS, address, ...(excludes ?? kept)];
+    const command = withPaths(words, excludes ? 1 : table.paths.count + 1);
+    const tab: Tab = { ...before, status: "running" };
+    const put = (next: Tab) => set({ tabs: get().tabs.map((other) => (other === tab ? next : other)) });
+    set({ tabs: tabs.map((other) => (other === before ? tab : other)) });
+    let resultId: string | undefined;
+    try {
+      const page = await bridge.runQuery(command);
+      resultId = page.resultId;
+      // Under other exclusions these are other paths, so nothing stays shut.
+      const paths = await openPaths(bridge, newTable(page), excludes ? undefined : table);
+      if (get().heap !== heap || !get().tabs.includes(tab)) {
+        release(resultId);
+        return;
+      }
+      release(table.resultId);
+      const done = { ...before, table: paths.table, selected: paths.selected ? [paths.selected] : before.selected };
+      if (!excludes) {
+        put(done);
+        return;
+      }
+      // Another run, so the tab has its name; the words that ran the old one open it again.
+      runs += 1;
+      const next = `${command.join(" ")} ${runs}`;
+      // The tab is named by the object, whatever it was first run on.
+      const name = String(paths.table.levels[""]!.chunks[0]![0]!.cells[1]);
+      const title = titleOf(
+        command.filter((word) => word !== address),
+        { resultId: "", rows: [], subject: name.slice(name.lastIndexOf(".") + 1) },
+      );
+      const renamed = (other: string) => (other === id ? next : other);
+      put({ ...done, id: next, title });
+      set({
+        history: get().history.map((other) => (other.id === id ? { id: next, title, command } : other)),
+        visits: get().visits.map(renamed),
+        activeId: renamed(get().activeId),
+      });
+    } catch (error) {
+      if (resultId) release(resultId);
+      // The paths found already stay; a failure is said beside them.
+      const ended = outcome(error);
+      // A failed change of exclusions is the dialog's to say.
+      put(ended.error && !excludes ? { ...before, table: { ...table, loadError: ended.error } } : before);
+      return ended.error;
+    }
+  };
 
   return {
     heap: undefined,
@@ -389,38 +456,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       set({ tabs });
       get().close(id);
     },
-    nextPath: async (id) => {
-      const bridge = queryBridge();
-      const { heap, tabs, history } = get();
-      const before = tabs.find((tab) => tab.id === id);
-      const run = history.find((other) => other.id === id);
-      const table = before?.table;
-      // The object by its address: the rows it was chosen from may be gone.
-      const address = table?.levels[""]?.chunks[0]?.[0]?.subject;
-      if (!bridge || !before || !run || !table?.paths || !address || isBusy(get())) return;
-      const excludes = run.command.flatMap((word, at) => (word === "-excludes" ? [word, run.command[at + 1]!] : []));
-      const command = withPaths([PATHS, address, ...excludes], table.paths.count + 1);
-      const tab: Tab = { ...before, status: "running" };
-      const put = (next: Tab) => set({ tabs: get().tabs.map((other) => (other === tab ? next : other)) });
-      set({ tabs: tabs.map((other) => (other === before ? tab : other)) });
-      let resultId: string | undefined;
-      try {
-        const page = await bridge.runQuery(command);
-        resultId = page.resultId;
-        const paths = await openPaths(bridge, newTable(page), table);
-        if (get().heap !== heap || !get().tabs.includes(tab)) {
-          release(resultId);
-          return;
-        }
-        release(table.resultId);
-        put({ ...before, table: paths.table, selected: paths.selected ? [paths.selected] : before.selected });
-      } catch (error) {
-        if (resultId) release(resultId);
-        // The paths found already stay; a failure is said beside them.
-        const ended = outcome(error);
-        put(ended.error ? { ...before, table: { ...table, loadError: ended.error } } : before);
-      }
-    },
+    nextPath: (id) => repath(id),
+    exclude: (id, excludes) => repath(id, excludes),
     discard: (id) => {
       const { visits, at, tabs } = get();
       const before = visits[at - 1];

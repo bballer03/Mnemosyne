@@ -121,7 +121,10 @@ export function Palette(props: PaletteProps) {
     help: query.help,
     run: () => start(query, onRows ? selection!.from : undefined),
   });
-  const matching = queries.filter((query) => plain(query.name).includes(typed));
+  // By the command's name, or by the one shown where that differs.
+  const matching = queries.filter((query) =>
+    [query.name, sentenceCase(query.name)].some((name) => plain(name).includes(typed)),
+  );
 
   // What starts with 0x is an address, and nothing else is looked for.
   const address = /^0x/i.test(text.trim()) ? text.trim().toLowerCase() : undefined;
@@ -258,6 +261,8 @@ export function Palette(props: PaletteProps) {
 }
 
 export type Asked = {
+  /** The tab of paths to GC roots that the run takes the place of. */
+  replaces?: string;
   query: QueryInfo;
   from?: From;
   /** Objects the selected rows stand for, and what the field calls them. */

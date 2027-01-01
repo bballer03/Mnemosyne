@@ -432,3 +432,5 @@
 .wb-paths { display: flex; align-items: center; gap: 18px; padding: 12px; border-top: 1px solid var(--line); color: var(--mut); }
 .wb .wb-paths button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--tx); }
 .wb .wb-paths button:disabled { opacity: 0.5; }
+.wb .wb-submenu { width: 290px; }
+.wb .wb-paths button.wb-link { margin-left: -14px; padding: 0; border: 0; color: var(--acc); }

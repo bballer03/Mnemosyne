@@ -12,6 +12,10 @@ of GC root is also said of the object asked about; MAT says it of path ends
 only. (d) A run from a row or the palette starts with one path; `run` and MCP
 default to 30, as MAT does. (e) Object lists and paths now name a thread's
 stack references ("<Java Local>"), as MAT does.
+(f) The G key runs MAT's default (weak, soft and phantom references excluded)
+and the menu shows "G" beside that entry; design/Menu.png shows it beside
+"With all references". The menu also has the spec's other presets (pairs, all
+Reference subclasses), more than the picture.
 Reason: (a) the spec asks for a tree; a chain view can be added over the same
 rows if you want the picture exactly. (b) to (e): nothing shown is wrong or less.
 Answer:

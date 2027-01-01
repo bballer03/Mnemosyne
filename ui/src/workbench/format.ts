@@ -19,7 +19,7 @@ function oneDecimal(value: number): string {
 }
 
 /** Names that do not read as words. */
-const NAMES: Record<string, string> = { path2gc: "Path to GC roots", numberOfPaths: "Number of paths" };
+const NAMES: Record<string, string> = { path2gc: "Paths to GC roots", numberOfPaths: "Number of paths" };
 
 export function sentenceCase(name: string): string {
   if (name in NAMES) return NAMES[name]!;

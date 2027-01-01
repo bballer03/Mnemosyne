@@ -623,8 +623,11 @@ def diff_path2gc(dump, classes):
         if actual is None:
             continue
         expected = mat_path_rows(mat_page(dump, command))
-        # MAT names no kind of root for the object asked about; ours does.
-        actual = [(*row[:3], row[3] if row[0] else set()) for row in actual]
+        # MAT names no kind of root for the object asked about, and ours does.
+        # What looks like one there can be the object's text, as in a thread
+        # named "Notification Thread".
+        expected, actual = ([(*row[:3], row[3] if row[0] else set()) for row in rows_of]
+                            for rows_of in (expected, actual))
         if expected != actual:
             differ = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
                           min(len(expected), len(actual)))

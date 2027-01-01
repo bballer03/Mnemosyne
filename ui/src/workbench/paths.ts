@@ -25,11 +25,68 @@ export function firstRun(command: string[]): string[] {
   return command[0] === PATHS && argument(command, "numberOfPaths") === undefined ? withPaths(command, 1) : command;
 }
 
+/** Weak references, and the two lists the JVM keeps of objects to finalize. */
+const WEAK =
+  "java.lang.ref.WeakReference:referent java.lang.ref.Finalizer:unfinalized java.lang.Runtime:<Unfinalized>";
+const SOFT = "java.lang.ref.SoftReference:referent";
+const PHANTOM = "java.lang.ref.PhantomReference:referent";
+
+export type Preset = {
+  label: string;
+  /** What `-excludes` takes; none where the query's own default is meant. */
+  excludes?: string;
+  /** What the footer says of it, and the title of the tab. */
+  words: string;
+  title?: string;
+};
+
+/** The exclusions offered by name. The one without `excludes` is what G runs. */
+export const PRESETS: Preset[] = [
+  { label: "With all references", excludes: "", words: "all references followed", title: "all references" },
+  { label: "Exclude weak references", excludes: WEAK, words: "weak references excluded", title: "no weak" },
+  { label: "Exclude soft references", excludes: SOFT, words: "soft references excluded", title: "no soft" },
+  { label: "Exclude phantom references", excludes: PHANTOM, words: "phantom references excluded", title: "no phantom" },
+  { label: "Exclude soft and weak references", excludes: `${WEAK} ${SOFT}`, words: "soft and weak references excluded", title: "no soft or weak" },
+  { label: "Exclude phantom and weak references", excludes: `${WEAK} ${PHANTOM}`, words: "phantom and weak references excluded", title: "no phantom or weak" },
+  { label: "Exclude phantom and soft references", excludes: `${SOFT} ${PHANTOM}`, words: "phantom and soft references excluded", title: "no phantom or soft" },
+  { label: "Exclude phantom, weak and soft", words: "weak, soft and phantom references excluded" },
+  {
+    label: "Exclude all Reference subclasses",
+    excludes: "java.lang.ref.Reference:referent",
+    words: "referents of all Reference subclasses excluded",
+    title: "no Reference",
+  },
+];
+
+/** The values of `-excludes` in a run. */
+function excludesOf(command: string[]): string[] {
+  return command.filter((_, at) => command[at - 1] === "-excludes");
+}
+
+function presetOf(command: string[]): Preset | undefined {
+  const excludes = excludesOf(command);
+  if (excludes.length > 1) return undefined;
+  return PRESETS.find((preset) => preset.excludes === excludes[0]);
+}
+
 /** What the search left out, in words. */
 export function excludedWords(command: string[]): string {
-  const excludes = argument(command, "excludes");
-  if (excludes === undefined) return "weak, soft and phantom references excluded";
-  return excludes === "" ? "all references followed" : `excluding ${excludes}`;
+  return presetOf(command)?.words ?? `excluding ${excludesOf(command).join(" ")}`;
+}
+
+/** The words of a run for the title of its tab: the exclusion, if not the default. */
+export function pathsTitle(command: string[]): string[] {
+  const preset = presetOf(command);
+  const said = preset ? preset.title : "custom excludes";
+  const words = command.filter(
+    (word, at) => !word.startsWith("-") && !["-excludes", "-numberOfPaths"].includes(command[at - 1]!),
+  );
+  return said ? [...words, `(${said})`] : words;
+}
+
+/** The arguments that ask for `preset`. */
+export function presetArguments(preset: Preset): string[] {
+  return preset.excludes === undefined ? [] : ["-excludes", preset.excludes];
 }
 
 /**

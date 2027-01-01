@@ -1124,7 +1124,9 @@ test("the palette and the argument dialog run any query of the registry", async 
     await palette.waitFor();
     const listed = (await palette.getByRole("option").allInnerTexts()).map((text) => text.toLowerCase());
     for (const query of registry) {
-      expect(listed.some((line) => line.startsWith(query.name.replace(/_/g, " ")))).toBe(true);
+      // One query is listed by another name than its command's.
+      const label = query.name === "path2gc" ? "paths to gc roots" : query.name.replace(/_/g, " ");
+      expect(listed.some((line) => line.startsWith(label))).toBe(true);
     }
     await shot("");
     await page.keyboard.press("Escape");
@@ -2473,7 +2475,7 @@ test("paths to GC roots open from a row, and one more is found on request", asyn
     // The end of the path is selected.
     const selected = page.locator('tbody tr[aria-selected="true"]');
     expect(await selected.innerText()).toContain("0xFFEBBE70");
-    expect(await page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true }).innerText()).toStartWith("Path to GC roots");
+    expect(await page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true }).innerText()).toStartWith("Paths to GC roots");
     if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT) });
 
     await bar.getByRole("button", { name: "Find next path" }).click();
@@ -2487,12 +2489,90 @@ test("paths to GC roots open from a row, and one more is found on request", asyn
     expect(String(two.at(-1)![3])).not.toBe("");
     // Every row is an object: its menu offers the queries.
     await selected.click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Path to GC roots" }).waitFor();
+    await page.getByRole("menuitem", { name: "Paths to GC roots" }).waitFor();
     await page.getByRole("menuitem", { name: /^List objects: outgoing/ }).waitFor();
     if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-menu.png")) });
     await page.keyboard.press("Escape");
     await page.emulateMedia({ colorScheme: "light" });
     if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("paths to GC roots leave out the references that are chosen, and are searched again in place", async () => {
+  const { PATHS_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB) throw new Error("set DUMP and MNEMOSYNE_WEB");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("0xf0b8c598");
+    await page.keyboard.press("Enter");
+    await rows.filter({ hasText: "0xF0B8C598" }).waitFor({ timeout: 30_000 });
+    const shoot = async (name: string) => {
+      if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, `-${name}.png`)) });
+    };
+
+    // From the row's menu, by the keyboard: the submenu, then a choice.
+    await rows.first().click({ button: "right" });
+    const entry = page.getByRole("menuitem", { name: "Paths to GC roots" });
+    await entry.focus();
+    await page.keyboard.press("ArrowRight");
+    const choices = page.getByRole("menu", { name: "Paths to GC roots" });
+    await choices.waitFor();
+    expect(await choices.getByRole("menuitem").count()).toBe(10);
+    await shoot("choices");
+    await page.keyboard.press("ArrowLeft");
+    await choices.waitFor({ state: "hidden" });
+    await entry.click();
+    await choices.getByRole("menuitem", { name: "Exclude weak references", exact: true }).click();
+    const bar = page.locator(".wb-paths");
+    await bar.getByText("1 path found · weak references excluded").waitFor({ timeout: 30_000 });
+    const current = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
+    expect(await current.innerText()).toContain("(no weak)");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const open = await tabs.count();
+
+    // Changed in place: fields of one's own, which leave no path.
+    await bar.getByRole("button", { name: "change" }).click();
+    await page.getByRole("menuitem", { name: "Exclude custom fields…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Excludes").fill("java.util.ArrayList:elementData");
+    await dialog.getByRole("button", { name: /^Run/ }).click();
+    const custom = page.locator(".wb-paths").last();
+    await custom.getByText("No path with these exclusions · excluding java.util.ArrayList:elementData").waitFor({ timeout: 30_000 });
+    expect(await tabs.count()).toBe(open);
+    expect(await current.innerText()).toContain("(custom excludes)");
+    // The object itself is the one row left.
+    expect(await rows.count()).toBe(1);
+    expect(await rows.first().innerText()).toContain("0xF0B8C598");
+    expect(await custom.getByRole("button", { name: "Find next path" }).isDisabled()).toBe(true);
+    await shoot("none");
+
+    // A choice of the footer takes the tab's place.
+    await custom.getByRole("button", { name: "change" }).click();
+    await page.getByRole("menuitem", { name: "With all references" }).click();
+    await custom.getByText("1 path found · all references followed").waitFor({ timeout: 30_000 });
+    expect(await tabs.count()).toBe(open);
+    expect(await current.innerText()).toContain("(all references)");
+    await shoot("all");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
