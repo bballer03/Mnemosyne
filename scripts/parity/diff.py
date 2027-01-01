@@ -13,7 +13,8 @@ scripts/parity/dumps.py builds the reference dump set.
 MAT's answers and indexes are kept in target/parity-mat, because they depend only
 on the dump, the MAT build and the query, which together name the folder and file.
 Mnemosyne always runs again, on a copy of the dump. MAT is taken from $MAT_HOME (default ../mat-app) and
-Mnemosyne from $MNEMOSYNE_BIN (default target/release/mnemosyne-cli).
+Mnemosyne from $MNEMOSYNE_BIN. Without it, target/release/mnemosyne-cli is built
+first, so that an old binary is never compared.
 
 Exit status: 0 everything equal, 1 differences, 2 a tool failed.
 """
@@ -2453,6 +2454,11 @@ def main(args):
         # In KEEP_MAT, so that each heap has MAT indexes and answers of its own.
         KEEP_MAT.append(f"-snapshot_identifier=#{args.heap}")
         os.environ["MNEMOSYNE_HEAP_NUMBER"] = str(args.heap)
+    if "MNEMOSYNE_BIN" not in os.environ:
+        build = ["cargo", "build", "--release", "--quiet", "--bin", "mnemosyne-cli"]
+        if subprocess.run(build, cwd=REPO).returncode:
+            print("could not build mnemosyne-cli", file=sys.stderr)
+            return 2
     different = 0
     failed = []
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
