@@ -1266,7 +1266,6 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
 
     // A key whose query is not registered does nothing.
     await press("g");
-    await press("d");
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
 
     // The row menu takes the keys and gives them back.
@@ -2320,6 +2319,98 @@ test("selected objects open in the dominator tree, as objects or grouped", async
     if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, "-class.png")) });
     await groups.getByRole("button", { name: "Objects", exact: true }).click();
     await retained(flat);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("immediate dominators count what directly keeps a set, and each row gives both of its sets", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const group = (name: string) => menu.getByRole("group", { name, exact: true });
+    const shot = async (name: string) => {
+      if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // D asks it of the selected row.
+    await row("java.lang.String").click();
+    await page.keyboard.press("d");
+    await status.getByText("2 of 2 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("Immediate dominators String");
+    for (const line of cliRows(["immediate_dominators", "java.lang.String"])) {
+      const [name, ...numbers] = line.split(" | ");
+      const text = await row(name!).innerText();
+      expect(text).toContain(Number(numbers[1]).toLocaleString("en-US"));
+    }
+    await shot("-immediate");
+
+    // A row offers its dominators and what they dominate.
+    await row("DumpSet$OwnLoader").click({ button: "right" });
+    await menu.waitFor();
+    await shot("-immediate-menu");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-immediate-menu-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await group("Dominated objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+    await row("java.lang.String").waitFor();
+    await tabs.filter({ hasText: /^Immediate dominators/ }).click();
+    await row("DumpSet$OwnLoader").click({ button: "right" });
+    await group("Dominating objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await row("DumpSet$OwnLoader").and(page.locator("tr")).waitFor();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+
+    // What nothing dominates has no dominator to offer.
+    await tabs.filter({ hasText: /^Immediate dominators/ }).click();
+    await row("<ROOT>").click({ button: "right" });
+    await menu.waitFor();
+    await shot("-immediate-root");
+    expect(await group("Dominating objects").count()).toBe(0);
+    await group("Dominated objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+    await row("java.lang.String").getByText("8,237").waitFor();
+
+    // The dialog has the pattern, and an empty one skips nothing.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("immediate_dominators");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Immediate dominators" });
+    const skip = dialog.getByLabel("Skip");
+    expect(await skip.inputValue()).toBe("java\\..*|javax\\..*|com\\.sun\\..*|sun\\..*|jdk\\..*");
+    await dialog.getByLabel(/^Objects/).fill("byte[]");
+    await skip.fill("");
+    await shot("-immediate-arguments");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    const expected = cliRows(["immediate_dominators", "byte[]", "-skip", ""]).length;
+    await status.getByText(`${expected} of ${expected} rows`).waitFor({ timeout: 30_000 });
+    await row("java.lang.String").getByText("8,222").first().waitFor();
+    await shot("-immediate-all");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

@@ -5,9 +5,21 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-16, P2-17, P2-18
+**Next three rows:** P2-17, P2-18, P2-19
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-16 done (immediate dominators)
+- `FlagSpec.value`: an argument with a value (`-skip`); the dialog draws a text
+  field. A row with two sets: `RowOf::Keepers`, `QueryTable::set_of`,
+  `SelectedRows.dominated`, `otherSet` on a page, two groups in RowMenu.
+  P2-18's `-excludes` can take a value the same way (run_query_on reads only
+  `-skip` so far).
+- `D` is a live key; `G` still does nothing (P2-17).
+- MAT OQL: `classof(dominatorof(s))` fails on null; filter with `!= null`, and
+  compare names in Python, as `'...'` is not a string there.
+- Checks: target/p2-16/diff.sh, diffk.sh, all.sh (23 browser tests), time.py.
+- The 1 GB cancel browser test is timing dependent: run it with nothing else.
 
 ## P2-15 done (show in dominator tree)
 - `show_dominator_tree` shares `dominator_tree`'s body in `run_query_on`;

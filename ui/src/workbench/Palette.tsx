@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { count, sentenceCase } from "./format";
 import { queryBridge, type QueryInfo } from "./query-client";
@@ -264,7 +264,7 @@ export type Asked = {
   objects?: number;
   named?: string;
   /** As the user left them, after a run that failed. */
-  values?: { text: string; flags: string[] };
+  values?: { text: string; flags: string[]; written?: Record<string, string> };
   error?: string;
 };
 
@@ -280,6 +280,8 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
   const { query, from, error } = asked;
   const [text, setText] = useState(asked.values?.text ?? asked.named ?? "");
   const [flags, setFlags] = useState(asked.values?.flags ?? []);
+  // The arguments with a value that were written over.
+  const [written, setWritten] = useState(asked.values?.written ?? {});
   const form = useRef<HTMLFormElement>(null);
   useReturnFocus();
   // The first field, or Run where there is none.
@@ -292,8 +294,13 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
   function submit() {
     if (busy) return;
     const values = query.objects === "none" || selected ? [] : text.split("\n").map((line) => line.trim());
-    const command = [query.name, ...values.filter(Boolean), ...flags.map((flag) => `-${flag}`)];
-    onRun(command, selected ? from : undefined, { text, flags });
+    const command = [
+      query.name,
+      ...values.filter(Boolean),
+      ...flags.map((flag) => `-${flag}`),
+      ...Object.entries(written).flatMap(([name, value]) => [`-${name}`, value]),
+    ];
+    onRun(command, selected ? from : undefined, { text, flags, written });
   }
 
   return (
@@ -344,7 +351,21 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
               </div>
             </>
           )}
-          {query.flags.map((flag) => (
+          {query.flags.map((flag) => typeof flag.default === "string" ? (
+            <Fragment key={flag.name}>
+              <label htmlFor={`wb-${flag.name}`}>{sentenceCase(flag.name)}</label>
+              <div>
+                <input
+                  id={`wb-${flag.name}`}
+                  className="wb-mono"
+                  spellCheck={false}
+                  value={written[flag.name] ?? flag.default}
+                  onChange={(event) => setWritten({ ...written, [flag.name]: event.target.value })}
+                />
+                <p className="wb-muted">{sentenceCase(flag.help)}</p>
+              </div>
+            </Fragment>
+          ) : (
             <label key={flag.name} className="wb-flag">
               <input
                 type="checkbox"

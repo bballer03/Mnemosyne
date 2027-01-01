@@ -83,6 +83,8 @@ const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
 /// An on/off argument.
 pub struct FlagSpec {
     pub name: &'static str,
+    /// Set for an argument that takes a value: what it is when left out.
+    pub value: Option<&'static str>,
     pub help: &'static str,
 }
 
@@ -98,6 +100,9 @@ const BY_CLASS_LOADER: &str = "by_class_loader";
 const BY_PACKAGE: &str = "by_package";
 
 /// The flags that make a histogram or a dominator tree a tree of groups.
+const SKIP: &str = "skip";
+/// The dominators `immediate_dominators` looks past unless told otherwise.
+const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
 const GROUPINGS: [&str; 4] = [BY_CLASS, BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
 
 /// What the bootstrap loader, which is no object, is called.
@@ -105,18 +110,22 @@ const BOOTSTRAP: &str = "<bootstrap>";
 
 const INCLUDE_SUBCLASSES_FLAG: FlagSpec = FlagSpec {
     name: INCLUDE_SUBCLASSES,
+    value: None,
     help: "a class name also stands for the instances of its subclasses",
 };
 const INCLUDE_CLASS_INSTANCE_FLAG: FlagSpec = FlagSpec {
     name: INCLUDE_CLASS_INSTANCE,
+    value: None,
     help: "a class name also stands for the class object itself",
 };
 const INCLUDE_LOADED_INSTANCES_FLAG: FlagSpec = FlagSpec {
     name: INCLUDE_LOADED_INSTANCES,
+    value: None,
     help: "a class loader also stands for the classes it defined and their instances",
 };
 const RETAINED_FLAG: FlagSpec = FlagSpec {
     name: RETAINED,
+    value: None,
     help: "take the retained set: the objects and all they alone keep alive",
 };
 
@@ -135,6 +144,7 @@ const LIST_FLAGS: &[FlagSpec] = &[
     RETAINED_FLAG,
     FlagSpec {
         name: INBOUND,
+        value: None,
         help: "open a row to the objects that reference it, not those it references",
     },
 ];
@@ -146,6 +156,7 @@ const REFERENCE_FLAGS: &[FlagSpec] = &[
     RETAINED_FLAG,
     FlagSpec {
         name: INBOUND,
+        value: None,
         help: "follow the references to the objects, not those they hold",
     },
 ];
@@ -157,18 +168,22 @@ const HISTOGRAM_FLAGS: &[FlagSpec] = &[
     RETAINED_FLAG,
     FlagSpec {
         name: MIN_RETAINED_SIZE,
+        value: None,
         help: "add the size each row retains at least",
     },
     FlagSpec {
         name: BY_SUPERCLASS,
+        value: None,
         help: "a tree by inheritance: a class counts its subclasses' objects too",
     },
     FlagSpec {
         name: BY_CLASS_LOADER,
+        value: None,
         help: "a tree of class loaders and the classes each defined",
     },
     FlagSpec {
         name: BY_PACKAGE,
+        value: None,
         help: "a tree of packages and their classes",
     },
 ];
@@ -320,6 +335,16 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: histogram,
     },
     QuerySpec {
+        name: IMMEDIATE_DOMINATORS,
+        category: "Dominators",
+        help: "Count by class the objects that directly keep a set of objects",
+        flags: IMMEDIATE_FLAGS,
+        objects: Objects::Required,
+        columns: IMMEDIATE_COLUMNS,
+        tree: false,
+        rows: dominator_tree,
+    },
+    QuerySpec {
         name: DOMINATOR_TREE,
         category: "Dominators",
         help: "List the objects no other object dominates, largest retained first",
@@ -346,17 +371,39 @@ const SHOW_DOMINATOR_TREE: &str = "show_dominator_tree";
 
 const UNKNOWN: &str = "<unknown>";
 
+const IMMEDIATE_DOMINATORS: &str = "immediate_dominators";
+
+/// The row of the objects that no other object dominates.
+const ROOT: &str = "<ROOT>";
+
+const IMMEDIATE_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: SKIP,
+    value: Some(SKIPPED_BY_DEFAULT),
+    help: "look past dominators whose class matches this pattern; empty skips none",
+}];
+
+const IMMEDIATE_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("dominated_objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("dominated_shallow_size", ColumnKind::Bytes, true),
+];
+
 const DOMINATOR_FLAGS: &[FlagSpec] = &[
     FlagSpec {
         name: BY_CLASS,
+        value: None,
         help: "group the objects by class, and what they dominate likewise",
     },
     FlagSpec {
         name: BY_CLASS_LOADER,
+        value: None,
         help: "class loaders, then their classes, then the objects",
     },
     FlagSpec {
         name: BY_PACKAGE,
+        value: None,
         help: "packages, then their classes, then the objects",
     },
 ];
@@ -422,6 +469,18 @@ pub(super) enum RowOf {
     Group(Arc<Group>),
     Members(Arc<Members>),
     Dominators(Arc<Dominators>),
+    Keepers(Arc<Keepers>),
+}
+
+/// A row of `immediate_dominators`: dominators of one class and the members of
+/// the set they dominate.
+#[derive(Debug)]
+pub(super) struct Keepers {
+    /// `None` for the row of the objects nothing dominates.
+    class: Option<ClassId>,
+    /// Numbers, ascending.
+    dominators: Vec<u32>,
+    dominated: Vec<u32>,
 }
 
 /// A group of a dominator tree.
@@ -504,6 +563,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             RowOf::Object(_)
             | RowOf::Members(_)
             | RowOf::Dominators(_)
+            | RowOf::Keepers(_)
             | RowOf::Value(_)
             | RowOf::Section(_) => {}
         }
@@ -600,6 +660,7 @@ impl Row {
                 }
                 _ => None,
             },
+            RowOf::Keepers(row) => row.class.filter(|&id| snapshot.number_of(id).is_some()),
             RowOf::Group(_) | RowOf::Section(_) | RowOf::Value(None) => None,
         }
     }
@@ -1472,7 +1533,7 @@ impl QueryTable {
                 let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
                 source.by_class(&set, above.inbound, Some(above))
             }
-            RowOf::Class(_) => Vec::new(),
+            RowOf::Class(_) | RowOf::Keepers(_) => Vec::new(),
         };
         Ok(QueryTable::new(
             self.query,
@@ -1523,11 +1584,32 @@ impl QueryTable {
         snapshot: &impl Snapshot,
         dominator: &DominatorTree,
         number: usize,
+        dominated: bool,
     ) -> Result<Selection, String> {
         let row = row_at(self, number, snapshot, dominator)?;
         let row = row.as_ref();
-        let objects = self.objects(snapshot, row).0.len();
+        let objects = self.set_of(snapshot, [row], dominated)?.0.len();
         let (description, oql) = match &row.of {
+            RowOf::Keepers(keepers) => {
+                let name = |id| snapshot.class_name(id).unwrap_or(UNKNOWN);
+                let what = match (keepers.class, dominated) {
+                    (Some(class), false) => {
+                        format!(
+                            "instances of {} that directly dominate the query's objects",
+                            name(class)
+                        )
+                    }
+                    (Some(class), true) => {
+                        format!(
+                            "the query's objects dominated by instances of {}",
+                            name(class)
+                        )
+                    }
+                    (None, false) => "no object".to_string(),
+                    (None, true) => "the query's objects that nothing dominates".to_string(),
+                };
+                (what, None)
+            }
             RowOf::Group(group) => (group.what.clone(), None),
             RowOf::Dominators(group) => (group.what.clone(), None),
             RowOf::Members(members) => {
@@ -1593,6 +1675,33 @@ impl QueryTable {
         })
     }
 
+    /// What the second set of a row is called, where rows have two.
+    pub fn other_set(&self) -> Option<&'static str> {
+        (self.query == IMMEDIATE_DOMINATORS).then_some("Dominated objects")
+    }
+
+    /// [`Self::objects_of`] `rows`, or with `dominated` their second sets.
+    pub fn set_of<'a>(
+        &self,
+        snapshot: &impl Snapshot,
+        rows: impl IntoIterator<Item = &'a Row>,
+        dominated: bool,
+    ) -> Result<ObjectSet, String> {
+        if !dominated {
+            return Ok(self.objects_of(snapshot, rows));
+        }
+        let mut numbers = Vec::new();
+        for row in rows {
+            let RowOf::Keepers(keepers) = &row.of else {
+                return Err(format!(
+                    "only a row of {IMMEDIATE_DOMINATORS} has dominated objects"
+                ));
+            };
+            numbers.extend(&keepers.dominated);
+        }
+        Ok(ObjectSet::new(numbers))
+    }
+
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
         self.objects_of(snapshot, [row])
@@ -1611,6 +1720,7 @@ impl QueryTable {
                 RowOf::Value(None) | RowOf::Section(_) => {}
                 RowOf::Members(members) => numbers.extend(&members.numbers),
                 RowOf::Dominators(group) => group.add_to(&mut numbers),
+                RowOf::Keepers(keepers) => numbers.extend(&keepers.dominators),
                 _ => classes.extend(classes_under(row)),
             }
         }
@@ -1693,15 +1803,18 @@ pub fn expand(
     Ok(table)
 }
 
-/// `list_objects` of what row `number` (from 1) of `table` stands for.
+/// `list_objects` of what row `number` (from 1) of `table` stands for, or with
+/// `dominated` of its second set.
 pub fn open_row(
     table: &QueryTable,
     number: usize,
+    dominated: bool,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
     let row = row_at(table, number, snapshot, dominator)?;
-    Ok(list_set(table.objects(snapshot, &row), snapshot, dominator))
+    let set = table.set_of(snapshot, [row.as_ref()], dominated)?;
+    Ok(list_set(set, snapshot, dominator))
 }
 
 /// Run `command`: a query name, then values and `-flag`s in any order. A value
@@ -1741,13 +1854,24 @@ pub fn run_query_on(
 
     let mut flags = HashSet::new();
     let mut values = Vec::new();
-    for argument in arguments {
+    let mut skip = SKIPPED_BY_DEFAULT;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.strip_prefix('-') {
             Some(flag) => {
-                if !query.flags.iter().any(|spec| spec.name == flag) {
-                    return Err(format!("query '{name}' has no argument '{flag}'"));
+                let spec = query
+                    .flags
+                    .iter()
+                    .find(|spec| spec.name == flag)
+                    .ok_or_else(|| format!("query '{name}' has no argument '{flag}'"))?;
+                if spec.value.is_none() {
+                    flags.insert(flag);
+                } else {
+                    // `-skip` is the only argument with a value.
+                    skip = arguments
+                        .next()
+                        .ok_or_else(|| format!("-{flag} needs a value"))?;
                 }
-                flags.insert(flag);
             }
             None => values.push(argument.as_str()),
         }
@@ -1786,6 +1910,9 @@ pub fn run_query_on(
     if query.objects == Objects::One && input.as_ref().is_some_and(|set| set.0.len() != 1) {
         return Err(format!("query '{name}' needs exactly one object"));
     }
+    let skip = (query.name == IMMEDIATE_DOMINATORS)
+        .then(|| class_name_regex(skip))
+        .transpose()?;
     let source = Source {
         snapshot,
         dominator,
@@ -1822,6 +1949,9 @@ pub fn run_query_on(
     }
     if let (CLASS_REFERENCES, Some(set)) = (query.name, &input) {
         body = Body::Made(source.by_class(set, flags.contains(INBOUND), None));
+    }
+    if let (Some(skip), Some(set)) = (&skip, &input) {
+        body = Body::Made(source.keepers(set, skip));
     }
     let tree = query.tree || !groupings.is_empty();
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
@@ -2102,6 +2232,96 @@ impl<S: Snapshot> Source<'_, S> {
             }));
         }
         rows
+    }
+
+    /// The rows of `immediate_dominators`: for each member of `set` the nearest
+    /// dominator whose class `skip` does not match, grouped by that class.
+    fn keepers(&self, set: &ObjectSet, skip: &Regex) -> Vec<Row> {
+        const UNSEEN: u32 = u32::MAX;
+        let snapshot = self.snapshot;
+        let count = snapshot.object_ids().0.len();
+        // By node of the tree: node 0 is the root, node `i + 1` object `i`.
+        let mut parent = vec![UNSEEN; count + 1];
+        for node in 0..=count as u32 {
+            for &child in self.dominator.children(node) {
+                parent[child as usize] = node;
+            }
+        }
+        // By node: the nearest node from it upwards that is not skipped. Kept
+        // so that a long chain is walked once.
+        let mut kept = vec![UNSEEN; count + 1];
+        kept[0] = 0;
+        let mut skipped: HashMap<ClassId, bool> = HashMap::new();
+        let mut counted = vec![false; count];
+        let mut rows: HashMap<Option<ClassId>, (Vec<u32>, Vec<u32>)> = HashMap::new();
+        let mut chain = Vec::new();
+        let members = walk(OperationPhase::Analyzing, "objects", set.0.iter().copied());
+        for number in members {
+            let mut node = parent[number as usize + 1];
+            // No GC root leads to it.
+            if node == UNSEEN {
+                continue;
+            }
+            while kept[node as usize] == UNSEEN {
+                let class = snapshot.class_of(node - 1);
+                let skips = *skipped.entry(class).or_insert_with(|| {
+                    skip.is_match(snapshot.class_name(class).unwrap_or(UNKNOWN))
+                });
+                if !skips {
+                    break;
+                }
+                chain.push(node);
+                node = parent[node as usize];
+            }
+            let keeper = match kept[node as usize] {
+                UNSEEN => node,
+                keeper => keeper,
+            };
+            kept[node as usize] = keeper;
+            for node in chain.drain(..) {
+                kept[node as usize] = keeper;
+            }
+            let dominator = keeper.checked_sub(1);
+            let class = dominator.map(|number| snapshot.class_of(number));
+            let (dominators, dominated) = rows.entry(class).or_default();
+            dominated.push(number);
+            if let Some(number) = dominator {
+                if !std::mem::replace(&mut counted[number as usize], true) {
+                    dominators.push(number);
+                }
+            }
+        }
+
+        let shallow = |numbers: &[u32]| {
+            numbers
+                .iter()
+                .map(|&number| snapshot.shallow_size(number) as i64)
+                .sum::<i64>()
+        };
+        let mut rows: Vec<(i64, &str, Option<ClassId>, Row)> = rows
+            .into_iter()
+            .map(|(class, (mut dominators, dominated))| {
+                dominators.sort_unstable();
+                let name = class.map_or(ROOT, |id| snapshot.class_name(id).unwrap_or(UNKNOWN));
+                let size = shallow(&dominated);
+                let cells = vec![
+                    CellValue::Str(name.to_string()),
+                    // The root is counted as one dominator.
+                    CellValue::Int(class.map_or(1, |_| dominators.len() as i64)),
+                    CellValue::Int(dominated.len() as i64),
+                    CellValue::Int(shallow(&dominators)),
+                    CellValue::Int(size),
+                ];
+                let of = RowOf::Keepers(Arc::new(Keepers {
+                    class,
+                    dominators,
+                    dominated,
+                }));
+                (size, name, class, Row { cells, of })
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+        rows.into_iter().map(|row| row.3).collect()
     }
 
     /// What the `class` cells of [`Self::object_row`] can say.

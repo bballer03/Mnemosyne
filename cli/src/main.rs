@@ -395,6 +395,10 @@ struct RunArgs {
     /// List the objects that row N (from 1) of the result stands for.
     #[arg(long, value_name = "N")]
     row: Option<usize>,
+    /// With --row on `immediate_dominators`: list the row's dominated objects,
+    /// not its dominators.
+    #[arg(long, requires = "row")]
+    dominated: bool,
     /// Show the level under a row of a tree: one row number (from 1) per
     /// level, such as `2,1`.
     #[arg(long, value_name = "N,N", value_delimiter = ',')]
@@ -1803,7 +1807,10 @@ fn run_help() -> String {
             query.name, query.category, query.help
         ));
         for flag in query.flags {
-            help.push_str(&format!("\n      -{}: {}", flag.name, flag.help));
+            let value = flag.value.map_or_else(String::new, |default| {
+                format!(" <value> (default {default})")
+            });
+            help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
         }
     }
     help
@@ -1846,10 +1853,11 @@ fn handle_run(args: RunArgs) -> Result<()> {
     if let Some(number) = args.row {
         selection = Some(
             table
-                .selection(&graph, &dominator, number)
+                .selection(&graph, &dominator, number, args.dominated)
                 .map_err(|err| anyhow::anyhow!(err))?,
         );
-        table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+        table = open_row(&table, number, args.dominated, &graph, &dominator)
+            .map_err(|err| anyhow::anyhow!(err))?;
     }
     finish_spinner(&pb, "Query complete.");
 

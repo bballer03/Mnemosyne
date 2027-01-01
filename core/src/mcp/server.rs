@@ -1985,7 +1985,10 @@ fn query_tools() -> impl Iterator<Item = Value> {
             params.push(json!({ "name": "objects", "type": "array<string>", "required": matches!(query.objects, Objects::Required | Objects::One), "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
         }
         params.extend(query.flags.iter().map(|flag| {
-            json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
+            match flag.value {
+                None => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
+                Some(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
+            }
         }));
         params.extend([
             json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for. selection then says how many they are, what they are, and an OQL text for them (null where there is none)." }),
@@ -1996,6 +1999,9 @@ fn query_tools() -> impl Iterator<Item = Value> {
             snapshot_param(),
             keep_unreachable_param(),
         ]);
+        if query.name == "immediate_dominators" {
+            params.push(json!({ "name": "dominated", "type": "boolean", "required": false, "default": false, "description": "With row: list the row's dominated objects, not its dominators." }));
+        }
         if query.has_levels() {
             params.push(json!({ "name": "expand", "type": "array<number>", "required": false, "description": "Show the level under a row of the tree: one row number (from 1) per level." }));
         }
@@ -2019,6 +2025,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let mut snapshot = None;
     let mut keep_unreachable = false;
     let mut row = None;
+    let mut dominated = false;
     let mut limit = QUERY_ROW_LIMIT;
     let mut offset = 0u64;
     let mut path: Vec<usize> = Vec::new();
@@ -2030,6 +2037,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             "snapshot" => snapshot = serde_json::from_value::<Option<String>>(value)?,
             "keep_unreachable" => keep_unreachable = serde_json::from_value(value)?,
             "row" => row = serde_json::from_value::<Option<usize>>(value)?,
+            "dominated" if query.name == "immediate_dominators" => {
+                dominated = serde_json::from_value(value)?
+            }
             "limit" => limit = serde_json::from_value(value)?,
             "offset" => offset = serde_json::from_value(value)?,
             "sort" => arrange.sort = serde_json::from_value(value)?,
@@ -2045,7 +2055,11 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                 command.extend(objects);
             }
             flag if query.flags.iter().any(|spec| spec.name == flag) => {
-                if serde_json::from_value(value)? {
+                let spec = query.flags.iter().find(|spec| spec.name == flag);
+                if spec.is_some_and(|spec| spec.value.is_some()) {
+                    command.push(format!("-{flag}"));
+                    command.push(serde_json::from_value(value)?);
+                } else if serde_json::from_value(value)? {
                     command.push(format!("-{flag}"));
                 }
             }
@@ -2083,10 +2097,10 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     if let Some(number) = row {
         selection = Some(
             table
-                .selection(&graph, &dominator, number)
+                .selection(&graph, &dominator, number, dominated)
                 .map_err(invalid)?,
         );
-        table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
+        table = open_row(&table, number, dominated, &graph, &dominator).map_err(invalid)?;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
     let limit = count(limit.min(QUERY_ROW_CEILING));

@@ -145,6 +145,7 @@
 .wb-fields > label { padding-top: 8px; }
 .wb-fields p { margin: 6px 0 0; font-size: 12px; }
 .wb-fields > p { grid-column: 1 / -1; margin: 0; }
+.wb .wb-fields input.wb-mono,
 .wb .wb-fields textarea {
   box-sizing: border-box;
   width: 100%;
@@ -185,6 +186,7 @@
 .wb .wb-menu [role="menuitem"] > span { float: right; margin-left: 12px; }
 .wb-history { display: flex; align-items: center; gap: 4px; }
 .wb .wb-history > button { height: 26px; min-width: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; }
+.wb-menu-heading { flex: none; padding: 4px 8px; font-weight: 600; }
 .wb-menu [role="separator"] { flex: none; margin: 4px 0; border-top: 1px solid var(--line); }
 .wb-button { height: 28px; line-height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; }
 
@@ -277,6 +279,10 @@
 .wb-table [data-number] { text-align: right; }
 .wb-table col[data-column="class"] { width: 48%; }
 .wb-table[data-tree] col[data-column="class"] { width: 36%; }
+/* `immediate_dominators`: its long headings need the room of the class names. */
+.wb-table:has(col[data-column="dominated_objects"]) col[data-column="class"] { width: 22%; }
+.wb-table col[data-column="dominated_objects"],
+.wb-table col[data-column="dominated_shallow_size"] { width: 280px; }
 .wb-table col[data-column="address"] { width: 160px; }
 .wb-table col[data-column="retained_share"],
 .wb-table col[data-column="heap_share"] { width: 210px; }

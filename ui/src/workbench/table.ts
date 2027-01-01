@@ -33,6 +33,8 @@ export type Table = Arrange & {
   tree: boolean;
   /** An object list: all its top rows are lines, and rows open to references. */
   objects?: boolean;
+  /** What a second set of a row is called, where rows have two. */
+  otherSet?: string | null;
   note: string | null;
   /** Top level rows before any filter. */
   allRows: number;
@@ -71,6 +73,7 @@ export function newTable(page: QueryPage): Table {
     columns: page.columns,
     tree: page.tree,
     objects: page.objects,
+    otherSet: page.otherSet,
     note: page.note,
     allRows: page.totalRows,
     arrangement: 0,

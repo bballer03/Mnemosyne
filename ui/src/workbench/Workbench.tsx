@@ -26,7 +26,7 @@ import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, ty
 import { TREE_FIRST } from "./table";
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
-function selectionTotals(tab: Tab): { objects: number; shallow: number } {
+function selectionTotals(tab: Tab): { objects: number; shallow: number; dominated: number } {
   const { columns } = tab.table!;
   const grouped = columns.some((column) => column.name === "objects");
   const keys = new Set(tab.selected.map((row) => row.key));
@@ -34,11 +34,13 @@ function selectionTotals(tab: Tab): { objects: number; shallow: number } {
   const counted = tab.selected.filter(
     (row) => !grouped || !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
   );
-  const sum = (name: string, without: number) => {
+  const sum = (name: string, without: number, rows = counted) => {
     const at = columns.findIndex((column) => column.name === name);
-    return counted.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
+    return rows.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
   };
-  return { objects: sum("objects", 1), shallow: sum("shallow_size", 0) };
+  // The row of what nothing dominates counts the root, which is no object.
+  const real = tab.table!.otherSet ? counted.filter((row) => row.cells[0] !== "<ROOT>") : counted;
+  return { objects: sum("objects", 1, real), shallow: sum("shallow_size", 0), dominated: sum("dominated_objects", 0) };
 }
 
 function selectionSummary(tab: Tab): string {
@@ -462,15 +464,30 @@ export function Workbench() {
         <RowMenu
           at={rowMenu}
           // A query is offered only when the rows stand for as much as it needs.
-          queries={queries.filter((query) => {
-            const objects = rowMenu.address ? 1 : selectionTotals(tab).objects;
-            if (query.objects === "one") return objects === 1;
-            return query.objects === "optional" || (query.objects === "required" && objects > 0);
-          })}
+          groups={(() => {
+            const taking = (objects: number) =>
+              queries.filter((query) => {
+                if (query.objects === "one") return objects === 1;
+                return query.objects === "optional" || (query.objects === "required" && objects > 0);
+              });
+            if (rowMenu.address) return [{ queries: taking(1), dominated: false }];
+            const { objects, dominated } = selectionTotals(tab);
+            const other = tab.table!.otherSet;
+            if (!other) return [{ queries: taking(objects), dominated: false }];
+            // Rows with two sets are offered each by its name.
+            return [
+              { label: "Dominating objects", queries: objects > 0 ? taking(objects) : [], dominated: false },
+              { label: other, queries: taking(dominated), dominated: true },
+            ].filter((group) => group.queries.length > 0);
+          })()}
           busy={busy}
-          onRun={(query, flags) => {
+          onRun={(query, flags, dominated) => {
             const { address } = rowMenu;
             const selection = address === undefined ? selectedRows(tab)! : undefined;
+            if (selection && dominated) {
+              selection.from = { ...selection.from, dominated, subject: `dominated by ${selection.from.subject}` };
+              selection.objects = selectionTotals(tab).dominated;
+            }
             const of = selection?.from ?? address!;
             const store = useWorkbenchStore.getState();
             // Of one object, both directions are shown, as the design has them.

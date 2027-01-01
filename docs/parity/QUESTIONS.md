@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q94 (2027-01-01) P2-16: how a row's two sets are chosen
+Choices: (a) a row of `immediate_dominators` stands for its dominators; its
+dominated objects are the second set: `run --row N --dominated` (new option),
+`"dominated": true` with `row` in the MCP tool, and in the UI a second menu
+group. The groups are "Dominating objects" and "Dominated objects", as
+"Dominators" is already the name of a menu category. (b) `-skip <regex>` is the
+registry's first argument with a value; MCP takes it as a string `skip`.
+Reason: additions only, nothing that worked before changes.
+Answer:
+
 ## Q93 (2027-01-01) P2-15: one object given twice, and a typed query name
 Choices: (a) where two values give the same object (an address and its class),
 MAT's grouped dominator tree counts it twice, its ungrouped one once;

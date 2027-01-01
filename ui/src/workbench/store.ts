@@ -167,6 +167,8 @@ function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
   const words = args.map((word) => {
     if (word === "-inbound") return "incoming";
+    if (word === "-skip") return "skip";
+    if (word === "") return "nothing";
     const grouping = groupingOf(word);
     if (grouping) return `by ${grouping.label.toLowerCase()}`;
     return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
@@ -318,7 +320,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       // The tab may be closed, or the heap replaced, before the answer comes.
       const wanted = () => get().heap === heap && get().tabs.includes(tab);
       try {
-        const rows = from && { resultId: from.resultId, rows: from.rows };
+        const rows = from && { resultId: from.resultId, rows: from.rows, dominated: from.dominated };
         const page = await bridge.runQuery(command, rows);
         if (!wanted()) {
           release(page.resultId);

@@ -20,6 +20,7 @@ Exit status: 0 everything equal, 1 differences, 2 a tool failed.
 
 import argparse
 import csv
+from collections import Counter
 import fcntl
 import functools
 import gzip
@@ -1040,10 +1041,16 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         params["sort"] = sort
     if filters:
         params["filter"] = list(filters)
-    objects = [v for v in values if not v.startswith("-")]
+    objects, words = [], iter(values)
+    for v in words:
+        if v == "-skip":  # the one flag with a value
+            params["skip"] = next(words)
+        elif v.startswith("-"):
+            params[v[1:]] = True
+        else:
+            objects.append(v)
     if objects:
         params["objects"] = objects
-    params.update({v[1:]: True for v in values if v.startswith("-")})
     if KEEP_OURS:
         params["keep_unreachable"] = True
     if row:
@@ -1297,6 +1304,66 @@ def diff_shown_dominators(dump, top_level):
         if not oql and expected:
             for grouping in DOMINATOR_GROUPINGS:
                 rows += diff_grouped_top(dump, "show_dominator_tree", values, grouping)
+    return rows
+
+
+def diff_immediate_dominators(dump):
+    """[(command, MAT, ours)]: `run immediate_dominators` has MAT's rows, largest
+    dominated shallow size first, and a row's two sets are what MAT's OQL says."""
+    default = None  # the query's own skip pattern
+    cases = [("java.lang.String", default), ("byte[]", default), ("byte[]", ""),
+             ("java.util.*Map", default), ("java.lang.Integer", r"java\.util\..*"),
+             (".*", default), (".*", "")]
+    rows = []
+    for values, skip in cases:
+        # MAT's headless mode takes no empty argument; this matches no class.
+        theirs = "" if skip is None else f' -skip "{skip or "no.such.Class"}"'
+        command = f"immediate_dominators {values}{theirs}"
+        # Rows of classes with one name stay apart, so the rows are a list.
+        expected = sorted(
+            (java_name(r[0]) if r[0] != "<ROOT>" else r[0], *(int(v) for v in r[1:5]))
+            for r in csv_rows(mat_query(dump, command)))
+        ours = [line.split(" | ") for line in our_rows(
+            dump, ["immediate_dominators", values, *([] if skip is None else ["-skip", skip])])]
+        actual = sorted((r[0], *(int(v) for v in r[1:5])) for r in ours)
+        if expected != actual:
+            only_mat = list((Counter(expected) - Counter(actual)).elements())
+            only_ours = list((Counter(actual) - Counter(expected)).elements())
+            rows.append((command, only_mat[:5], only_ours[:5]))
+        sizes = [int(r[4]) for r in ours]
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{command} order", "largest dominated shallow first", sizes[:5]))
+    rows += diff_keeper_sets(dump)
+    return rows
+
+
+def diff_keeper_sets(dump):
+    """The two sets of one row of `immediate_dominators java.lang.String`, with
+    nothing skipped: its dominators and what they dominate."""
+    asked = ["immediate_dominators", "java.lang.String", "-skip", ""]
+    ours = [line.split(" | ")[0] for line in our_rows(dump, asked)]
+    # A row whose class no other row shares, so that its name says which it is.
+    at = next((i for i, name in enumerate(ours)
+               if name != "<ROOT>" and ours.count(name) == 1), None)
+    if at is None:
+        return []
+    name = ours[at]
+    # Each string, its immediate dominator and that one's class, as MAT has them.
+    table = mat_table(dump, "SELECT s.@objectAddress, dominatorof(s).@objectAddress, "
+                            "classof(dominatorof(s)).getName() FROM java.lang.String s "
+                            "WHERE dominatorof(s) != null")
+    kept = [(int(r[0]), int(r[1])) for r in table if r[1] and java_name(r[2]) == name]
+    rows = []
+    for which, options, expected in (
+        ("dominators", [], {keeper for _, keeper in kept}),
+        ("dominated", ["--dominated"], {member for member, _ in kept}),
+    ):
+        out = dump.parent / "query.txt"
+        run([str(BIN), "run", str(dump), *KEEP_OURS, "--row", str(at + 1), *options, *asked], out)
+        actual = {int(line.split(" | ")[0], 16) for line in
+                  out.read_text().partition("Matched:")[2].splitlines() if " | " in line}
+        if expected != actual or not expected:
+            rows.append((f"{name} row, {which}", len(expected), len(actual)))
     return rows
 
 
@@ -2146,6 +2213,7 @@ def compare_dump(source, dump, show):
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("grouped dominator tree", None if no_graph else diff_dominator_groups(dump)),
         ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
+        ("immediate dominators", None if no_graph else diff_immediate_dominators(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
