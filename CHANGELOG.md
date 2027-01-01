@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Queries `component_report` (what a set of objects keeps alive and whether it
+  wastes it) and `component_report_top` (the same for each large class loader),
+  with their MCP tools. The collection and array sections are not available yet.
 - Queries `heap_dump_overview` (what the dump is) and `biggest_objects` (the few
   objects that retain the most, and the remainder), with their MCP tools, and an
   overview screen in the new workbench. Saved indexes are rebuilt once.

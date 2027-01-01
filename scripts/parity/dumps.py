@@ -11,7 +11,8 @@ to target/parity-dumps, which is never committed.
 garbage-cycles.hprof is written here, not by a JVM: garbage in cycles of many
 shapes, for `diff.py --keep-unreachable` (which object of each becomes a root).
 two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
-leaky.hprof has a known leak.
+leaky.hprof has a known leak. component.hprof has small components with known
+waste, for the component report.
 """
 
 import gzip
@@ -54,7 +55,7 @@ def generate():
             )
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
-            leaky(classes)]
+            leaky(classes), component(classes)]
 
 
 def two_heaps(classes):
@@ -91,6 +92,16 @@ def leaky(classes):
     if not path.exists():
         subprocess.run(["javac", "-d", str(classes), str(HERE / "Leaky.java")], check=True)
         subprocess.run(["java", "-Xmx256m", "-XX:+UseSerialGC", "-cp", str(classes), "Leaky",
+                        str(path)], check=True, stdout=sys.stderr)
+    return path
+
+
+def component(classes):
+    """Small components with duplicate text, references and finalizers."""
+    path = OUT / "component.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Component.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-XX:+UseSerialGC", "-cp", str(classes), "Component",
                         str(path)], check=True, stdout=sys.stderr)
     return path
 

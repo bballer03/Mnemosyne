@@ -19,6 +19,7 @@ use crate::hprof::{ClassId, ClassInfo};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
+use super::component_report::{self, Report};
 use super::links::{self, About};
 use super::overview;
 use super::reference_leak::{self, Merged};
@@ -111,6 +112,12 @@ const THRESHOLD: &str = "threshold";
 const THRESHOLD_FLAGS: &[FlagSpec] = &[FlagSpec {
     name: THRESHOLD,
     help: "a suspect retains more than this percent of the heap (default 20)",
+    value: FlagValue::Number,
+}];
+
+const TOP_COMPONENT_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: THRESHOLD,
+    help: "report on the class loaders that retain this percent of the heap (default 1)",
     value: FlagValue::Number,
 }];
 
@@ -376,6 +383,26 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: reference_leak::COLUMNS,
         tree: true,
         rows: reference_leaks,
+    },
+    QuerySpec {
+        name: "component_report",
+        category: "Leaks",
+        help: "Say what a set of objects keeps alive and whether it wastes it",
+        flags: SET_FLAGS,
+        objects: Objects::Required,
+        columns: component_report::COLUMNS,
+        tree: true,
+        rows: component_report,
+    },
+    QuerySpec {
+        name: "component_report_top",
+        category: "Leaks",
+        help: "Report on the component of each class loader that retains much of the heap",
+        flags: TOP_COMPONENT_FLAGS,
+        objects: Objects::None,
+        columns: component_report::COLUMNS,
+        tree: true,
+        rows: component_report_top,
     },
     QuerySpec {
         name: "big_drops_in_dominator_tree",
@@ -1342,7 +1369,15 @@ impl QueryTable {
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Node(_, rows) => rows.to_vec(),
             RowOf::Section(section) => section.rows.clone(),
-            RowOf::Paths(merged, nodes) => merged.rows_under(snapshot, merged, nodes),
+            RowOf::Paths(merged, nodes) => {
+                let rows = merged.rows_under(snapshot, merged, nodes);
+                if self.columns == component_report::COLUMNS {
+                    let rows = rows.into_iter();
+                    rows.map(component_report::from_reference_leak).collect()
+                } else {
+                    rows
+                }
+            }
             RowOf::Class(_) => Vec::new(),
         };
         Ok(QueryTable::new(
@@ -1821,6 +1856,8 @@ trait Rows {
     fn find_leaks(&self) -> Vec<Row>;
     fn big_drops(&self) -> Vec<Row>;
     fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row>;
+    fn component_report(&self, input: &ObjectSet) -> Vec<Row>;
+    fn component_report_top(&self) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
 }
@@ -1862,6 +1899,14 @@ fn big_drops(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
 
 fn reference_leaks(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
     Body::Made(input.map_or_else(Vec::new, |set| source.reference_leaks(set)))
+}
+
+fn component_report(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    Body::Made(input.map_or_else(Vec::new, |set| source.component_report(set)))
+}
+
+fn component_report_top(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.component_report_top())
 }
 
 fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
@@ -2240,7 +2285,21 @@ impl<S: Snapshot> Rows for Source<'_, S> {
     }
 
     fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row> {
-        reference_leak::table(self.snapshot, self.dominator, input)
+        reference_leak::table(
+            self.snapshot,
+            self.dominator,
+            input,
+            reference_leak::MAX_PATHS,
+        )
+    }
+
+    fn component_report(&self, input: &ObjectSet) -> Vec<Row> {
+        Report::new(self.snapshot, self.dominator).sections(input)
+    }
+
+    fn component_report_top(&self) -> Vec<Row> {
+        let percent = self.threshold.unwrap_or(consumers::THRESHOLD);
+        component_report::top_components(self.snapshot, self.dominator, percent)
     }
 
     fn heap_dump_overview(&self) -> Vec<Row> {

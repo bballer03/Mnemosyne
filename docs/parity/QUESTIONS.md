@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB2 (2027-01-01) P3-05, P3-06: MAT's `-aggressive` argument is left out
+**Question:** the spec says that `aggressive` takes weakly held objects out of a component.
+In the installed MAT it changes no number on any of 22 reference dumps, not even for a
+component whose objects all have finalizers. Should we have it?
+**Choice:** no such argument. To undo, add a flag to both queries in
+`core/src/query/registry.rs` and pass it to `Report::new`.
+**Reason:** there is no MAT answer to compare with, and our reading of the spec gave
+numbers MAT does not.
+Answer:
+
 ## QB1 (2027-01-01) The nested rows of big drops are not compared with MAT
 **Question:** `big_drops_in_dominator_tree` is a tree, and MAT run headless prints
 only its top rows. The top rows are equal on all 22 reference dumps with three

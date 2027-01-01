@@ -1,3 +1,4 @@
+mod component_report;
 mod consumers;
 mod executor;
 mod leaks;

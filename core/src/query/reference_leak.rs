@@ -14,7 +14,7 @@ use crate::operation::{stop_asked, walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
 /// The paths tried from each referent to the GC roots.
-const MAX_PATHS: usize = 100;
+pub(super) const MAX_PATHS: usize = 100;
 /// The references whose path is shown one by one.
 const EXAMPLES: usize = 5;
 
@@ -99,13 +99,13 @@ fn int(value: u64) -> CellValue {
 }
 
 /// A path from a GC root to `referent` that goes through `reference`, if one of
-/// the first [`MAX_PATHS`] shortest paths does. `skipped` says whether a
+/// the first `max_paths` shortest paths does. `skipped` says whether a
 /// reference from one object to another does not count.
 fn path_through<S: Snapshot>(
     heap: &Heap<'_, S>,
     roots: &HashSet<u32>,
-    referent: u32,
-    reference: u32,
+    (reference, referent): (u32, u32),
+    max_paths: usize,
     mut skipped: impl FnMut(u32, u32) -> bool,
 ) -> Option<Vec<u32>> {
     let snapshot = heap.snapshot;
@@ -143,7 +143,7 @@ fn path_through<S: Snapshot>(
                 return Some(path);
             }
             paths += 1;
-            if paths == MAX_PATHS {
+            if paths == max_paths {
                 return None;
             }
         }
@@ -200,10 +200,12 @@ fn reaching<S: Snapshot>(
 }
 
 /// The rows: what was checked, the first examples, and the merged paths.
+/// `max_paths` are tried from each referent.
 pub(super) fn table<S: Snapshot>(
     snapshot: &S,
     dominator: &DominatorTree,
     input: &ObjectSet,
+    max_paths: usize,
 ) -> Vec<Row> {
     let heap = Heap::new(snapshot, dominator);
     let mut is_reference = HashMap::new();
@@ -246,7 +248,13 @@ pub(super) fn table<S: Snapshot>(
     let mut examples = Vec::new();
     let candidates = reaching(snapshot, &roots, &references, &mut skipped);
     for &(reference, referent) in walk(OperationPhase::Analyzing, "references", candidates.iter()) {
-        if let Some(path) = path_through(&heap, &roots, referent, reference, &mut skipped) {
+        if let Some(path) = path_through(
+            &heap,
+            &roots,
+            (reference, referent),
+            max_paths,
+            &mut skipped,
+        ) {
             leaking.push(referent);
             if examples.len() < EXAMPLES {
                 examples.push((reference, referent, path));

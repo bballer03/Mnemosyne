@@ -84,6 +84,12 @@ impl<'a, S: Snapshot> Consumers<'a, S> {
         }
     }
 
+    /// Also list a group that retains just the limit.
+    pub fn with_those_at_limit(mut self) -> Self {
+        self.limit = self.limit.saturating_sub(1);
+        self
+    }
+
     pub fn retained(&self, number: u32) -> u64 {
         self.dominator.retained_sizes_by_number()[number as usize]
     }

@@ -32,9 +32,13 @@ def package_paths(text):
 
 
 def mat_parts(d, dump, command):
+    return mat_parts_of(mat_pages(d, dump, command))
+
+
+def mat_parts_of(pages):
     """{part: rows}; a part MAT gives no table for is empty."""
     found = {part: [] for part in PARTS}
-    for _, _, text in mat_pages(d, dump, command):
+    for _, _, text in pages:
         header = next((line for line in text.splitlines() if "|" in line), "")
         names = [name.strip() for name in header.split("|")]
         if names[:2] == ["Class Name", "Shallow Heap"]:
