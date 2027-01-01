@@ -9,6 +9,11 @@ NEXT: BUILD phase=2 HARD
 **Blocked:** none
 **Waiting for:** nothing
 
+## Merge of parity/b repaired
+- diff.py had run a target/release/mnemosyne-cli built before the merge ("no
+  query 'find_leaks'"). The merged code was right. diff.py now builds that binary
+  first, unless MNEMOSYNE_BIN names another.
+
 ## P2-17, P2-18 done (paths to GC roots)
 - core/src/query/paths.rs: the search, -excludes, -numberOfPaths. A result's
   rows are `RowOf::Path`; `QueryTable.paths` says how many. links.rs
