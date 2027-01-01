@@ -19,6 +19,7 @@ use crate::hprof::{ClassId, ClassInfo, ObjectId};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
+use super::basics;
 use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
@@ -291,6 +292,22 @@ pub struct Retained {
 
 const LIST_OBJECTS: &str = "list_objects";
 
+const UNREACHABLE_OBJECTS: &str = "unreachable_objects";
+
+const UNREACHABLE_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+];
+
+const SYSTEM_PROPERTIES: &str = "system_properties";
+
+const SYSTEM_PROPERTY_COLUMNS: &[Column] = &[
+    column("collection", ColumnKind::Text, false),
+    column("key", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+];
+
 const CLASS_REFERENCES: &str = "class_references";
 
 const OBJECT_INFO: &str = "object_info";
@@ -336,6 +353,26 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: OVERVIEW_COLUMNS,
         tree: false,
         rows: heap_dump_overview,
+    },
+    QuerySpec {
+        name: UNREACHABLE_OBJECTS,
+        category: "Overview",
+        help: "Count the objects no GC root reaches, by class",
+        flags: &[],
+        objects: Objects::None,
+        columns: UNREACHABLE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SYSTEM_PROPERTIES,
+        category: "Overview",
+        help: "List the system properties of the JVM that wrote the dump",
+        flags: &[],
+        objects: Objects::None,
+        columns: SYSTEM_PROPERTY_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: "biggest_objects",
@@ -1882,7 +1919,11 @@ pub fn run_query_on(
             None => columns,
         };
     }
-    let mut body = (query.rows)(&source, input.as_ref());
+    let mut body = match query.name {
+        UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
+        SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
+        _ => (query.rows)(&source, input.as_ref()),
+    };
     // Only a histogram takes these flags, and its rows are made.
     if let Body::Made(rows) = &mut body {
         if flags.contains(MIN_RETAINED_SIZE) {
@@ -2073,6 +2114,11 @@ fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
 
 fn object_info(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
     rows.object_info(set)
+}
+
+/// The rows are made by [`run_query_on`], which can say why there are none.
+fn made_by_the_caller(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(Vec::new())
 }
 
 /// The rows are made by [`run_query_on`], which knows the direction.

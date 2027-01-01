@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import basics
 import components
 import consumers
 import html_report
@@ -2000,6 +2001,8 @@ def compare_dump(source, dump, show):
         ("top consumers query", None if no_graph else consumers.diff_top_consumers(sys.modules[__name__], dump)),
         ("component report query", None if no_graph else components.diff_component_report(sys.modules[__name__], dump, mat)),
         ("top components query", None if no_graph else components.diff_component_report_top(sys.modules[__name__], dump)),
+        ("unreachable objects query", None if no_graph else basics.diff_unreachable_objects(sys.modules[__name__], dump)),
+        ("system properties query", None if no_graph else basics.diff_system_properties(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
         ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),
     ]

@@ -5249,7 +5249,7 @@ mod tests {
                 .path()
                 .join(format!("{}.mnidx", manifest.heap_sha256)),
             &format!("\"schema_version\":{version}"),
-            &format!("\"schema_version\":{}", version - 1),
+            &format!("\"schema_version\":{}", version + 1),
         );
 
         let err = handle_request(
