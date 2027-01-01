@@ -427,3 +427,8 @@
 .wb-table[data-objects] col[data-column="class"] { width: auto; }
 /* A grouped dominator tree has a count too, and its names need the room. */
 .wb-table[data-objects]:has(col[data-column="objects"]) col:is([data-column="objects"], [data-column="shallow_size"], [data-column="retained_size"]) { width: 130px; }
+.wb-with-paths { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.wb-with-paths tfoot { display: none; }
+.wb-paths { display: flex; align-items: center; gap: 18px; padding: 12px; border-top: 1px solid var(--line); color: var(--mut); }
+.wb .wb-paths button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--tx); }
+.wb .wb-paths button:disabled { opacity: 0.5; }

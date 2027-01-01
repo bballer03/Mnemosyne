@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
+import { firstRun, openPaths, PATHS, withPaths } from "./paths";
 import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows } from "./query-client";
 import {
   CHUNK,
@@ -103,6 +104,8 @@ type WorkbenchState = {
   reopen: (run: Run) => Promise<string | undefined>;
   /** Show a tab's query grouped another way, in the tab's place. */
   regroup: (id: string, flag: string | undefined) => void;
+  /** Find one path more to the GC roots, in the tab that has them. */
+  nextPath: (id: string) => Promise<void>;
   /** Drop the tab of a run that gave nothing, and go back to the tab before. */
   discard: (id: string) => void;
   activate: (id: string) => void;
@@ -165,7 +168,7 @@ const TITLE_CHARS = 48;
 /** The query, then what it ran on: class names without their packages. */
 function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
-  const words = args.map((word) => {
+  const words = args.filter((word, at) => word !== "-numberOfPaths" && args[at - 1] !== "-numberOfPaths").map((word) => {
     if (word === "-inbound") return "incoming";
     if (word === "-skip") return "skip";
     if (word === "") return "nothing";
@@ -321,9 +324,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const wanted = () => get().heap === heap && get().tabs.includes(tab);
       try {
         const rows = from && { resultId: from.resultId, rows: from.rows, dominated: from.dominated };
-        const page = await bridge.runQuery(command, rows);
+        const page = await bridge.runQuery(firstRun(command), rows);
         if (!wanted()) {
           release(page.resultId);
+          return;
+        }
+        if (command[0] === PATHS) {
+          const paths = await openPaths(bridge, newTable(page));
+          if (!wanted()) {
+            release(page.resultId);
+            return;
+          }
+          update(id, { status: "done", table: paths.table, selected: paths.selected ? [paths.selected] : [] });
           return;
         }
         if (!both) {
@@ -376,6 +388,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       tabs.splice(at, 0, ...tabs.splice(moved, 1));
       set({ tabs });
       get().close(id);
+    },
+    nextPath: async (id) => {
+      const bridge = queryBridge();
+      const { heap, tabs, history } = get();
+      const before = tabs.find((tab) => tab.id === id);
+      const run = history.find((other) => other.id === id);
+      const table = before?.table;
+      // The object by its address: the rows it was chosen from may be gone.
+      const address = table?.levels[""]?.chunks[0]?.[0]?.subject;
+      if (!bridge || !before || !run || !table?.paths || !address || isBusy(get())) return;
+      const excludes = run.command.flatMap((word, at) => (word === "-excludes" ? [word, run.command[at + 1]!] : []));
+      const command = withPaths([PATHS, address, ...excludes], table.paths.count + 1);
+      const tab: Tab = { ...before, status: "running" };
+      const put = (next: Tab) => set({ tabs: get().tabs.map((other) => (other === tab ? next : other)) });
+      set({ tabs: tabs.map((other) => (other === before ? tab : other)) });
+      let resultId: string | undefined;
+      try {
+        const page = await bridge.runQuery(command);
+        resultId = page.resultId;
+        const paths = await openPaths(bridge, newTable(page), table);
+        if (get().heap !== heap || !get().tabs.includes(tab)) {
+          release(resultId);
+          return;
+        }
+        release(table.resultId);
+        put({ ...before, table: paths.table, selected: paths.selected ? [paths.selected] : before.selected });
+      } catch (error) {
+        if (resultId) release(resultId);
+        // The paths found already stay; a failure is said beside them.
+        const ended = outcome(error);
+        put(ended.error ? { ...before, table: { ...table, loadError: ended.error } } : before);
+      }
     },
     discard: (id) => {
       const { visits, at, tabs } = get();

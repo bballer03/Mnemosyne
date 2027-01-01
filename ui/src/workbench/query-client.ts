@@ -55,7 +55,12 @@ export type QueryPage = {
   totals: Record<string, number>;
   rows: QueryRow[];
   note: string | null;
+  /** What a result of `path2gc` holds. */
+  paths?: PathsFound;
 };
+
+/** `more`: there is at least one path more. */
+export type PathsFound = { count: number; more: boolean; excluding: boolean };
 
 /** Rows of an earlier result, each by its path of row ids. */
 /** `dominated`: the rows' second sets, called `otherSet`. */

@@ -12,7 +12,7 @@ use std::{
 };
 
 use mnemosyne_core::hprof::ObjectGraph;
-use mnemosyne_core::query::{
+use mnemosyne_core::query::{PathsFound, 
     run_query_on, About, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Retained, Row,
     QUERIES,
 };
@@ -207,6 +207,9 @@ pub struct QueryRows {
     pub more: Option<Value>,
     /// What the dump holds that the answer leaves out.
     pub note: Option<String>,
+    /// How many paths to GC roots a `path2gc` result holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paths: Option<PathsFound>,
 }
 
 #[derive(Debug, Serialize)]
@@ -445,6 +448,7 @@ impl QueryResult {
                 .collect(),
             more,
             note: graph.heap_note(),
+            paths: table.paths,
         })
     }
 

@@ -21,6 +21,7 @@ use crate::snapshot::Snapshot;
 use super::inspect;
 use super::links::{self, About};
 use super::overview;
+use super::paths::{self, Exclude, PathTree};
 
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
@@ -101,6 +102,9 @@ const BY_PACKAGE: &str = "by_package";
 
 /// The flags that make a histogram or a dominator tree a tree of groups.
 const SKIP: &str = "skip";
+const EXCLUDES: &str = "excludes";
+const NUMBER_OF_PATHS: &str = "numberOfPaths";
+const PATH2GC: &str = "path2gc";
 /// The dominators `immediate_dominators` looks past unless told otherwise.
 const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
 const GROUPINGS: [&str; 4] = [BY_CLASS, BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
@@ -364,6 +368,16 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: true,
         rows: dominator_tree,
     },
+    QuerySpec {
+        name: PATH2GC,
+        category: "Paths",
+        help: "Show why an object is alive: the shortest paths from it to GC roots",
+        flags: PATH_FLAGS,
+        objects: Objects::One,
+        columns: PATH_COLUMNS,
+        tree: true,
+        rows: dominator_tree,
+    },
 ];
 
 const DOMINATOR_TREE: &str = "dominator_tree";
@@ -381,6 +395,29 @@ const IMMEDIATE_FLAGS: &[FlagSpec] = &[FlagSpec {
     value: Some(SKIPPED_BY_DEFAULT),
     help: "look past dominators whose class matches this pattern; empty skips none",
 }];
+
+const PATH_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: EXCLUDES,
+        value: Some(paths::DEFAULT_EXCLUDES),
+        help: "references not to follow, as class:field,field; a class stands for its \
+               subclasses too, and without fields for all of its references; empty \
+               leaves out none",
+    },
+    FlagSpec {
+        name: NUMBER_OF_PATHS,
+        value: Some("30"),
+        help: "how many paths to find at most, shortest first",
+    },
+];
+
+/// A path's rows are not parts of one whole, so they have no totals.
+const PATH_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, false),
+    column("retained_size", ColumnKind::Bytes, false),
+];
 
 const IMMEDIATE_COLUMNS: &[Column] = &[
     column("class", ColumnKind::Text, false),
@@ -470,6 +507,8 @@ pub(super) enum RowOf {
     Members(Arc<Members>),
     Dominators(Arc<Dominators>),
     Keepers(Arc<Keepers>),
+    /// A place in the paths to GC roots.
+    Path(Arc<PathTree>, usize),
 }
 
 /// A row of `immediate_dominators`: dominators of one class and the members of
@@ -564,6 +603,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Members(_)
             | RowOf::Dominators(_)
             | RowOf::Keepers(_)
+            | RowOf::Path(..)
             | RowOf::Value(_)
             | RowOf::Section(_) => {}
         }
@@ -661,6 +701,7 @@ impl Row {
                 _ => None,
             },
             RowOf::Keepers(row) => row.class.filter(|&id| snapshot.number_of(id).is_some()),
+            RowOf::Path(tree, at) => Some(address(tree.nodes[*at].number)),
             RowOf::Group(_) | RowOf::Section(_) | RowOf::Value(None) => None,
         }
     }
@@ -694,6 +735,11 @@ pub struct QueryTable {
     /// Set for a level of objects of a dominator tree: the number of the
     /// object that dominates them, where one object does.
     dominated: Option<Option<u32>>,
+    /// Set for a level of paths to GC roots: the number of the object it is
+    /// under, `None` at the top.
+    referrers_of: Option<Option<u32>>,
+    /// How many paths to GC roots the result holds.
+    pub paths: Option<paths::PathsFound>,
 }
 
 /// How the rows of an object list open.
@@ -1111,6 +1157,8 @@ impl QueryTable {
             input,
             walk: None,
             dominated: None,
+            referrers_of: None,
+            paths: None,
         }
     }
 
@@ -1127,15 +1175,17 @@ impl QueryTable {
         snapshot: &impl Snapshot,
         dominator: &DominatorTree,
     ) -> Vec<About> {
-        let (parent, inbound) = match (self.walk, self.dominated) {
-            (Some(walk), _) => (walk.parent, walk.inbound),
-            (None, Some(parent)) => (parent, false),
-            (None, None) => return Vec::new(),
+        let (parent, inbound) = match (self.walk, self.dominated, self.referrers_of) {
+            (Some(walk), ..) => (walk.parent, walk.inbound),
+            (None, Some(parent), _) => (parent, false),
+            (None, None, Some(under)) => (under, true),
+            (None, None, None) => return Vec::new(),
         };
         let numbers: Vec<u32> = rows
             .iter()
             .filter_map(|row| match row.of {
                 RowOf::Object(number) => Some(number),
+                RowOf::Path(ref tree, at) => Some(tree.nodes[at].number),
                 _ => None,
             })
             .collect();
@@ -1148,7 +1198,18 @@ impl QueryTable {
                 about.children = dominator.dominated_by(ids[number as usize]).len();
             }
         }
+        // A row of a path opens to the next steps of the paths through it.
+        for (about, row) in about.iter_mut().zip(rows) {
+            if let RowOf::Path(tree, at) = &row.of {
+                about.children = tree.nodes[*at].next.len();
+            }
+        }
         about
+    }
+
+    /// Whether this is a result of `path2gc` or a level of one.
+    pub fn is_paths(&self) -> bool {
+        self.paths.is_some()
     }
 
     /// How many rows the table has.
@@ -1514,6 +1575,23 @@ impl QueryTable {
             level.dominated = Some(parent);
             level
         };
+        if let RowOf::Path(tree, at) = &row.of {
+            let rows = tree.nodes[*at]
+                .next
+                .iter()
+                .map(|&next| source.path_row(tree, next))
+                .collect();
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Made(rows),
+                self.input.clone(),
+            );
+            level.referrers_of = Some(Some(tree.nodes[*at].number));
+            level.paths = self.paths;
+            return Ok(level);
+        }
         let rows = match &row.of {
             RowOf::Section(Section::Rows(rows)) => rows.to_vec(),
             RowOf::Section(Section::Elements(..)) | RowOf::Value(_) => Vec::new(),
@@ -1533,7 +1611,7 @@ impl QueryTable {
                 let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
                 source.by_class(&set, above.inbound, Some(above))
             }
-            RowOf::Class(_) | RowOf::Keepers(_) => Vec::new(),
+            RowOf::Class(_) | RowOf::Keepers(_) | RowOf::Path(..) => Vec::new(),
         };
         Ok(QueryTable::new(
             self.query,
@@ -1558,6 +1636,7 @@ impl QueryTable {
             }
             RowOf::Object(number) if self.tree => source_dominates(snapshot, dominator, *number),
             RowOf::Group(group) => !group.rows.is_empty(),
+            RowOf::Path(tree, at) => !tree.nodes[*at].next.is_empty(),
             RowOf::Dominators(group) => match &group.under {
                 Under::ByClass(own) => own
                     .iter()
@@ -1626,7 +1705,12 @@ impl QueryTable {
                 (what, None)
             }
             RowOf::Value(None) | RowOf::Section(_) => ("no object".to_string(), None),
-            &RowOf::Object(at) | &RowOf::Value(Some(at)) => {
+            RowOf::Object(_) | RowOf::Value(Some(_)) | RowOf::Path(..) => {
+                let at = match &row.of {
+                    &RowOf::Object(at) | &RowOf::Value(Some(at)) => at,
+                    RowOf::Path(tree, node) => tree.nodes[*node].number,
+                    _ => unreachable!("matched above"),
+                };
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -1718,6 +1802,7 @@ impl QueryTable {
             match &row.of {
                 &RowOf::Object(number) | &RowOf::Value(Some(number)) => numbers.push(number),
                 RowOf::Value(None) | RowOf::Section(_) => {}
+                RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
                 RowOf::Members(members) => numbers.extend(&members.numbers),
                 RowOf::Dominators(group) => group.add_to(&mut numbers),
                 RowOf::Keepers(keepers) => numbers.extend(&keepers.dominators),
@@ -1855,6 +1940,8 @@ pub fn run_query_on(
     let mut flags = HashSet::new();
     let mut values = Vec::new();
     let mut skip = SKIPPED_BY_DEFAULT;
+    let mut excludes = Vec::new();
+    let mut wanted = None;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.strip_prefix('-') {
@@ -1867,10 +1954,14 @@ pub fn run_query_on(
                 if spec.value.is_none() {
                     flags.insert(flag);
                 } else {
-                    // `-skip` is the only argument with a value.
-                    skip = arguments
+                    let value = arguments
                         .next()
                         .ok_or_else(|| format!("-{flag} needs a value"))?;
+                    match spec.name {
+                        SKIP => skip = value,
+                        EXCLUDES => excludes.push(value.as_str()),
+                        _ => wanted = Some(value.as_str()),
+                    }
                 }
             }
             None => values.push(argument.as_str()),
@@ -1913,6 +2004,9 @@ pub fn run_query_on(
     let skip = (query.name == IMMEDIATE_DOMINATORS)
         .then(|| class_name_regex(skip))
         .transpose()?;
+    let path_options = (query.name == PATH2GC)
+        .then(|| path_options(&excludes, wanted))
+        .transpose()?;
     let source = Source {
         snapshot,
         dominator,
@@ -1953,9 +2047,18 @@ pub fn run_query_on(
     if let (Some(skip), Some(set)) = (&skip, &input) {
         body = Body::Made(source.keepers(set, skip));
     }
+    let mut found = None;
+    if let (Some((excludes, wanted)), Some(set)) = (&path_options, &input) {
+        let excluded = excluded_classes(snapshot, excludes);
+        let tree = paths::search(snapshot, set.0[0], &excluded, *wanted);
+        body = Body::Made(vec![source.path_row(&tree, 0)]);
+        found = Some(tree.found);
+    }
     let tree = query.tree || !groupings.is_empty();
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
     table.dominated = dominated;
+    table.paths = found;
+    table.referrers_of = found.map(|_| None);
     if query.name == LIST_OBJECTS {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
@@ -1963,6 +2066,72 @@ pub fn run_query_on(
         });
     }
     Ok(table)
+}
+
+/// `-excludes` and `-numberOfPaths` as given, or what they are when left out.
+fn path_options(excludes: &[&str], wanted: Option<&str>) -> Result<(Vec<Exclude>, usize), String> {
+    let given = if excludes.is_empty() {
+        vec![paths::DEFAULT_EXCLUDES]
+    } else {
+        excludes.to_vec()
+    };
+    let excludes = given
+        .iter()
+        .flat_map(|value| value.split_whitespace())
+        .map(|entry| {
+            let (class, fields) = match entry.split_once(':') {
+                Some((class, fields)) => (class, Some(fields)),
+                None => (entry, None),
+            };
+            Ok(Exclude {
+                class: class_name_regex(class)?,
+                fields: fields.map(|fields| fields.split(',').map(str::to_string).collect()),
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let wanted = wanted.unwrap_or("30");
+    let wanted = wanted
+        .parse()
+        .ok()
+        .filter(|&paths| paths > 0)
+        .ok_or_else(|| format!("-{NUMBER_OF_PATHS} needs a number from 1, not '{wanted}'"))?;
+    Ok((excludes, wanted))
+}
+
+/// The fields left out for each class an entry names, or one of its
+/// superclasses; `None` leaves out all.
+fn excluded_classes<'a>(
+    snapshot: &impl Snapshot,
+    excludes: &'a [Exclude],
+) -> HashMap<u64, Option<HashSet<&'a str>>> {
+    let mut excluded: HashMap<u64, Option<HashSet<&str>>> = HashMap::new();
+    for exclude in excludes {
+        let named: HashSet<ClassId> = snapshot
+            .classes()
+            .filter(|class| {
+                let name = class.name.as_deref();
+                name.is_some_and(|name| exclude.class.is_match(name))
+            })
+            .map(|class| class.class_obj_id)
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        for class in snapshot.classes() {
+            if !named.contains(&class.class_obj_id) && !extends(snapshot, class, &named) {
+                continue;
+            }
+            let fields = excluded
+                .entry(class.class_obj_id)
+                .or_insert_with(|| Some(HashSet::new()));
+            match (&exclude.fields, fields) {
+                (Some(more), Some(fields)) => fields.extend(more.iter().map(String::as_str)),
+                (None, fields) => *fields = None,
+                (Some(_), None) => {}
+            }
+        }
+    }
+    excluded
 }
 
 fn object_set(
@@ -2325,6 +2494,13 @@ impl<S: Snapshot> Source<'_, S> {
     }
 
     /// What the `class` cells of [`Self::object_row`] can say.
+    fn path_row(&self, tree: &Arc<PathTree>, at: usize) -> Row {
+        let number = tree.nodes[at].number;
+        let mut row = self.row_under(PATH_COLUMNS, number);
+        row.of = RowOf::Path(Arc::clone(tree), at);
+        row
+    }
+
     fn class_names(&self) -> ClassNames {
         let snapshot = self.snapshot;
         let mut names = vec![UNKNOWN.to_string()];
@@ -2530,7 +2706,10 @@ impl<S: Snapshot> Source<'_, S> {
     fn row_under(&self, columns: &[Column], number: u32) -> Row {
         let id = self.snapshot.object_ids().0[number as usize];
         let mut row = self.object_row(number, id);
-        if columns != LIST_COLUMNS {
+        if columns
+            .iter()
+            .any(|column| column.kind == ColumnKind::Share)
+        {
             let heap = self.dominator.retained_size(VIRTUAL_ROOT_ID);
             let retained = self.dominator.retained_size(id);
             row.cells.push(CellValue::Share(retained, heap));

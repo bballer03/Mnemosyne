@@ -20,6 +20,7 @@ import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
+import { excludedWords } from "./paths";
 import { DominatorBar, HistogramBar, isDominators, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
@@ -189,6 +190,29 @@ type ResultProps = {
   onQuery: (query: string) => void;
 };
 
+/** How many paths a result of `path2gc` holds, and the way to one more. */
+function PathsBar({ tab }: { tab: Tab }) {
+  const run = useWorkbenchStore((state) => state.history.find((other) => other.id === tab.id));
+  const busy = useWorkbenchStore(isBusy);
+  const { count: found, more, excluding } = tab.table!.paths!;
+  const said =
+    found === 0
+      ? excluding
+        ? "No path with these exclusions"
+        : "No path to a GC root"
+      : `${count(found)} path${found === 1 ? "" : "s"} found${more ? "" : ", no more"}`;
+  return (
+    <div className="wb-paths">
+      <button type="button" disabled={busy || !more} onClick={() => void useWorkbenchStore.getState().nextPath(tab.id)}>
+        Find next path
+      </button>
+      <span>
+        {said} · {excludedWords(run?.command ?? [])}
+      </span>
+    </div>
+  );
+}
+
 function Result({ tab, histogram, dominators, onMenu, onQuery }: ResultProps) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
@@ -200,7 +224,7 @@ function Result({ tab, histogram, dominators, onMenu, onQuery }: ResultProps) {
     );
   }
   if (tab.other) return <References tab={tab} onMenu={onMenu} onQuery={onQuery} />;
-  return (
+  const result = (
     <ResultTable
       key={tab.table!.resultId}
       tab={tab}
@@ -217,6 +241,13 @@ function Result({ tab, histogram, dominators, onMenu, onQuery }: ResultProps) {
       // The class filter of both is in the toolbar.
       unfiltered={histogram || dominators ? ["class"] : undefined}
     />
+  );
+  if (!tab.table!.paths) return result;
+  return (
+    <div className="wb-with-paths">
+      {result}
+      <PathsBar tab={tab} />
+    </div>
   );
 }
 

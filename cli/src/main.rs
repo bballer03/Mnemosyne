@@ -1876,13 +1876,32 @@ fn handle_run(args: RunArgs) -> Result<()> {
             escape_controls(selection.oql.as_deref().unwrap_or("not available"))
         );
     }
-    let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    let mut names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    if let Some(found) = table.paths {
+        println!("{} {}", bold_label("Paths:"), found.note());
+        names.extend(["field", "gc_roots"]);
+    }
     println!("{} {}", bold_label("Columns:"), names.join(", "));
     println!("{} {}", bold_label("Matched:"), table.len());
     let limit = args.limit.unwrap_or(usize::MAX);
     let page = table.page(args.offset, limit, &graph, &dominator);
-    for row in table.rows(page.rows, &graph, &dominator) {
-        println!("{}", format_query_row(&row.cells));
+    let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
+    // A row of a path also says how it is linked and whether it is a root.
+    let mut about = table.paths.map(|_| {
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        table.about(&rows, &graph, &dominator).into_iter()
+    });
+    for row in &shown {
+        let mut line = format_query_row(&row.cells);
+        if let Some(about) = about.as_mut().and_then(Iterator::next) {
+            let field = about.field.unwrap_or_default();
+            line = format!(
+                "{line} | {} | {}",
+                escape_controls(&field),
+                about.roots.join(", ")
+            );
+        }
+        println!("{line}");
     }
     if page.more > 0 {
         let totals: String = page

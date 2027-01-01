@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q95 (2027-01-01) P2-17: the look of the paths view, and four differences from MAT
+Choices: (a) paths are the shared tree with a bar below it (Find next path, how
+many were found, what was left out), not the chain of dots in design/Paths.png:
+the tree shows branching paths, and its rows select, copy and take the menu.
+(b) In `-excludes`, `$` in a class name stands for itself, as everywhere else in
+Mnemosyne; MAT reads it as a regex anchor, so there it needs `\$`. (c) The kind
+of GC root is also said of the object asked about; MAT says it of path ends
+only. (d) A run from a row or the palette starts with one path; `run` and MCP
+default to 30, as MAT does. (e) Object lists and paths now name a thread's
+stack references ("<Java Local>"), as MAT does.
+Reason: (a) the spec asks for a tree; a chain view can be added over the same
+rows if you want the picture exactly. (b) to (e): nothing shown is wrong or less.
+Answer:
+
 ## Q94 (2027-01-01) P2-16: how a row's two sets are chosen
 Choices: (a) a row of `immediate_dominators` stands for its dominators; its
 dominated objects are the second set: `run --row N --dominated` (new option),

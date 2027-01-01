@@ -2057,8 +2057,18 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             flag if query.flags.iter().any(|spec| spec.name == flag) => {
                 let spec = query.flags.iter().find(|spec| spec.name == flag);
                 if spec.is_some_and(|spec| spec.value.is_some()) {
-                    command.push(format!("-{flag}"));
-                    command.push(serde_json::from_value(value)?);
+                    // A number is its text; a list gives the argument again.
+                    let values = match value {
+                        Value::Array(values) => values,
+                        value => vec![value],
+                    };
+                    for value in values {
+                        command.push(format!("-{flag}"));
+                        command.push(match value {
+                            Value::Number(number) => number.to_string(),
+                            value => serde_json::from_value(value)?,
+                        });
+                    }
                 } else if serde_json::from_value(value)? {
                     command.push(format!("-{flag}"));
                 }
@@ -2125,6 +2135,12 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     result["totals"] = summary(&table.totals(&graph, &dominator), table.len());
     if page.more > 0 {
         result["more"] = summary(&page.more_totals, page.more);
+    }
+    if let Some(found) = table.paths {
+        result["paths"] = serde_json::to_value(found)?;
+        result["note"] = found.note().into();
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        result["about"] = serde_json::to_value(table.about(&rows, &graph, &dominator))?;
     }
     if table.tree {
         result["has_children"] = shown

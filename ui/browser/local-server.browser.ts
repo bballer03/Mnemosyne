@@ -1264,10 +1264,6 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     expect(copied.slice(1).map((line) => line.split("\t")[0])).toEqual(classes.slice(1, 3));
     await shot("");
 
-    // A key whose query is not registered does nothing.
-    await press("g");
-    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
-
     // The row menu takes the keys and gives them back.
     await press("Shift+F10");
     await page.getByRole("menu").first().waitFor();
@@ -2411,6 +2407,92 @@ test("immediate dominators count what directly keeps a set, and each row gives b
     await status.getByText(`${expected} of ${expected} rows`).waitFor({ timeout: 30_000 });
     await row("java.lang.String").getByText("8,222").first().waitFor();
     await shot("-immediate-all");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("paths to GC roots open from a row, and one more is found on request", async () => {
+  const { MNEMOSYNE_CLI, PATHS_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    // One object, by its address, and G on its row.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("0xf0b8c598");
+    await page.keyboard.press("Enter");
+    await rows.filter({ hasText: "0xF0B8C598" }).waitFor({ timeout: 30_000 });
+    await rows.first().click();
+    await page.keyboard.press("g");
+    const bar = page.locator(".wb-paths");
+    await bar.getByText("1 path found · weak, soft and phantom references excluded").waitFor({ timeout: 30_000 });
+
+    /** Each row as the page has it: its level, link, address and kinds of root. */
+    const shown = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("tbody tr[aria-selected]")].map((row) => [
+          Number(row.getAttribute("aria-level")) - 1,
+          row.querySelector(".wb-field")?.textContent?.replace(/ of$/, "") ?? "",
+          row.textContent!.match(/0x[0-9A-F]{8}/)![0],
+          row.querySelector(".wb-roots")?.textContent ?? "",
+        ]),
+      );
+    /** The same from `run`, opening every row that has rows under it. */
+    const expected = (paths: number) => {
+      const under = (path: number[]): (string | number)[][] => {
+        const opened = path.length ? ["--expand", path.join(",")] : [];
+        return cliRows([...opened, "path2gc", "0xf0b8c598", "-numberOfPaths", String(paths)]).flatMap((line, at) => {
+          const cells = line.split("|").map((cell) => cell.trim());
+          const row = [path.length, cells.at(-2)!.replace(/ of$/, ""), cells[0]!, cells.at(-1)!];
+          return [row, ...under([...path, at + 1])];
+        });
+      };
+      return under([]);
+    };
+    const one = expected(1);
+    expect(one.map((row) => row[1])).toEqual(["", "[220]", "elementData", "ROOTS", "appClass"]);
+    expect(await shown()).toEqual(one);
+    // The end of the path is selected.
+    const selected = page.locator('tbody tr[aria-selected="true"]');
+    expect(await selected.innerText()).toContain("0xFFEBBE70");
+    expect(await page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true }).innerText()).toStartWith("Path to GC roots");
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT) });
+
+    await bar.getByRole("button", { name: "Find next path" }).click();
+    await bar.getByText(/^2 paths found · /).waitFor({ timeout: 30_000 });
+    const two = expected(2);
+    expect(two.map((row) => row[1]).slice(0, 6)).toEqual(["", "[220]", "elementData", "ROOTS", "appClass", "[0]"]);
+    await rows.nth(two.length - 1).waitFor();
+    // Nothing closed, and the end of the new path is selected.
+    expect(await shown()).toEqual(two);
+    expect(await selected.innerText()).toContain(String(two.at(-1)![2]));
+    expect(String(two.at(-1)![3])).not.toBe("");
+    // Every row is an object: its menu offers the queries.
+    await selected.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Path to GC roots" }).waitFor();
+    await page.getByRole("menuitem", { name: /^List objects: outgoing/ }).waitFor();
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-menu.png")) });
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ colorScheme: "light" });
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-light.png")) });
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

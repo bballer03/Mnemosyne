@@ -539,6 +539,100 @@ def diff_paths(dump, classes):
     return rows + diff_flame_roots(dump, kinds)
 
 
+# The targets of `path2gc`: samples of these selects.
+PATH_TARGETS = ["java.lang.Thread", "java.lang.String", "byte[]", "char[]", "java.lang.Object",
+                "java.util.HashMap$Node", "INSTANCEOF java.lang.ClassLoader"]
+# MAT replaces its default exclusions with these; ours takes the same words.
+PATH_EXCLUDES = ["none.None:none",
+                 "java.util.HashMap$Node:value java.util.ArrayList:elementData",
+                 "java.util.HashMap java.lang.Thread:contextClassLoader,threadLocals"]
+# Our names for the kinds of GC root, as MAT shows them after an object.
+ROOT_SUFFIXES = {"system class": "System Class", "thread": "Thread", "JNI global": "JNI Global",
+                 "JNI local": "JNI Local", "Java frame": "Java Local", "unknown root": "Unknown",
+                 "busy monitor": "Busy Monitor", "thread block": "Thread Block",
+                 "native stack": "Native Stack", "unreachable": "Unreachable"}
+# Longer first paths are not opened level by level: each level is a run.
+PATH_LEVELS = 60
+
+
+def mat_path_rows(text):
+    """[(depth, address, field, root kinds)] of MAT's tree of paths."""
+    rows = []
+    for line in text.splitlines():
+        found = re.match(r"((?:[| ]  )*)([|']- )?(.*?)\s*\|\s*[\d,]+\s*\|", line)
+        if not found or not (at := re.search(r"^(.*?) @ (0x[0-9a-f]+)(.*)$", found[3])):
+            continue
+        words = at[1].split(" ")[:-1]
+        if words and words[-1] == "class":
+            words.pop()
+        kinds = {name for name in ROOT_SUFFIXES.values()
+                 if re.search(rf"(?:^|\s){name}(?:,|$)", at[3])}
+        rows.append((len(found[1]) // 3 + bool(found[2]), int(at[2], 16), " ".join(words), kinds))
+    return rows
+
+
+def our_path_rows(dump, target, options):
+    """The same of `run path2gc`: the object, and the rows under every row of
+    the first path. `None` if that path is too long to open."""
+    def level(path):
+        out = dump.parent / "query.txt"
+        opened = ["--expand", ",".join(["1"] * path)] if path else []
+        run([str(BIN), "run", str(dump), *KEEP_OURS, *opened, "path2gc", f"{target:#x}", *options],
+            out)
+        rows = []
+        for line in out.read_text().partition("Matched:")[2].splitlines()[1:]:
+            if line.startswith("0x"):
+                cells = [cell.strip() for cell in line.split("|")]
+                kinds = {ROOT_SUFFIXES[k] for k in cells[-1].split(", ") if k}
+                rows.append((path, int(cells[0], 16), cells[-2].removesuffix(" of"), kinds))
+        return rows
+
+    def under(path):
+        rows = level(path)
+        if not rows:
+            return []
+        if path == PATH_LEVELS:
+            raise OverflowError
+        return rows[:1] + under(path + 1) + rows[1:]
+
+    try:
+        return under(0)
+    except OverflowError:
+        return None
+
+
+def diff_path2gc(dump, classes):
+    """[(command, MAT, ours)]: `run path2gc` has the tree MAT shows: every object,
+    field name and kind of root along the first path, and what branches off it."""
+    targets = []
+    for name in PATH_TARGETS:
+        if name.split()[-1] in classes:
+            targets += [int(row[0]) for row in mat_sample(
+                dump, f'oql "SELECT s.@objectAddress FROM {name} s"', PATH_SAMPLE)]
+    cases = [(target, paths, None) for target in targets for paths in (1, 30)]
+    cases += [(target, 30, excludes) for target in targets[1::3] for excludes in PATH_EXCLUDES]
+    rows = []
+    for target, paths, excludes in cases:
+        # MAT reads `$` in a pattern as the end of the name; ours takes it as it is.
+        theirs = "" if excludes is None else " -excludes " + excludes.replace("$", "\\$")
+        command = f"path2gc {target:#x} -numberOfPaths {paths}{theirs}"
+        options = ["-numberOfPaths", str(paths)]
+        if excludes is not None:
+            options += ["-excludes", excludes]
+        actual = our_path_rows(dump, target, options)
+        if actual is None:
+            continue
+        expected = mat_path_rows(mat_page(dump, command))
+        # MAT names no kind of root for the object asked about; ours does.
+        actual = [(*row[:3], row[3] if row[0] else set()) for row in actual]
+        if expected != actual:
+            differ = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
+                          min(len(expected), len(actual)))
+            rows.append((f"{command} (row {differ} of {len(expected)}/{len(actual)})",
+                         expected[differ:differ + 2], actual[differ:differ + 2]))
+    return rows
+
+
 def without_graph(report):
     """(report, missing): without a histogram Mnemosyne built no object graph,
     and what it lists as dominators are file records, not objects."""
@@ -2229,6 +2323,7 @@ def compare_dump(source, dump, show):
         *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
           for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
+        ("path2gc query", None if no_graph else diff_path2gc(dump, mat)),
         ("star patterns", None if no_graph else diff_star_patterns(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),

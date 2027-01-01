@@ -3,6 +3,7 @@ mod inspect;
 mod links;
 mod overview;
 mod parser;
+mod paths;
 mod registry;
 mod synth;
 mod types;
@@ -13,6 +14,7 @@ pub use executor::{
 };
 pub use links::About;
 pub use parser::{parse_query, parse_query_statement};
+pub use paths::PathsFound;
 pub use registry::{
     expand, open_row, run_query, run_query_on, Arrange, Column, ColumnKind, FlagSpec, ObjectSet,
     Objects, Page, QuerySpec, QueryTable, Retained, Row, Selection, QUERIES,
