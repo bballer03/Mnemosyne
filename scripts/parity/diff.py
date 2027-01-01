@@ -27,6 +27,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import re
 import shlex
@@ -209,6 +210,75 @@ def diff_fields(dump, classes):
                     actual = f"unreadable: {ours.get(key)!r}"
                 if expected != actual:
                     rows.append((f"{name} {address} {field}", expected, actual))
+    return rows if compared else None
+
+
+# Classes with static fields of every kind, checked against `object_info`.
+STATIC_CLASSES = ["java.lang.Long", "java.lang.Float", "java.lang.Double", "java.lang.Character",
+                  "java.lang.Boolean", "java.lang.String"]
+
+
+def info_rows(dump, address, section=None):
+    """The rows of `run object_info`, or those under its row called `section`."""
+    def ask(*expand):
+        out = subprocess.run(
+            [str(BIN), "run", str(dump), *KEEP_OURS, *expand, "object_info", address],
+            capture_output=True, text=True)
+        if out.returncode:
+            raise ToolError(out.stderr.strip()[-500:])
+        # name | type | value | address; a value can hold the separator.
+        return [(cells[0], cells[1], " | ".join(cells[2:-1]), cells[-1])
+                for cells in (line.split(" | ") for line in out.stdout.splitlines())
+                if len(cells) >= 4]
+    rows = ask()
+    if section is None:
+        return rows
+    return ask("--expand", str(next(i for i, row in enumerate(rows, 1) if row[0] == section)))
+
+
+def diff_statics(dump, classes):
+    """[(class and field, MAT, ours)] for the static fields of STATIC_CLASSES."""
+    rows = []
+    compared = 0
+    for name in STATIC_CLASSES:
+        if name not in classes:
+            continue
+        found = csv_rows(mat_query(dump, f'oql "SELECT s.@objectAddress, s.getStaticFields().size() '
+                                         f'FROM OBJECTS {name} s"'))
+        for address, size in (row[:2] for row in found[:1]):
+            address = hex(int(address))
+            ours = info_rows(dump, address, "statics")
+            compared += 1
+            if int(size) != len(ours):
+                rows.append((f"{name} statics", size, len(ours)))
+            # OQL cannot name `<resolved_references>`, and reads TRUE as a literal.
+            asked = [row for row in ours
+                     if row[0].isidentifier() and row[0].upper() not in ("TRUE", "FALSE", "NULL")]
+            if not asked:
+                continue
+            columns = ", ".join(f"s.{field}" + (".@objectAddress" if kind == "ref" else "")
+                                for field, kind, _, _ in asked)
+            theirs = csv_rows(mat_query(dump, f'oql "SELECT {columns} FROM OBJECTS {address} s"'))[0]
+            for (field, kind, value, target), text in zip(asked, theirs):
+                if kind == "ref":
+                    expected = int(text, 0) if text not in ("", "null") else None
+                    actual = None if value == "null" else int(target, 16)
+                elif kind in ("float", "double"):
+                    # MAT prints at most three decimals, and a float as a double.
+                    theirs_number, number = float(text.replace("∞", "Infinity")), float(value)
+                    same = (math.isnan(theirs_number) and math.isnan(number)
+                            or math.isclose(theirs_number, number, rel_tol=1e-7, abs_tol=5e-4))
+                    expected, actual = text, text if same else value
+                elif kind == "char" and value.startswith("\\u"):
+                    # MAT's CSV holds a control character as it is, and "?" for
+                    # half of a surrogate pair.
+                    code = int(value[2:], 16)
+                    char = "?" if 0xD800 <= code <= 0xDFFF else chr(code)
+                    expected, actual = text, text if text == char else value
+                else:
+                    expected, actual = text, value
+                if expected != actual:
+                    rows.append((f"{name} {field}", expected, actual))
     return rows if compared else None
 
 
@@ -1898,6 +1968,7 @@ def compare_dump(source, dump, show):
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),
         ("instance field values", diff_fields(dump, mat)),
+        ("static field values", None if no_graph else diff_statics(dump, mat)),
         ("string values", None if no_graph else diff_strings(dump, mat)),
         *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
           for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),

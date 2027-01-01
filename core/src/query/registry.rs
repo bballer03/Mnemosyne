@@ -14,10 +14,11 @@ use serde::Serialize;
 
 use super::{execute_query_statement, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
-use crate::hprof::{ClassId, ClassInfo};
+use crate::hprof::{ClassId, ClassInfo, ObjectId};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
+use super::inspect;
 use super::links::{self, About};
 use super::overview;
 
@@ -50,6 +51,8 @@ pub enum Objects {
     /// The whole heap when none are given.
     Optional,
     Required,
+    /// Exactly one object.
+    One,
 }
 
 /// One column of a result. The cells stay raw values until shown.
@@ -211,6 +214,16 @@ const LIST_OBJECTS: &str = "list_objects";
 
 const CLASS_REFERENCES: &str = "class_references";
 
+const OBJECT_INFO: &str = "object_info";
+
+/// `value` is a field's value, a size, or how many rows a section opens to.
+const INFO_COLUMNS: &[Column] = &[
+    column("name", ColumnKind::Text, false),
+    column("type", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+    column("address", ColumnKind::Address, false),
+];
+
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 
@@ -286,6 +299,16 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: class_references,
     },
     QuerySpec {
+        name: OBJECT_INFO,
+        category: "Objects",
+        help: "Say what one object is: its class, sizes, fields, statics and text",
+        flags: &[],
+        objects: Objects::One,
+        columns: INFO_COLUMNS,
+        tree: true,
+        rows: object_info,
+    },
+    QuerySpec {
         name: SHOW_RETAINED_SET,
         category: "Dominators",
         help: "Count by class what would be freed if a set of objects went away",
@@ -355,16 +378,27 @@ impl ObjectSet {
 
 /// What a row stands for. A group's members are found only when asked for.
 #[derive(Debug, Clone)]
-enum RowOf {
+pub(super) enum RowOf {
     Object(u32),
+    /// A fact or field of `object_info`, and the object it names.
+    Value(Option<u32>),
+    /// A row of `object_info` that opens to more of them.
+    Section(Section),
     Class(ClassId),
     Group(Arc<Group>),
     Members(Arc<Members>),
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum Section {
+    Rows(Arc<Vec<Row>>),
+    /// The elements of the array with this number, and how many it has.
+    Elements(u32, usize),
+}
+
 /// A row of `class_references`: objects of one class, and the row above.
 #[derive(Debug)]
-struct Members {
+pub(super) struct Members {
     class: ClassId,
     /// Their numbers, ascending.
     numbers: Vec<u32>,
@@ -375,7 +409,7 @@ struct Members {
 
 /// A row of a grouped histogram with rows under it.
 #[derive(Debug)]
-struct Group {
+pub(super) struct Group {
     /// What the row stands for, as [`Selection::description`] says it.
     what: String,
     /// The class whose own objects the row counts besides its rows'.
@@ -398,7 +432,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
                 classes.extend(group.own);
                 rows.extend(&group.rows);
             }
-            RowOf::Object(_) | RowOf::Members(_) => {}
+            RowOf::Object(_) | RowOf::Members(_) | RowOf::Value(_) | RowOf::Section(_) => {}
         }
     }
     classes
@@ -469,7 +503,27 @@ fn by_package(classes: Vec<Row>, from: usize) -> Vec<Row> {
 #[derive(Debug, Clone)]
 pub struct Row {
     pub cells: Vec<CellValue>,
-    of: RowOf,
+    pub(super) of: RowOf,
+}
+
+impl Row {
+    pub(super) fn new(cells: Vec<CellValue>, of: RowOf) -> Self {
+        Self { cells, of }
+    }
+
+    /// The one object or class the row stands for, if it stands for one.
+    pub fn subject(&self, snapshot: &impl Snapshot) -> Option<ObjectId> {
+        let address = |number: u32| snapshot.object_ids().0[number as usize];
+        match &self.of {
+            &RowOf::Object(number) | &RowOf::Value(Some(number)) => Some(address(number)),
+            &RowOf::Class(class) => snapshot.number_of(class).map(|_| class),
+            RowOf::Members(members) => match members.numbers[..] {
+                [number] => Some(address(number)),
+                _ => None,
+            },
+            RowOf::Group(_) | RowOf::Section(_) | RowOf::Value(None) => None,
+        }
+    }
 }
 
 /// The set a row stands for, told before any query runs on it.
@@ -514,6 +568,9 @@ struct Walk {
 enum Body {
     Made(Vec<Row>),
     Objects(Vec<u32>),
+    /// The elements of the array with this number, and how many it has: a row
+    /// each, made when read.
+    Elements(u32, usize),
 }
 
 /// How to sort and filter the rows of a result, as the user wrote it.
@@ -702,6 +759,11 @@ impl Ordered {
             None => None,
         };
         Ok(Self { filters, sort })
+    }
+
+    /// Whether the rows stay as they are.
+    fn is_none(&self) -> bool {
+        self.filters.is_empty() && self.sort.is_none()
     }
 
     fn keeps(&self, row: &Row) -> bool {
@@ -923,6 +985,7 @@ impl QueryTable {
         match &self.body {
             Body::Made(rows) => rows.len(),
             Body::Objects(objects) => objects.len(),
+            &Body::Elements(_, length) => length,
         }
     }
 
@@ -948,6 +1011,7 @@ impl QueryTable {
                 let id = snapshot.object_ids().0[number as usize];
                 Cow::Owned(source.object_row(number, id))
             }
+            &Body::Elements(number, _) => Cow::Owned(inspect::element_row(snapshot, number, at)),
         }
     }
 
@@ -1006,6 +1070,8 @@ impl QueryTable {
             .filter(|(_, column)| column.total)
             .map(|(at, column)| {
                 let sum = match &self.body {
+                    // None of the columns of `object_info` is summed.
+                    Body::Elements(..) => 0,
                     Body::Made(rows) => places
                         .clone()
                         .filter_map(|place| match rows[place].cells[at] {
@@ -1045,7 +1111,14 @@ impl QueryTable {
             snapshot,
             dominator,
         };
+        // Sorting or filtering the elements of an array needs them all.
+        if let Body::Elements(number, length) = self.body {
+            if !ordering.is_none() {
+                self.body = Body::Made(all_elements(snapshot, number, length));
+            }
+        }
         match &mut self.body {
+            Body::Elements(..) => {}
             Body::Made(rows) => {
                 rows.retain(|row| !stop_asked() && ordering.keeps(row));
                 ordering.sort(rows, &[]);
@@ -1075,14 +1148,20 @@ impl QueryTable {
             dominator,
         };
         let places = (0..self.len() as u32).take_while(|_| !stop_asked());
+        let of_made = |places: &mut dyn Iterator<Item = u32>, rows: &[Row]| {
+            let mut order: Vec<u32> = places
+                .filter(|&at| ordering.keeps(&rows[at as usize]))
+                .collect();
+            ordering.sort(&mut order, rows);
+            order
+        };
+        let mut places = places;
         Ok(match &self.body {
-            Body::Made(rows) => {
-                let mut order: Vec<u32> = places
-                    .filter(|&at| ordering.keeps(&rows[at as usize]))
-                    .collect();
-                ordering.sort(&mut order, rows);
-                order
+            Body::Made(rows) => of_made(&mut places, rows),
+            &Body::Elements(number, length) if !ordering.is_none() => {
+                of_made(&mut places, &all_elements(snapshot, number, length))
             }
+            Body::Elements(..) => places.collect(),
             Body::Objects(objects) => {
                 let mut order: Vec<u32> = if ordering.filters.is_empty() {
                     places.collect()
@@ -1100,7 +1179,7 @@ impl QueryTable {
     fn made(&self) -> &[Row] {
         match &self.body {
             Body::Made(rows) => rows,
-            Body::Objects(_) => &[],
+            Body::Objects(_) | Body::Elements(..) => &[],
         }
     }
 
@@ -1189,7 +1268,7 @@ impl QueryTable {
                         Some(loader) => (classes_under(row(at)?), loader),
                         None => (HashSet::new(), None),
                     },
-                    RowOf::Object(_) | RowOf::Members(_) => (HashSet::new(), None),
+                    _ => (HashSet::new(), None),
                 };
                 let objects = classes.iter().filter_map(|&id| snapshot.number_of(id));
                 set = ObjectSet::new(set.0.into_iter().chain(objects).chain(loader).collect());
@@ -1243,7 +1322,18 @@ impl QueryTable {
             });
             return Ok(level);
         }
+        if let RowOf::Section(Section::Elements(number, length)) = row.of {
+            return Ok(QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Elements(number, length),
+                self.input.clone(),
+            ));
+        }
         let rows = match &row.of {
+            RowOf::Section(Section::Rows(rows)) => rows.to_vec(),
+            RowOf::Section(Section::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
                 source.dominator_level(snapshot.object_ids().0[parent as usize])
             }
@@ -1280,6 +1370,8 @@ impl QueryTable {
                 dominator.dominated_by(id).len() > 0
             }
             RowOf::Group(group) => !group.rows.is_empty(),
+            RowOf::Section(Section::Rows(rows)) => !rows.is_empty(),
+            &RowOf::Section(Section::Elements(_, length)) => length > 0,
             RowOf::Members(members) => members.numbers.iter().any(|&number| {
                 if members.inbound {
                     snapshot.incoming_numbers(number).next().is_some()
@@ -1316,7 +1408,8 @@ impl QueryTable {
                 }
                 (what, None)
             }
-            &RowOf::Object(at) => {
+            RowOf::Value(None) | RowOf::Section(_) => ("no object".to_string(), None),
+            &RowOf::Object(at) | &RowOf::Value(Some(at)) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -1379,7 +1472,8 @@ impl QueryTable {
         let (mut numbers, mut classes) = (Vec::new(), HashSet::new());
         for row in rows {
             match &row.of {
-                &RowOf::Object(number) => numbers.push(number),
+                &RowOf::Object(number) | &RowOf::Value(Some(number)) => numbers.push(number),
+                RowOf::Value(None) | RowOf::Section(_) => {}
                 RowOf::Members(members) => numbers.extend(&members.numbers),
                 _ => classes.extend(classes_under(row)),
             }
@@ -1393,6 +1487,13 @@ impl QueryTable {
         }
         ObjectSet::new(numbers)
     }
+}
+
+fn all_elements(snapshot: &impl Snapshot, number: u32, length: usize) -> Vec<Row> {
+    (0..length)
+        .take_while(|_| !stop_asked())
+        .map(|at| inspect::element_row(snapshot, number, at))
+        .collect()
 }
 
 /// `SELECT * FROM` a class by its exact name; `None` if the name cannot be
@@ -1514,7 +1615,7 @@ pub fn run_query_on(
     if !no_objects && query.objects == Objects::None {
         return Err(format!("query '{name}' takes no objects"));
     }
-    if no_objects && query.objects == Objects::Required {
+    if no_objects && matches!(query.objects, Objects::Required | Objects::One) {
         return Err(format!(
             "query '{name}' needs objects: class names, addresses or OQL selects"
         ));
@@ -1541,6 +1642,9 @@ pub fn run_query_on(
         let given = given.map_or_else(Vec::new, |set| set.0);
         Some(object_set(given, &values, &flags, snapshot, dominator)?)
     };
+    if query.objects == Objects::One && input.as_ref().is_some_and(|set| set.0.len() != 1) {
+        return Err(format!("query '{name}' needs exactly one object"));
+    }
     let source = Source {
         snapshot,
         dominator,
@@ -1702,6 +1806,7 @@ trait Rows {
     fn dominator_tree(&self) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
+    fn object_info(&self, input: Option<&ObjectSet>) -> Body;
 }
 
 struct Source<'a, S> {
@@ -1715,6 +1820,10 @@ fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
 
 fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
     input.map_or_else(|| Body::Objects(Vec::new()), |set| source.list_objects(set))
+}
+
+fn object_info(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
+    rows.object_info(set)
 }
 
 /// The rows are made by [`run_query_on`], which knows the direction.
@@ -1897,7 +2006,7 @@ impl<S: Snapshot> Source<'_, S> {
             .enumerate()
             .filter_map(|(at, row)| match row.of {
                 RowOf::Class(class) => Some((class, at)),
-                RowOf::Object(_) | RowOf::Group(_) | RowOf::Members(_) => None,
+                _ => None,
             })
             .collect();
         let ids = self.snapshot.object_ids().0;
@@ -2101,6 +2210,14 @@ impl<S: Snapshot> Rows for Source<'_, S> {
                 of: RowOf::Class(class),
             })
             .collect()
+    }
+
+    fn object_info(&self, input: Option<&ObjectSet>) -> Body {
+        // `run_query_on` lets only a set of one object through.
+        Body::Made(match input.map(ObjectSet::numbers) {
+            Some(&[number]) => inspect::object_info(self.snapshot, self.dominator, number),
+            _ => Vec::new(),
+        })
     }
 
     fn list_objects(&self, set: &ObjectSet) -> Body {

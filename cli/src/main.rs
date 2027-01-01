@@ -1796,6 +1796,7 @@ fn run_help() -> String {
             Objects::None => "",
             Objects::Optional => " [objects]",
             Objects::Required => " <objects>",
+            Objects::One => " <object>",
         };
         help.push_str(&format!(
             "\n  {}{objects}  ({})\n      {}",

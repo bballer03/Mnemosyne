@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-13, P2-14, P2-15
+**Next three rows:** P2-14, P2-15, P2-16
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-13 done (inspector)
+- core/src/query/inspect.rs: `object_info`, rows named object, class, ... value;
+  sections open with `--expand`. `QueryRow.subject` is the object a row stands for.
+- UI: Inspector.tsx asks beside the running query (`bridge.inspect`). Browser
+  tests count host calls with `watchCommands`, which leaves the inspector's out.
+- Anything new in the index must survive JSON: floats are saved as bits.
+- Checks: target/p2-13/diff.sh (all dumps), `flock ../heavy.lock bash
+  target/p2-13/all.sh` (all 20 browser tests), target/p2-13/reopen.sh (every
+  dump reopens from its index), target/p2-13/time.sh (1 GB dump).
 
 ## P2-12 done (references by class)
 - `class_references` in core/src/query/registry.rs: `RowOf::Members` holds a

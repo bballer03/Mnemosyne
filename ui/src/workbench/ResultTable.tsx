@@ -36,7 +36,7 @@ const MAX_HEIGHT = 10_000_000;
 const MAX_RANGE = 100_000;
 
 /** Package part dim, class name normal; the package is shortened first, in its middle. */
-function ClassName({ name }: { name: string }) {
+export function ClassName({ name }: { name: string }) {
   const array = name.indexOf("[");
   const at = name.lastIndexOf(".", array < 0 ? name.length : array) + 1;
   const last = name.lastIndexOf(".", at - 2) + 1;
@@ -331,7 +331,11 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     }
   });
 
-  const picked = (path: number[], { cells, atLeast }: { cells: QueryCell[]; atLeast?: boolean }): Selected => ({
+  const picked = (
+    path: number[],
+    { cells, atLeast, subject }: { cells: QueryCell[]; atLeast?: boolean; subject?: string },
+  ): Selected => ({
+    subject,
     key: keyOf(path),
     path,
     cells,

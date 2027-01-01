@@ -263,21 +263,24 @@ export async function injectHostBridges(): Promise<boolean> {
     proposeFix: (input) => call("propose_fix", input as Record<string, unknown>),
   };
 
+  // Not through `invokeOperation`: such a call must not take the place of the
+  // running query, whose progress is shown and which Cancel stops.
+  async function beside(command: string, input: object): Promise<QueryPage> {
+    const { workspaceId, revision } = useInvestigationStore.getState();
+    const context = { workspaceId, revision, operationId: createOperationId() };
+    const result = await call<unknown>(command, { input: { ...input, context } });
+    if (!isOperationEnvelope<QueryPage>(result)) {
+      throw new Error("Operation host returned a response without an operation envelope.");
+    }
+    return result.data;
+  }
+
   hostWindow.__MNEMOSYNE_QUERY_BRIDGE__ = {
     listQueries: () => call("list_queries"),
     runQuery: (command, from) =>
       invokeOperation("query", (context) => call("run_query", { input: { command, from, context } })),
-    // Not through `invokeOperation`: a page of rows must not take the place of
-    // the running query, whose progress is shown and which Cancel stops.
-    getQueryRows: async (input) => {
-      const { workspaceId, revision } = useInvestigationStore.getState();
-      const context = { workspaceId, revision, operationId: createOperationId() };
-      const result = await call<unknown>("get_query_rows", { input: { ...input, context } });
-      if (!isOperationEnvelope<QueryPage>(result)) {
-        throw new Error("Operation host returned a response without an operation envelope.");
-      }
-      return result.data;
-    },
+    getQueryRows: (input) => beside("get_query_rows", input),
+    inspect: (address) => beside("run_query", { command: ["object_info", address] }),
     calculateRetained: (resultId, rows, precise) =>
       invokeOperation("query", (context) =>
         call("calculate_retained", { input: { resultId, rows, precise, context } }),

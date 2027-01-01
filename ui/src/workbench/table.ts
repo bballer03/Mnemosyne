@@ -47,7 +47,7 @@ export type Table = Arrange & {
   loadError?: string;
 };
 
-export type Selected = { key: string; path: number[]; cells: QueryCell[]; atLeast?: boolean };
+export type Selected = { key: string; path: number[]; cells: QueryCell[]; atLeast?: boolean; subject?: string };
 
 export const keyOf = (path: number[]) => path.join(".");
 

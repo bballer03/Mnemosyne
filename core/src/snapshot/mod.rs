@@ -102,7 +102,7 @@ use std::path::Path;
 /// of `ObjectGraph`/`DominatorTree` (or `SnapshotPayload` itself) changes in
 /// a wire-incompatible way. `mnemosyne_version` is informational only --
 /// `schema_version` is the enforced compatibility contract.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 8;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 9;
 
 /// Hash of the parser, graph and snapshot source this binary was built from
 /// (see `build.rs`). A snapshot written by other code may hold wrong numbers,
@@ -632,6 +632,38 @@ mod tests {
         assert_eq!(loaded.object_graph.objects.len(), 2);
     }
 
+    /// JSON has no NaN or infinity, and `java.lang.Float` and `Double` hold them
+    /// as static fields.
+    #[test]
+    fn static_numbers_that_are_not_finite_are_read_back() {
+        use crate::hprof::FieldValue;
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let heap_file = write_temp_heap(b"pretend hprof bytes");
+        let mut graph = make_graph();
+        let values = [
+            FieldValue::Float(f32::NAN),
+            FieldValue::Float(f32::NEG_INFINITY),
+            FieldValue::Double(f64::NAN),
+            FieldValue::Double(f64::INFINITY),
+        ];
+        let statics = values.map(|value| ("F".to_string(), value)).to_vec();
+        graph.statics.insert(1, statics.clone());
+        let dominator = build_dominator_tree(&graph);
+
+        let manifest = store
+            .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+        let loaded = store.load(&manifest.heap_sha256).unwrap();
+
+        // NaN is not equal to itself, so compare what is written.
+        assert_eq!(
+            format!("{:?}", loaded.object_graph.statics(1)),
+            format!("{statics:?}")
+        );
+    }
+
     #[test]
     fn load_missing_key_returns_snapshot_not_found() {
         let store_dir = tempfile::tempdir().unwrap();
@@ -711,7 +743,7 @@ mod tests {
                 .path()
                 .join(format!("{}.mnidx", manifest.heap_sha256)),
             &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
-            &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
+            &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION - 1),
         );
 
         let err = store

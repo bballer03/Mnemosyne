@@ -257,7 +257,8 @@ export function Workbench() {
   const tab = tabs.find((other) => other.id === activeId);
   const { queries, error } = useQueries(ready);
   // The row menu belongs to the tab it was opened on.
-  const [rowMenu, setRowMenu] = useState<At & { id: string }>();
+  // One opened in the inspector is on the object at `address`, not on the rows.
+  const [rowMenu, setRowMenu] = useState<At & { id: string; address?: string }>();
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
   const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
@@ -425,7 +426,15 @@ export function Workbench() {
             ) : null}
           </div>
         </main>
-        {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
+        {inspector.open ? (
+          <Inspector
+            tab={tab}
+            width={inspector.width}
+            onResize={inspector.resize}
+            onMenu={(at, address) => setRowMenu({ ...at, id: activeId, address })}
+            onOpen={(address) => void openAddress(address)}
+          />
+        ) : null}
       </div>
       <footer>
         {table ? (
@@ -437,20 +446,26 @@ export function Workbench() {
         {table?.note ? <span>{table.note}</span> : null}
         <RunningStatus />
       </footer>
-      {rowMenu && tab && rowMenu.id === tab.id && tab.table && tab.selected.length > 0 ? (
+      {rowMenu && tab && rowMenu.id === tab.id && (rowMenu.address || (tab.table && tab.selected.length > 0)) ? (
         <RowMenu
           at={rowMenu}
-          // A query that needs objects is offered only when the rows stand for one.
-          queries={queries.filter(
-            (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
-          )}
+          // A query is offered only when the rows stand for as much as it needs.
+          queries={queries.filter((query) => {
+            const objects = rowMenu.address ? 1 : selectionTotals(tab).objects;
+            if (query.objects === "one") return objects === 1;
+            return query.objects === "optional" || (query.objects === "required" && objects > 0);
+          })}
           busy={busy}
           onRun={(query, flags) => {
-            const { from, objects } = selectedRows(tab)!;
+            const { address } = rowMenu;
+            const selection = address === undefined ? selectedRows(tab)! : undefined;
+            const of = selection?.from ?? address!;
             const store = useWorkbenchStore.getState();
             // Of one object, both directions are shown, as the design has them.
-            if (query === "list_objects" && objects === 1) void store.references(from, flags.length > 0);
-            else void open([query, ...flags], from);
+            if (query === "list_objects" && (selection?.objects ?? 1) === 1) {
+              void store.references(of, flags.length > 0);
+            } else if (typeof of === "string") void open([query, of, ...flags]);
+            else void open([query, ...flags], of);
           }}
           onClose={() => setRowMenu(undefined)}
         />

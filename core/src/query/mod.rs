@@ -1,4 +1,5 @@
 mod executor;
+mod inspect;
 mod links;
 mod overview;
 mod parser;

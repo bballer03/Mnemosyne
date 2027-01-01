@@ -242,7 +242,7 @@ fn find_fresh_for_heap_returns_none_when_schema_version_mismatches() {
     edit_index(
         &path,
         &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
-        &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
+        &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION - 1),
     );
 
     let result = store

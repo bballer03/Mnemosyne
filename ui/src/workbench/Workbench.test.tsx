@@ -89,6 +89,8 @@ function fakeHost() {
       asked.push(input);
       return answer.rows!(input);
     },
+    // No row of these tables names an object.
+    inspect: () => new Promise(() => {}),
     calculateRetained: async () => [],
     closeQueryResult: async (resultId) => void closed.push(resultId),
   };

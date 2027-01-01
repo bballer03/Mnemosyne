@@ -30,9 +30,10 @@ pub struct ObjectGraph {
     /// Used to resolve class names, field names, etc.
     pub(crate) strings: HashMap<u64, String>,
 
-    /// The names of each class's [`ClassInfo::static_references`], in order.
+    /// Each class's static fields, in the order of the dump, which is also the
+    /// order of [`ClassInfo::static_references`].
     #[serde(default)]
-    pub(crate) static_names: HashMap<ClassId, Vec<String>>,
+    pub(crate) statics: HashMap<ClassId, Vec<(String, FieldValue)>>,
 
     /// LOAD_CLASS entries: class serial → (class_obj_id, name_string_id).
     pub(crate) loaded_classes: HashMap<u32, LoadedClass>,
@@ -250,8 +251,34 @@ pub mod field_types {
     pub const LONG: u8 = 11;
 }
 
+/// A float is written as its bits: JSON has no NaN or infinity.
+mod f32_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        u32::deserialize(deserializer).map(f32::from_bits)
+    }
+}
+
+/// As [`f32_bits`].
+mod f64_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        u64::deserialize(deserializer).map(f64::from_bits)
+    }
+}
+
 /// Typed representation of a single field value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FieldValue {
     Boolean(bool),
     Byte(i8),
@@ -259,8 +286,8 @@ pub enum FieldValue {
     Short(i16),
     Int(i32),
     Long(i64),
-    Float(f32),
-    Double(f64),
+    Float(#[serde(with = "f32_bits")] f32),
+    Double(#[serde(with = "f64_bits")] f64),
     ObjectRef(Option<ObjectId>),
 }
 
@@ -379,7 +406,7 @@ fn class_field_layout(
     fields
 }
 
-fn read_field_value(bytes: &[u8], field_type: u8, id_size: u8) -> Option<FieldValue> {
+pub(crate) fn read_field_value(bytes: &[u8], field_type: u8, id_size: u8) -> Option<FieldValue> {
     let mut cursor = Cursor::new(bytes);
     match field_type {
         field_types::BOOLEAN => Some(FieldValue::Boolean(bytes.first().copied()? != 0)),
@@ -410,7 +437,7 @@ impl ObjectGraph {
             classes: HashMap::new(),
             gc_roots: Vec::new(),
             strings: HashMap::new(),
-            static_names: HashMap::new(),
+            statics: HashMap::new(),
             loaded_classes: HashMap::new(),
             stack_traces: HashMap::new(),
             stack_frames: HashMap::new(),
@@ -561,9 +588,19 @@ impl ObjectGraph {
         })
     }
 
-    /// The names of `class`'s static references, in their order.
-    pub(crate) fn static_names(&self, class: ClassId) -> &[String] {
-        self.static_names.get(&class).map_or(&[], Vec::as_slice)
+    /// `class`'s static fields.
+    pub(crate) fn statics(&self, class: ClassId) -> &[(String, FieldValue)] {
+        self.statics.get(&class).map_or(&[], Vec::as_slice)
+    }
+
+    /// The element at `at` of the object array with this number, null as
+    /// `None`; `None` outside it.
+    pub(crate) fn element(&self, number: u32, at: usize) -> Option<Option<ObjectId>> {
+        let width = usize::from(self.identifier_size).clamp(1, 8);
+        let bytes = self.objects.element_bytes(number as usize, width);
+        let element = bytes.chunks_exact(width).nth(at)?;
+        let id = element.iter().fold(0, |id, &b| id << 8 | u64::from(b));
+        Some((id != 0).then_some(id))
     }
 
     /// The objects `id` references, its class first, each once: MAT's outbound
