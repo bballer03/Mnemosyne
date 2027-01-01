@@ -5,9 +5,39 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-09, P2-10, P2-11
+**Next three rows:** P2-12, P2-13, P2-14
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-10, P2-11 done (reference trees by object)
+- core/src/query/links.rs: what a row opens to, field names, text, roots.
+  `QueryTable::about` gives them to the host; `walks_references` marks the table.
+- UI: `table.objects` makes top rows lazy lines (table.ts `objectLines`); the
+  References tab is `Tab.other` (store.ts `references`, `swap`).
+- P2-12 (by class) can use `links::referenced`; its rows are made, not lazy.
+- Browser tests: `flock ../heavy.lock bash target/p2-10/browser.sh .` with HUB,
+  HUB_REFERRERS, ARTIFACT, DOMINATORS, BIG, BIG_OBJECTS exported as in
+  target/p2-08/all.sh (test 18: `-t "opens to what"`, REFERENCES_SCREENSHOT).
+
+## P2-26 done (object lists on big dumps)
+- `QueryTable` has no `rows` field: use `len`, `row`, `rows(range)`, `page`;
+  an object list's rows are `Body::Objects` and are made when read. `arrange`,
+  `order`, `sums` and `selection` take the snapshot and dominator tree.
+- A tree level (P2-10, P2-11) that can hold millions of objects must be
+  `Body::Objects` too, not made rows.
+- Checks: target/p2-26/evidence.sh (`same.py` needs old-cli, which may be gone).
+- `cargo fmt` of tauri/ reports an old difference in tauri/src/logging; left.
+
+## P2-09 done (retained size of histogram rows)
+- `calculate_retained` host operation; `calculate` in store.ts; Histogram.tsx has
+  "Retained: estimate|exact" and "Calculate shown|N selected".
+- The host's histograms have a `retained_size` column `run` has not.
+- MAT keeps computed retained sizes in its index folder: ask it for estimates
+  on a fresh one (target/p2-08/mat_rows.py does).
+- Browser test 17: `-t "retained sizes on request"`, RETAINED_SCREENSHOT. All
+  seventeen: `flock ../heavy.lock bash target/p2-08/all.sh`.
+- The session tests were broken since P2-07 (they took `histogram` to be the
+  first query); fixed here. Run them when session-ops or the registry changes.
 
 ## P2-08 done (histogram screen)
 - ui/src/workbench/Histogram.tsx (toolbar); `regroup` in store.ts; ResultTable
@@ -94,8 +124,6 @@ NEXT: BUILD phase=2
   limit), get_query_selection, close_query_result. Rows are addressed by paths
   of row numbers as shown. run_query and get_query_rows need a context.
 - The UI bridge calls list, run, rows and close; not get_query_selection yet.
-- New row P2-26 (todo): huge object lists are slow and use GBs. Do it before
-  P2-10. Do not run list_objects over all of big-1g without need.
 - Browser test 8 needs MNEMOSYNE_CLI. Session tests: `cargo test
   --manifest-path tauri/session-ops/Cargo.toml --features test-fixtures`.
 - `cargo clippy` of session-ops itself has 2 old warnings in host.rs.

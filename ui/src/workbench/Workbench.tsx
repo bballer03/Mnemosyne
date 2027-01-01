@@ -22,7 +22,7 @@ import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
 import { HistogramBar, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
-import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
+import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
@@ -70,6 +70,7 @@ function selectedRows(tab: Tab | undefined) {
 }
 
 async function cancelRunning() {
+  useWorkbenchStore.getState().stopCalculating();
   const store = useInvestigationStore.getState();
   const active = store.activeOperation;
   if (!active || !store.requestOperationCancellation(active)) return;
@@ -84,7 +85,8 @@ async function cancelRunning() {
 function RunningStatus() {
   const operation = useInvestigationStore((state) => state.activeOperation);
   const tab = useWorkbenchStore((state) => runningTab(state.tabs));
-  if (!tab) return null;
+  const calculating = useWorkbenchStore((state) => state.calculating);
+  if (!tab && !calculating) return null;
 
   const percent =
     operation && !operation.indeterminate && operation.total
@@ -92,8 +94,9 @@ function RunningStatus() {
       : "";
   return (
     <span className="wb-running">
-      {operation?.status === "cancelling" ? "Cancelling" : "Running"} {tab.title}
-      {percent}
+      {calculating
+        ? `${calculating.stopped ? "Cancelling" : "Calculating"} retained size, ${count(calculating.done)} of ${count(calculating.of)}`
+        : `${operation?.status === "cancelling" ? "Cancelling" : "Running"} ${tab!.title}${percent}`}
       <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancelRunning()}>
         Cancel
       </button>
@@ -120,10 +123,10 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
   const history = useWorkbenchStore((state) => state.history);
   const tabs = useWorkbenchStore((state) => state.tabs);
   const closed = useWorkbenchStore((state) => state.closed);
+  const busy = useWorkbenchStore(isBusy);
   const back = useWorkbenchStore((state) => visitAt(state, -1) !== undefined);
   const forward = useWorkbenchStore((state) => visitAt(state, 1) !== undefined);
   const { go, reopen } = useWorkbenchStore.getState();
-  const busy = runningTab(tabs) !== undefined;
 
   return (
     <div className="wb-history">
@@ -193,6 +196,7 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
       </p>
     );
   }
+  if (tab.other) return <References tab={tab} onMenu={onMenu} onQuery={onQuery} />;
   return (
     <ResultTable
       key={tab.table!.resultId}
@@ -203,6 +207,35 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
       defaultSort={histogram && { column: "shallow_size", descending: true }}
       unfiltered={histogram && ["class"]}
     />
+  );
+}
+
+const DIRECTIONS = [
+  { incoming: true, name: "Incoming", help: "What points at this object" },
+  { incoming: false, name: "Outgoing", help: "What this object points at" },
+];
+
+/** One object's references, both ways. Using a pane makes it the tab's own. */
+function References({ tab, onMenu, onQuery }: Pick<ResultProps, "tab" | "onMenu" | "onQuery">) {
+  const { swap } = useWorkbenchStore.getState();
+  return (
+    <div className="wb-references">
+      {DIRECTIONS.map(({ incoming, name, help }) => {
+        const used = Boolean(tab.incoming) === incoming;
+        const shown: Tab = used ? tab : { ...tab, ...tab.other! };
+        const use = () => {
+          if (!used) swap(tab.id);
+        };
+        return (
+          <section key={name} aria-label={name} onPointerDownCapture={use} onKeyDownCapture={use}>
+            <h2>
+              {name} <span className="wb-muted">{help}</span>
+            </h2>
+            <ResultTable key={shown.table!.resultId} tab={shown} onMenu={onMenu} onQuery={onQuery} />
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -226,7 +259,7 @@ export function Workbench() {
   // The row menu belongs to the tab it was opened on.
   const [rowMenu, setRowMenu] = useState<At & { id: string }>();
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
-  const busy = runningTab(tabs) !== undefined;
+  const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
 
   useEffect(() => {
@@ -320,7 +353,7 @@ export function Workbench() {
   const table = tab?.id === OVERVIEW ? undefined : tab?.table;
   const top = table?.levels[""];
   // A tree lists only some of its rows until asked for more.
-  const listed = table?.tree ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
+  const listed = table?.tree && !table.objects ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
   return (
     <div className="wb">
       <DesktopOpenHeapMenuHandler />
@@ -412,7 +445,13 @@ export function Workbench() {
             (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
           )}
           busy={busy}
-          onRun={(query) => void open(query, selectedRows(tab)!.from)}
+          onRun={(query, flags) => {
+            const { from, objects } = selectedRows(tab)!;
+            const store = useWorkbenchStore.getState();
+            // Of one object, both directions are shown, as the design has them.
+            if (query === "list_objects" && objects === 1) void store.references(from, flags.length > 0);
+            else void open([query, ...flags], from);
+          }}
           onClose={() => setRowMenu(undefined)}
         />
       ) : null}

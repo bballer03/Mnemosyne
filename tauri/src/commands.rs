@@ -17,7 +17,8 @@ use mnemosyne_desktop_session::host::{
     PickHeapFileResult, SaveSnapshotInput,
 };
 use mnemosyne_desktop_session::queries::{
-    QueryRows, QueryRowsInput, QuerySelection, RunQueryInput, SelectedRows,
+    QueryRows, QueryRowsInput, QuerySelection, RetainedInput, RetainedRow, RunQueryInput,
+    SelectedRows,
 };
 use mnemosyne_desktop_session::{
     startup_heap_path_from_args, CancelOperationResult, EventSink, HeapSession, OperationContext,
@@ -195,6 +196,15 @@ pub async fn get_query_rows(
     state: State<'_, HeapSession>,
 ) -> Result<OperationEnvelope<QueryRows>, String> {
     host::get_query_rows(input, &event_sink(app), &state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn calculate_retained(
+    input: RetainedInput,
+    app: AppHandle,
+    state: State<'_, HeapSession>,
+) -> Result<OperationEnvelope<Vec<RetainedRow>>, String> {
+    host::calculate_retained(input, &event_sink(app), &state)
 }
 
 #[tauri::command(rename_all = "camelCase")]

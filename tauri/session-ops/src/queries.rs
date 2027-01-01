@@ -6,14 +6,15 @@
 //! names the same row however the result is arranged.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
 use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::query::{
-    run_query_on, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, QueryTable, Row,
-    QUERIES,
+    run_query_on, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, QueryTable,
+    Retained, Row, QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -105,6 +106,28 @@ pub struct QueryResult {
     levels: HashMap<Vec<usize>, QueryTable>,
     /// The rows each level shows, in order, by path.
     orders: HashMap<Vec<usize>, Vec<u32>>,
+    /// The retained sizes worked out, by row path.
+    retained: HashMap<Vec<usize>, Retained>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedInput {
+    pub result_id: String,
+    /// The path of each row.
+    pub rows: Vec<Vec<usize>>,
+    /// Measure each retained set instead of the quick lower bound.
+    #[serde(default)]
+    pub precise: bool,
+    pub context: Option<OperationContext>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedRow {
+    pub path: Vec<usize>,
+    pub bytes: u64,
+    pub at_least: bool,
 }
 
 /// The sort and filters of a request, as `run` takes them.
@@ -169,6 +192,8 @@ pub struct QueryRows {
     pub result_id: String,
     pub columns: &'static [Column],
     pub tree: bool,
+    /// The rows are objects that open to their references.
+    pub objects: bool,
     /// The rows of the level, of which `rows` are some.
     pub total_rows: usize,
     pub totals: Map<String, Value>,
@@ -186,6 +211,12 @@ pub struct QueryRow {
     pub id: u32,
     pub cells: Vec<Value>,
     pub has_children: bool,
+    /// Field names, text value and roots of a row of an object list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
+    /// The row's retained size is a lower bound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -243,11 +274,17 @@ fn cell(cell: &CellValue) -> Value {
     }
 }
 
-fn row_of(table: &QueryTable, id: usize) -> Result<&Row, String> {
-    table
-        .rows
-        .get(id)
-        .ok_or_else(|| format!("no row {id}: there are {}", table.rows.len()))
+fn row_of<'a>(
+    table: &'a QueryTable,
+    id: usize,
+    graph: &ObjectGraph,
+    dominator: &DominatorTree,
+) -> Result<Cow<'a, Row>, String> {
+    if id < table.len() {
+        Ok(table.row(id, graph, dominator))
+    } else {
+        Err(format!("no row {id}: there are {}", table.len()))
+    }
 }
 
 impl QueryResult {
@@ -266,11 +303,14 @@ impl QueryResult {
             }
             None => None,
         };
+        let mut base = run_query_on(&input.command, given, graph, dominator)?;
+        base.add_retained_column();
         let mut result = Self {
-            base: run_query_on(&input.command, given, graph, dominator)?,
+            base,
             arrange: Arrange::default(),
             levels: HashMap::new(),
             orders: HashMap::new(),
+            retained: HashMap::new(),
         };
         let id = Uuid::new_v4().to_string();
         let page = result.rows(
@@ -308,22 +348,34 @@ impl QueryResult {
                 continue;
             }
             let parent = self.level(&here[..depth - 1]);
-            let row = row_of(parent, here[depth - 1])?;
-            let level = parent.below(row, graph, dominator)?;
+            let row = row_of(parent, here[depth - 1], graph, dominator)?;
+            let mut level = parent.below(&row, graph, dominator)?;
+            level.add_retained_column();
+            for (row, &size) in &self.retained {
+                if row.split_last().is_some_and(|(_, above)| above == here) {
+                    level.set_retained(row[depth], size.bytes);
+                }
+            }
             self.levels.insert(here.to_vec(), level);
         }
         Ok(())
     }
 
     /// Sort and filter the level at `path` as `shown` asks.
-    fn order(&mut self, path: &[usize], shown: &Shown) -> Result<(), String> {
+    fn order(
+        &mut self,
+        path: &[usize],
+        shown: &Shown,
+        graph: &ObjectGraph,
+        dominator: &DominatorTree,
+    ) -> Result<(), String> {
         let arrange = shown.arrange();
         if arrange != self.arrange {
             self.orders.clear();
             self.arrange = arrange;
         }
         if !self.orders.contains_key(path) {
-            let order = self.level(path).order(&self.arrange)?;
+            let order = self.level(path).order(&self.arrange, graph, dominator)?;
             self.orders.insert(path.to_vec(), order);
         }
         Ok(())
@@ -341,29 +393,44 @@ impl QueryResult {
         dominator: &DominatorTree,
     ) -> Result<QueryRows, String> {
         self.open(path, graph, dominator)?;
-        self.order(path, shown)?;
+        self.order(path, shown, graph, dominator)?;
         let table = self.level(path);
         let order = &self.orders[path];
-        let row = |&at: &u32| &table.rows[at as usize];
+        let total = |places: &[u32]| {
+            let places = places.iter().map(|&at| at as usize);
+            sums(table.sums(places, graph, dominator))
+        };
         let start = offset.min(order.len());
         let end = start.saturating_add(limit).min(order.len());
         let after = &order[end..];
         let more = (!after.is_empty()).then(|| {
-            let mut more = sums(table.sums(after.iter().map(row)));
+            let mut more = total(after);
             more.insert("rows".into(), after.len().into());
             Value::Object(more)
         });
+        let shown: Vec<(u32, Cow<'_, Row>)> = order[start..end]
+            .iter()
+            .map(|&id| (id, table.row(id as usize, graph, dominator)))
+            .collect();
+        let rows: Vec<&Row> = shown.iter().map(|(_, row)| row.as_ref()).collect();
+        let mut about = table.about(&rows, graph).into_iter();
         Ok(QueryRows {
             result_id: id.to_string(),
             columns: table.columns,
             tree: table.tree,
+            objects: table.walks_references(),
             total_rows: order.len(),
-            totals: sums(table.sums(order.iter().map(row))),
-            rows: order[start..end]
+            totals: total(order),
+            rows: shown
                 .iter()
-                .map(|at| (*at, row(at)))
+                .map(|(id, row)| (*id, row))
                 .map(|(id, row)| QueryRow {
                     id,
+                    about: about.next(),
+                    at_least: self
+                        .retained
+                        .get(&[path, &[id as usize]].concat())
+                        .is_some_and(|size| size.at_least),
                     cells: row.cells.iter().map(cell).collect(),
                     has_children: table.has_children(graph, dominator, row),
                 })
@@ -371,6 +438,86 @@ impl QueryResult {
             more,
             note: graph.heap_note(),
         })
+    }
+
+    /// The retained sizes of the rows at `paths`, computing those not held.
+    /// A measured size is never replaced by an estimate. [`Self::keep_retained`]
+    /// keeps them, once the work is known not to have been cancelled.
+    pub(crate) fn retained(
+        &mut self,
+        paths: &[Vec<usize>],
+        precise: bool,
+        graph: &ObjectGraph,
+        dominator: &DominatorTree,
+    ) -> Result<Vec<RetainedRow>, String> {
+        self.open_all(paths, graph, dominator)?;
+        if !self.base.takes_retained() {
+            return Err("this result has no retained size to calculate".to_string());
+        }
+        let held = |path: &Vec<usize>| {
+            self.retained
+                .get(path)
+                .copied()
+                .filter(|size| !precise || !size.at_least)
+        };
+        let mut wanted: HashMap<&[usize], Vec<&Vec<usize>>> = HashMap::new();
+        let mut sizes = HashMap::new();
+        for path in paths {
+            match held(path) {
+                Some(size) => {
+                    sizes.insert(path, size);
+                }
+                None => wanted
+                    .entry(&path[..path.len() - 1])
+                    .or_default()
+                    .push(path),
+            }
+        }
+        for (above, mut rows) in wanted {
+            rows.sort_unstable();
+            rows.dedup();
+            let ids: Vec<usize> = rows.iter().map(|path| path[above.len()]).collect();
+            let computed = self
+                .level(above)
+                .retained(&ids, precise, graph, dominator)?;
+            sizes.extend(rows.into_iter().zip(computed));
+        }
+        Ok(paths
+            .iter()
+            .map(|path| {
+                let size = sizes[path];
+                RetainedRow {
+                    path: path.clone(),
+                    bytes: size.bytes,
+                    at_least: size.at_least,
+                }
+            })
+            .collect())
+    }
+
+    /// Keep computed sizes, in the rows too so that they sort and filter. The
+    /// order shown stays until a sort or filter is asked for again.
+    pub(crate) fn keep_retained(&mut self, rows: &[RetainedRow]) {
+        for row in rows {
+            let Some((&at, above)) = row.path.split_last() else {
+                continue;
+            };
+            let size = Retained {
+                bytes: row.bytes,
+                at_least: row.at_least,
+            };
+            self.retained.insert(row.path.clone(), size);
+            let arrange = &self.arrange;
+            let mut uses = arrange.sort.iter().chain(&arrange.filters);
+            if uses.any(|words| words.starts_with("retained_size")) {
+                self.orders.clear();
+            }
+            let level = self.levels.get_mut(above);
+            let level = level.or_else(|| above.is_empty().then_some(&mut self.base));
+            if let Some(level) = level {
+                level.set_retained(at, size.bytes);
+            }
+        }
     }
 
     /// Work out the levels that hold the rows at `paths`.
@@ -386,7 +533,7 @@ impl QueryResult {
         for path in paths {
             let (&id, above) = path.split_last().ok_or("a row needs a path")?;
             self.open(above, graph, dominator)?;
-            row_of(self.level(above), id)?;
+            row_of(self.level(above), id, graph, dominator)?;
         }
         Ok(())
     }
@@ -399,11 +546,14 @@ impl QueryResult {
         dominator: &DominatorTree,
     ) -> Result<ObjectSet, String> {
         self.open_all(paths, graph, dominator)?;
-        let rows = paths.iter().map(|path| {
-            let above = &path[..path.len() - 1];
-            &self.level(above).rows[path[above.len()]]
-        });
-        Ok(self.base.objects_of(graph, rows))
+        let rows: Vec<Cow<'_, Row>> = paths
+            .iter()
+            .map(|path| {
+                let above = &path[..path.len() - 1];
+                self.level(above).row(path[above.len()], graph, dominator)
+            })
+            .collect();
+        Ok(self.base.objects_of(graph, rows.iter().map(Cow::as_ref)))
     }
 
     pub(crate) fn selection(
@@ -415,7 +565,9 @@ impl QueryResult {
         if let [path] = paths {
             self.open_all(paths, graph, dominator)?;
             let above = &path[..path.len() - 1];
-            let one = self.level(above).selection(graph, path[above.len()] + 1)?;
+            let one = self
+                .level(above)
+                .selection(graph, dominator, path[above.len()] + 1)?;
             return Ok(QuerySelection {
                 objects: one.objects,
                 description: one.description,
@@ -484,10 +636,9 @@ mod tests {
             .collect()
     }
 
-    fn expected(table: &QueryTable) -> Vec<Value> {
+    fn expected(table: &QueryTable, graph: &ObjectGraph, dominator: &DominatorTree) -> Vec<Value> {
         table
-            .rows
-            .iter()
+            .rows(0..table.len(), graph, dominator)
             .map(|row| row.cells.iter().map(cell).collect::<Vec<_>>().into())
             .collect()
     }
@@ -517,30 +668,41 @@ mod tests {
         let (state, graph, dominator) = loaded();
         let first = run(&state, json!({ "command": ["histogram"], "limit": 1 })).unwrap();
         let mut table = run_query(&words(&["histogram"]), &graph, &dominator).unwrap();
-        assert_eq!(cells(&first), expected(&table)[..1]);
-        assert_eq!(first["totalRows"], table.rows.len());
-        assert_eq!(first["totals"], Value::Object(sums(table.totals())));
-        assert_eq!(first["more"]["rows"], table.rows.len() - 1);
+        table.add_retained_column();
+        assert_eq!(cells(&first), expected(&table, &graph, &dominator)[..1]);
+        assert_eq!(first["totalRows"], table.len());
+        assert_eq!(
+            first["totals"],
+            Value::Object(sums(table.totals(&graph, &dominator)))
+        );
+        assert_eq!(first["more"]["rows"], table.len() - 1);
 
         let second = rows(
             &state,
             json!({ "resultId": first["resultId"], "offset": 1, "limit": 1 }),
         )
         .unwrap();
-        assert_eq!(cells(&second), expected(&table)[1..2]);
+        assert_eq!(cells(&second), expected(&table, &graph, &dominator)[1..2]);
 
         let shown = json!({
             "resultId": first["resultId"], "sort": "class:asc", "filters": ["class=a"]
         });
         let arranged = rows(&state, shown).unwrap();
         table
-            .arrange(&Arrange {
-                sort: Some("class:asc".into()),
-                filters: vec!["class=a".into()],
-            })
+            .arrange(
+                &Arrange {
+                    sort: Some("class:asc".into()),
+                    filters: vec!["class=a".into()],
+                },
+                &graph,
+                &dominator,
+            )
             .unwrap();
-        assert_eq!(cells(&arranged), expected(&table));
-        assert_eq!(arranged["totals"], Value::Object(sums(table.totals())));
+        assert_eq!(cells(&arranged), expected(&table, &graph, &dominator));
+        assert_eq!(
+            arranged["totals"],
+            Value::Object(sums(table.totals(&graph, &dominator)))
+        );
         assert_eq!(arranged["more"], Value::Null);
         // A row keeps its id however the result is sorted and filtered.
         let plain = rows(&state, json!({ "resultId": first["resultId"] })).unwrap();
@@ -550,12 +712,43 @@ mod tests {
         }
     }
 
+    /// An object list makes its rows only when they are read.
+    #[test]
+    fn an_object_list_sorts_and_filters_to_the_same_rows_as_its_made_ones() {
+        let (state, graph, dominator) = loaded();
+        let command = ["list_objects", ".*"];
+        let first = run(&state, json!({ "command": command })).unwrap();
+        let table = run_query(&words(&command), &graph, &dominator).unwrap();
+        let all = expected(&table, &graph, &dominator);
+        assert_eq!(cells(&first), all);
+
+        let sorted = rows(
+            &state,
+            json!({ "resultId": first["resultId"], "sort": "shallow_size:desc" }),
+        )
+        .unwrap();
+        let mut by_size = all.clone();
+        by_size.sort_by_key(|row| std::cmp::Reverse(row[2].as_u64()));
+        assert_eq!(cells(&sorted), by_size);
+        assert_eq!(sorted["totals"], first["totals"]);
+
+        let name = all[0][1].clone();
+        let filter = format!("class=^{}$", name.as_str().unwrap().replace('$', "\\$"));
+        let kept = rows(
+            &state,
+            json!({ "resultId": first["resultId"], "filters": [filter] }),
+        )
+        .unwrap();
+        let named: Vec<Value> = all.into_iter().filter(|row| row[1] == name).collect();
+        assert_eq!(cells(&kept), named);
+    }
+
     #[test]
     fn a_tree_level_and_the_objects_of_rows_are_those_of_run() {
         let (state, graph, dominator) = loaded();
         let top = run(&state, json!({ "command": ["dominator_tree"] })).unwrap();
         let table = || run_query(&words(&["dominator_tree"]), &graph, &dominator).unwrap();
-        assert_eq!(cells(&top), expected(&table()));
+        assert_eq!(cells(&top), expected(&table(), &graph, &dominator));
         let parent = top["rows"]
             .as_array()
             .unwrap()
@@ -575,7 +768,7 @@ mod tests {
             &dominator,
         )
         .unwrap();
-        assert_eq!(cells(&level), expected(&below));
+        assert_eq!(cells(&level), expected(&below, &graph, &dominator));
 
         let histogram = run(&state, json!({ "command": ["histogram"] })).unwrap();
         let listed = run(
@@ -588,7 +781,7 @@ mod tests {
         .unwrap();
         let histogram_table = run_query(&words(&["histogram"]), &graph, &dominator).unwrap();
         let opened = open_row(&histogram_table, 1, &graph, &dominator).unwrap();
-        assert_eq!(cells(&listed), expected(&opened));
+        assert_eq!(cells(&listed), expected(&opened, &graph, &dominator));
 
         let one = call(
             &state,
@@ -596,7 +789,7 @@ mod tests {
             json!({ "input": { "resultId": histogram["resultId"], "rows": [[0]] } }),
         )
         .unwrap();
-        let selection = histogram_table.selection(&graph, 1).unwrap();
+        let selection = histogram_table.selection(&graph, &dominator, 1).unwrap();
         assert_eq!(one["objects"], selection.objects);
         assert_eq!(one["description"], selection.description);
 
@@ -658,5 +851,41 @@ mod tests {
             .unwrap_err();
         assert!(error.starts_with("operation_cancelled"), "{error}");
         assert!(state.queries.is_empty());
+    }
+
+    #[test]
+    fn retained_sizes_are_kept_with_the_result_and_sort_it() {
+        let (state, _, _) = loaded();
+        let page = run(&state, json!({ "command": ["histogram"] })).unwrap();
+        let id = page["resultId"].clone();
+        assert!(page["rows"][0]["cells"][3].is_null());
+        let calculate = |rows: Value, precise: bool| {
+            let input =
+                json!({ "resultId": id, "rows": rows, "precise": precise, "context": context() });
+            call(&state, "calculate_retained", json!({ "input": input }))
+                .map(|envelope| envelope["data"].clone())
+        };
+
+        let first = page["rows"][0]["id"].clone();
+        let estimate = calculate(json!([[first]]), false).unwrap();
+        assert_eq!(estimate[0]["atLeast"], true);
+        let exact = calculate(json!([[first]]), true).unwrap();
+        assert_eq!(exact[0]["atLeast"], false);
+        assert!(exact[0]["bytes"].as_u64() >= estimate[0]["bytes"].as_u64());
+        // A measured size is not replaced by an estimate.
+        assert_eq!(calculate(json!([[first]]), false).unwrap(), exact);
+
+        let sorted = rows(
+            &state,
+            json!({ "resultId": id, "sort": "retained_size:desc" }),
+        )
+        .unwrap();
+        assert_eq!(sorted["rows"][0]["id"], first);
+        assert_eq!(sorted["rows"][0]["cells"][3], exact[0]["bytes"]);
+        assert!(sorted["rows"][1]["cells"][3].is_null());
+        assert!(calculate(json!([[99_999]]), false).is_err());
+        let listed = run(&state, json!({ "command": ["dominator_tree"] })).unwrap();
+        let input = json!({ "resultId": listed["resultId"], "rows": [[0]], "context": context() });
+        assert!(call(&state, "calculate_retained", json!({ "input": input })).is_err());
     }
 }

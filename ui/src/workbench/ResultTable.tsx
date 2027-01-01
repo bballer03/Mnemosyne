@@ -8,9 +8,9 @@ import {
 } from "react";
 
 import { cellText, columnLabel, count, NOT_AVAILABLE, sizeCell, sharePercent } from "./format";
-import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
+import { queryBridge, type About, type QueryCell, type QueryColumn, type QueryRow } from "./query-client";
 import type { At } from "./Menu";
-import { useWorkbenchStore, type Tab } from "./store";
+import { isBusy, useWorkbenchStore, type Tab } from "./store";
 import {
   CHUNK,
   keyOf,
@@ -64,6 +64,20 @@ export function ResultValue({ column, value }: { column: QueryColumn; value: Que
   if (column.name === "class") return <ClassName name={String(value)} />;
   if (column.type === "address") return <i>{String(value)}</i>;
   return <span title={String(value)}>{String(value)}</span>;
+}
+
+/** An object as one value: the field that links it, class, address, text and roots. */
+function ObjectValue({ cells, columns, about }: { cells: QueryCell[]; columns: QueryColumn[]; about?: About }) {
+  const of = (name: string) => String(cells[columns.findIndex((column) => column.name === name)]);
+  return (
+    <span className="wb-object">
+      {about?.field ? <span className="wb-field" title={about.field}>{about.field}</span> : null}
+      <ClassName name={of("class")} />
+      <i>@ {of("address")}</i>
+      {about?.value !== undefined ? <span className="wb-value" title={about.value}>"{about.value}"</span> : null}
+      {about?.roots?.length ? <i className="wb-roots">{about.roots.join(", ")}</i> : null}
+    </span>
+  );
 }
 
 function isNumber(column: QueryColumn) {
@@ -129,9 +143,14 @@ function useView(table: Table, count: number) {
   return { box, measure, reveal, first, start, end, above, below };
 }
 
-function ShareValue({ value, whole }: { value: QueryCell; whole: number | undefined }) {
+function ShareValue({ value, whole, atLeast }: { value: QueryCell; whole: number | undefined; atLeast?: boolean }) {
   if (whole === undefined || typeof value !== "number") return <i>{NOT_AVAILABLE}</i>;
-  return <ResultValue column={SHARE_COLUMN} value={[value, whole]} />;
+  if (!atLeast) return <ResultValue column={SHARE_COLUMN} value={[value, whole]} />;
+  return (
+    <>
+      <b style={{ width: sharePercent([value, whole]) }} />≥ {cellText(SHARE_COLUMN, [value, whole])}
+    </>
+  );
 }
 
 const SHARE_COLUMN: QueryColumn = { name: "heap_share", type: "share" };
@@ -240,6 +259,27 @@ export const LETTERS: Record<string, string> = {
   r: "show_retained_set",
 };
 
+/** The paths of the rows in view, for "Calculate" in the toolbar. */
+export const inView: { paths: number[][] } = { paths: [] };
+
+/** A size that may be a lower bound, or not yet worked out. */
+function Retained({ value, atLeast, onAsk, busy }: { value: QueryCell; atLeast?: boolean; onAsk: () => void; busy: boolean }) {
+  if (typeof value === "number") return <>{atLeast ? "≥ " : ""}{sizeCell(value)}</>;
+  return (
+    <button
+      type="button"
+      className="wb-link wb-calculate"
+      disabled={busy}
+      onClick={(event) => {
+        event.stopPropagation();
+        onAsk();
+      }}
+    >
+      Calculate
+    </button>
+  );
+}
+
 /** A last column the host does not send: each row's part of the used heap. */
 export type Share = { of: string; whole: number | undefined };
 
@@ -267,17 +307,36 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const shown: Item[] = [];
   for (let at = start; at < end; at += 1) shown.push(lines.at(at));
   const selected = new Set(tab.selected.map((row) => row.key));
+  const busy = useWorkbenchStore(isBusy);
+  const retained = table.columns.findIndex((column) => column.name === "retained_size");
   const change = (next: (now: Table) => Table) => changeTable(table.resultId, next);
   const columns = table.columns;
+  // An object list shows its address with the class, as one "Object" column.
+  const drawn = columns
+    .map((column, at) => ({ column, at }))
+    .filter(({ column }) => !(table.objects && column.name === "address"));
+  const treeColumn = table.objects ? "class" : columns[0]!.name;
+
+  function ask(path: number[]) {
+    // A button in a selected row asks for all the selected rows.
+    const paths = selected.has(keyOf(path)) ? tab.selected.map((row) => row.path) : [path];
+    void useWorkbenchStore.getState().calculate(tab.id, paths);
+  }
 
   // Fetch what is in view and not held yet.
   useEffect(() => {
+    inView.paths = shown.flatMap((item) => (item.kind === "row" ? [item.path] : []));
     for (const item of shown) {
       if (item.kind === "loading") loadRows(table, item.level, item.at, change);
     }
   });
 
-  const picked = (path: number[], cells: QueryCell[]): Selected => ({ key: keyOf(path), path, cells });
+  const picked = (path: number[], { cells, atLeast }: { cells: QueryCell[]; atLeast?: boolean }): Selected => ({
+    key: keyOf(path),
+    path,
+    cells,
+    atLeast,
+  });
 
   /** The rows from line `from` to line `to`, in that order. */
   async function range(from: number, to: number): Promise<Selected[] | undefined> {
@@ -288,37 +347,33 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       return undefined;
     }
     const held = Array.from({ length }, (_, n) => lines.at(low + n));
-    let rows: Selected[];
-    // Lines of a table that are not held yet are its rows in order: ask for them.
-    if (!table.tree && held.some((item) => item.kind === "loading")) {
+    // Top rows of a table or an object list that are not held yet: ask for them.
+    const missing =
+      !table.tree || table.objects
+        ? held.flatMap((item) => (item.kind === "loading" && item.depth === 0 ? [item.at] : []))
+        : [];
+    const fetched = new Map<number, QueryRow>();
+    if (missing.length > 0) {
+      const first = missing[0]!;
       try {
-        const page = await queryBridge()!.getQueryRows(rowsInput(table, table, [], low, length));
-        rows = page.rows.map((row) => picked([row.id], row.cells));
+        const length = missing[missing.length - 1]! - first + 1;
+        const page = await queryBridge()!.getQueryRows(rowsInput(table, table, [], first, length));
+        page.rows.forEach((row, n) => fetched.set(first + n, row));
       } catch (error) {
         setRangeError(message(error));
         return undefined;
       }
-    } else {
-      rows = held.flatMap((item) => (item.kind === "row" ? [picked(item.path, item.row.cells)] : []));
     }
+    const rows = held.flatMap((item) => {
+      if (item.kind === "row") return [picked(item.path, item.row)];
+      const row = item.kind === "loading" && item.depth === 0 ? fetched.get(item.at) : undefined;
+      return row ? [picked([row.id], row)] : [];
+    });
     return from <= to ? rows : rows.reverse();
   }
 
   /** The line that shows the row `key`, if its rows are held. */
-  function lineOf(key: string): number | undefined {
-    if (table.tree) {
-      for (let at = 0; at < lines.length; at += 1) {
-        const item = lines.at(at);
-        if (item.kind === "row" && keyOf(item.path) === key) return at;
-      }
-      return undefined;
-    }
-    for (const [chunk, rows] of Object.entries(table.levels[""].chunks)) {
-      const at = rows.findIndex((row) => String(row.id) === key);
-      if (at >= 0) return Number(chunk) * CHUNK + at;
-    }
-    return undefined;
-  }
+  const lineOf = (key: string): number | undefined => lines.places().get(key);
 
   /** The line of the last selected row, and the one a Shift range started on. */
   function place(): { line: number; anchor: number } | undefined {
@@ -347,19 +402,15 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
 
   /** The selected rows with the header, tab-separated, in the order shown. */
   async function copy() {
-    const shownAt = new Map<string, number>();
-    if (table.tree) {
-      for (let at = 0; at < lines.length; at += 1) {
-        const item = lines.at(at);
-        if (item.kind === "row") shownAt.set(keyOf(item.path), at);
-      }
-    } else {
-      for (const [chunk, rows] of Object.entries(table.levels[""]!.chunks)) {
-        rows.forEach((row, at) => shownAt.set(String(row.id), Number(chunk) * CHUNK + at));
-      }
-    }
+    const shownAt = lines.places();
     const rows = [...tab.selected].sort((a, b) => (shownAt.get(a.key) ?? 0) - (shownAt.get(b.key) ?? 0));
-    const text = [columns.map(columnLabel), ...rows.map((row) => columns.map((column, n) => cellText(column, row.cells[n]!)))]
+    const text = [columns.map(columnLabel), ...rows.map((row) =>
+        columns.map((column, n) => {
+          // A size not worked out is left empty.
+          if (n === retained) return row.cells[n] === null ? "" : `${row.atLeast ? "≥ " : ""}${sizeCell(Number(row.cells[n]))}`;
+          return cellText(column, row.cells[n]!);
+        }),
+      )]
       .map((cells) => cells.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
       .join("\n");
     try {
@@ -445,7 +496,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     if (item.kind === "loading") {
       return (
         <tr key={`loading ${at}`} className="wb-loading">
-          <td colSpan={columns.length + (share ? 1 : 0)}>
+          <td colSpan={drawn.length + (share ? 1 : 0)}>
             <i style={{ paddingLeft: item.depth * 18 }}>Loading…</i>
           </td>
         </tr>
@@ -455,7 +506,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       const key = keyOf(item.level);
       return (
         <tr key={`more ${key}`}>
-          {columns.map((column, n) => (
+          {drawn.map(({ column }, n) => (
             <td key={column.name} data-number={isNumber(column) || undefined}>
               {n === 0 ? (
                 <button
@@ -489,23 +540,24 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         key={key}
         aria-selected={selected.has(key)}
         aria-level={table.tree ? item.depth + 1 : undefined}
-        onClick={(event) => void choose(event, at, picked(item.path, item.row.cells))}
+        onClick={(event) => void choose(event, at, picked(item.path, item.row))}
         onContextMenu={(event) => {
           event.preventDefault();
           // A row outside the selection is selected in its place.
-          if (!selected.has(key)) select(tab.id, [picked(item.path, item.row.cells)]);
+          if (!selected.has(key)) select(tab.id, [picked(item.path, item.row)]);
           onMenu({ x: event.clientX, y: event.clientY });
         }}
       >
-        {columns.map((column, n) => (
+        {drawn.map(({ column, at: n }) => (
           <td key={column.name} data-number={isNumber(column) || undefined}>
-            {table.tree && n === 0 ? (
+            {table.tree && column.name === treeColumn ? (
               <span className="wb-tree" style={{ paddingLeft: item.depth * 18 }}>
                 {item.row.hasChildren ? (
                   <button
                     type="button"
                     aria-label={open ? "Close row" : "Open row"}
                     aria-expanded={open}
+                    title={item.row.about ? `${count(item.row.about.children)} references` : undefined}
                     onClick={(event) => {
                       event.stopPropagation();
                       toggle(item.path, !open);
@@ -516,8 +568,14 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                 ) : (
                   <span />
                 )}
-                <ResultValue column={column} value={item.row.cells[n]!} />
+                {table.objects ? (
+                  <ObjectValue cells={item.row.cells} columns={columns} about={item.row.about} />
+                ) : (
+                  <ResultValue column={column} value={item.row.cells[n]!} />
+                )}
               </span>
+            ) : n === retained ? (
+              <Retained value={item.row.cells[n]!} atLeast={item.row.atLeast} busy={busy} onAsk={() => ask(item.path)} />
             ) : (
               <ResultValue column={column} value={item.row.cells[n]!} />
             )}
@@ -525,7 +583,12 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         ))}
         {share ? (
           <td data-column="heap_share">
-            <ShareValue value={item.row.cells[columns.findIndex((column) => column.name === share.of)]!} whole={share.whole} />
+            {/* By retained size once it is there, by shallow size until then. */}
+            <ShareValue
+              value={item.row.cells[retained] ?? item.row.cells[columns.findIndex((column) => column.name === share.of)]!}
+              atLeast={typeof item.row.cells[retained] === "number" && item.row.atLeast}
+              whole={share.whole}
+            />
           </td>
         ) : null}
       </tr>
@@ -536,8 +599,8 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const filtered = Object.keys(table.filters).length > 0;
   const covers = filtered ? `${count(top.total)} filtered rows` : `${count(top.total)} rows`;
   // The label takes the columns before the first one that is summed.
-  const summed = columns.findIndex((column) => column.name in top.totals);
-  const label = summed < 1 ? columns.length : summed;
+  const summed = drawn.findIndex(({ column }) => column.name in top.totals);
+  const label = summed < 1 ? drawn.length : summed;
   return (
     <>
       {table.loadError || rangeError ? (
@@ -554,21 +617,21 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
         onKeyDown={onKey}
         onScroll={measure}
       >
-        <table className="wb-table" data-tree={table.tree || undefined} aria-rowcount={lines.length}>
+        <table className="wb-table" data-tree={table.tree || undefined} data-objects={table.objects || undefined} aria-rowcount={lines.length}>
           <colgroup>
-            {columns.map((column) => (
+            {drawn.map(({ column }) => (
               <col key={column.name} data-column={column.name} style={{ width: widths[column.name] }} />
             ))}
             {share ? <col data-column="heap_share" /> : null}
           </colgroup>
           <thead>
             <tr>
-              {columns.map((column) => (
+              {drawn.map(({ column }) => (
                 <Header
                   key={column.name}
                   tab={tab}
                   column={column}
-                  label={columnLabel(column)}
+                  label={table.objects && column.name === "class" ? "Object" : columnLabel(column)}
                   defaultSort={defaultSort}
                   filter={!unfiltered?.includes(column.name)}
                 />
@@ -589,7 +652,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
             <tfoot>
               <tr>
                 <td colSpan={label}>Total of {covers}</td>
-                {columns.slice(label).map((column) => (
+                {drawn.slice(label).map(({ column }) => (
                   <td key={column.name} data-number={isNumber(column) || undefined}>
                     {column.name in top.totals ? (
                       <ResultValue column={column} value={top.totals[column.name]!} />

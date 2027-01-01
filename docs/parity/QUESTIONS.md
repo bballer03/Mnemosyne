@@ -15,6 +15,17 @@ from MAT was found. To check by hand: run the query in MAT's window on
 target/parity-dumps/leaky.hprof, open the first row, and compare.
 Answer:
 
+## Q90 (2027-01-01) P2-10, P2-11: how reference trees open
+Choices: (a) `list_objects` takes a new flag `-inbound` (CLI and MCP) instead of a
+new query. (b) The menu offers "outgoing references" and "incoming references";
+for exactly one object either opens the design's References tab with both. Enter
+and an opened address still give a plain list (of outgoing references). (c) The
+UI shows address with class in one "Object" column, which sorts and filters by
+class; there is no address filter there. (d) The index format is now 8, to keep
+static field names, so saved indexes are made again once.
+Reason: spec and design with the smallest change; each is easy to change.
+Answer:
+
 ## Q89 (2027-01-01) P2-07: what the overview leaves out or changes
 Choices: (a) the workbench now opens on the overview; the histogram is a link on
 it, not run at once. (b) Two new queries and MCP tools, `heap_dump_overview` and

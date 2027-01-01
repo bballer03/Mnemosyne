@@ -493,9 +493,11 @@ type QueryPage = {
   rows: { id: number; cells: unknown[]; hasChildren: boolean }[];
 };
 
+/** A histogram from the host has a retained column `run` has not, empty until asked for. */
 function written(page: QueryPage): string[] {
   return page.rows.map((row) =>
     row.cells
+      .filter((cell) => cell !== null)
       .map((cell, at) => {
         if (page.columns[at].type !== "share") return String(cell);
         const [part, whole] = cell as [number, number];
@@ -899,7 +901,10 @@ test("the row menu runs the registry's queries on the selected rows", async () =
       (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
-    const takers = registry.filter((query) => query.objects !== "none").map((query) => query.name.replace(/_/g, " "));
+    const takers = registry
+      .filter((query) => query.objects !== "none")
+      .map((query) => query.name.replace(/_/g, " "))
+      .flatMap((name) => (name === "list objects" ? [`${name}: outgoing references`, `${name}: incoming references`] : [name]));
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
     expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
@@ -918,7 +923,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // P2-03 acceptance: the String row's objects.
     await row("java.lang.String").click({ button: "right" });
-    await item("List objects").click();
+    await item("List objects: outgoing references").click();
     await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "List objects String"]);
@@ -995,7 +1000,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
 
     // A run on a row, then one of the whole heap.
     await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "List objects" }).click();
+    await page.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
     await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
     const object = await data.first().innerText();
     await runQuery(page, "dominator_tree");
@@ -1418,9 +1423,9 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
       await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-light.png")) });
       await page.emulateMedia({ colorScheme: "dark" });
     }
-    await menu.getByRole("menuitem", { name: "List objects" }).click();
+    await menu.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
     await page.locator("tbody tr").first().getByText(told[1]![0]!).waitFor();
-    expect(await active.innerText()).toBe("List objects ClassLoaders$AppClassLoader");
+    expect(await active.innerText()).toBe("References ClassLoaders$AppClassLoader");
 
     // The keys: down to the next bar, Enter lists the object.
     await page.getByRole("tab", { name: "Overview" }).click();
@@ -1471,9 +1476,10 @@ test("the histogram groups its classes, filters them and shows each row's share 
     const texts = () =>
       rows.evaluateAll((all) =>
         all.map((row) =>
-          [...row.querySelectorAll("td")].map(
-            (cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!,
-          ),
+          [...row.querySelectorAll("td")]
+            // The retained column is test 17's.
+            .filter((cell) => !cell.querySelector(".wb-calculate"))
+            .map((cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!),
         ),
       );
     const USED_HEAP = 5_653_648;
@@ -1568,6 +1574,279 @@ test("the histogram groups its classes, filters them and shows each row's share 
     await group("Package");
     await shows([cells("byte[]", 10_325, 3_857_160)]);
     expect((await tabs()).at(-1)).toBe("Histogram byte[] by package");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the histogram works out retained sizes on request, as an estimate or exactly", async () => {
+  const { MNEMOSYNE_CLI, RETAINED_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    // Every size the host gave. `held` keeps the next request waiting.
+    const given: { bytes: number; atLeast: boolean }[] = [];
+    let asked = 0;
+    let held = Promise.resolve();
+    await page.route("**/invoke/calculate_retained", async (route) => {
+      asked += 1;
+      await held;
+      const response = await route.fetch();
+      const body = await response.text();
+      // The local server answers in JSON lines: progress, then `ok` or `error`.
+      given.push(...(JSON.parse(body.trim().split("\n").at(-1)!).ok?.data ?? []));
+      await route.fulfill({ response, body });
+    });
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (RETAINED_SCREENSHOT) await page.screenshot({ path: resolve(RETAINED_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    /** The class and retained cells of each row in the page. */
+    const retained = () =>
+      rows.evaluateAll((all) =>
+        all.map((row) => [row.querySelector(".wb-class")!.getAttribute("title")!, row.children[3]!.textContent!]),
+      );
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    const apply = async (pattern: string, shown: number) => {
+      await filter.fill(pattern);
+      await filter.press("Enter");
+      await page.waitForFunction((count) => document.querySelectorAll("tbody tr[aria-selected]").length === count, shown);
+    };
+    const until = async (count: number) => {
+      for (let tries = 0; given.length < count && tries < 300; tries += 1) await Bun.sleep(50);
+      await page.locator(".wb-running").waitFor({ state: "detached" });
+      expect(given.length).toBe(count);
+    };
+
+    await apply("^(byte\\[\\]|java\\.lang\\.String|DumpSet\\$Value|DumpSet\\$Leaf)$", 4);
+    const names = (await retained()).map(([name]) => name!);
+    expect(names).toEqual(["byte[]", "java.lang.String", "DumpSet$Value", "DumpSet$Leaf"]);
+    expect((await retained()).map(([, size]) => size)).toEqual(["Calculate", "Calculate", "Calculate", "Calculate"]);
+
+    // The estimate: one walk, MAT's numbers and those of `-min_retained_size`.
+    await page.getByRole("button", { name: "Calculate shown" }).click();
+    await until(4);
+    const estimates = [3_857_160, 3_611_360, 172_992, 361_632];
+    expect(given.map((size) => size.bytes)).toEqual(estimates);
+    const told = cliRows(["--limit", "100000", "histogram", "-min_retained_size"]).map((line) => line.split(" | "));
+    expect(names.map((name) => Number(told.find((row) => row[0] === name)![3]))).toEqual(estimates);
+    expect((await retained()).map(([, size]) => size)).toEqual(estimates.map((bytes) => `≥ ${sizeCell(bytes)}`));
+    expect(await rows.first().locator("td").last().innerText()).toBe(`≥ ${sharePercent([3_857_160, 5_653_648]).toFixed(1)}%`);
+    await shot("-estimate");
+
+    // Exact replaces the estimate, and equals the retained set of the CLI.
+    given.length = 0;
+    await page.getByRole("button", { name: "Retained: estimate" }).click();
+    await page.getByRole("button", { name: "Calculate shown" }).click();
+    await until(4);
+    // A class row counts its class object too, as MAT's does.
+    const measured = names.map((name) =>
+      cliRows(["--limit", "100000", "show_retained_set", name, "-include_class_instance"]).reduce(
+        (sum, line) => sum + Number(line.split(" | ")[2]),
+        0,
+      ),
+    );
+    expect(given.map((size) => size.bytes)).toEqual(measured);
+    expect(given.map((size) => size.atLeast)).toEqual([false, false, false, false]);
+    expect((await retained()).map(([, size]) => size)).toEqual(measured.map((bytes) => sizeCell(bytes)));
+    await shot("-exact");
+
+    // Sorting uses the sizes, largest first.
+    await page.locator("thead").getByRole("button", { name: "Retained" }).click();
+    await page.locator('th[data-column="retained_size"][aria-sort="descending"]').waitFor();
+    const order = names.map((name, at) => ({ name, bytes: measured[at]! })).sort((a, b) => b.bytes - a.bytes);
+    await page.waitForFunction(
+      (third) => document.querySelectorAll("tbody tr[aria-selected] .wb-class")[2]?.getAttribute("title") === third,
+      order[2]!.name,
+    );
+    expect((await retained()).map(([name]) => name)).toEqual(order.map((row) => row.name));
+
+    // A cell's button asks for its row alone; with rows selected, for those.
+    await page.locator("thead").getByRole("button", { name: "Retained" }).click();
+    await page.locator('th[data-column="retained_size"][aria-sort="ascending"]').waitFor();
+    await apply("^DumpSet\\$(Node|Empty)$", 2);
+    given.length = 0;
+    await rows.first().getByRole("button", { name: "Calculate" }).click();
+    await until(1);
+    expect(await rows.getByRole("button", { name: "Calculate" }).count()).toBe(1);
+    await rows.first().click();
+    await rows.nth(1).click({ modifiers: ["Shift"] });
+    expect(await page.getByRole("button", { name: "Calculate 2 selected" }).count()).toBe(1);
+
+    // A group is measured as the objects under it.
+    await filter.fill("");
+    await filter.press("Enter");
+    await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Package" }).click();
+    await apply("^java$", 1);
+    given.length = 0;
+    await rows.first().getByRole("button", { name: "Calculate" }).click();
+    await until(1);
+    const group = cliRows(["--limit", "100000", "show_retained_set", "java\\..*"]);
+    expect(given[0]!.bytes).toBe(group.reduce((sum, line) => sum + Number(line.split(" | ")[2]), 0));
+
+    // Cancel stops after the row being measured: no other row is asked for.
+    await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Class", exact: true }).click();
+    await filter.fill("");
+    await filter.press("Enter");
+    await apply("^java\\.util\\.HashMap(\\$Node)?$", 2);
+    asked = 0;
+    let release = () => {};
+    held = new Promise<void>((done) => (release = done));
+    await page.getByRole("button", { name: /^Calculate (shown|2 selected)$/ }).click();
+    await page.getByText("Calculating retained size, 0 of 2").waitFor();
+    await shot("-running");
+    await page.locator(".wb-running").getByRole("button", { name: "Cancel" }).click();
+    release();
+    await page.locator(".wb-running").waitFor({ state: "detached" });
+    expect(asked).toBe(1);
+    expect(await page.getByRole("alert").count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+// P2-10, P2-11. Takes DUMP (generated-compressed.hprof), OBJECTS, MNEMOSYNE_WEB and
+// MNEMOSYNE_CLI; REFERENCES_SCREENSHOT keeps pictures.
+test("an object list opens to what its objects reference and what references them", async () => {
+  const { MNEMOSYNE_CLI, REFERENCES_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (REFERENCES_SCREENSHOT) await page.screenshot({ path: resolve(REFERENCES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    const openAddress = async (address: string) => {
+      await page.getByRole("button", { name: "Run a query" }).click();
+      await page.getByRole("combobox").fill(address);
+      await page.keyboard.press("Enter");
+    };
+    const menuItem = async (name: string) => {
+      await page.getByRole("menuitem", { name }).click();
+    };
+    /** The addresses under object `address`, as the CLI gives them. */
+    const below = (address: string, inbound: boolean) =>
+      cliRows(["--expand", "1", "list_objects", ...(inbound ? ["-inbound"] : []), address]).map(
+        (line) => line.split(" | ")[0]!,
+      );
+
+    // The spec's node: one object, both directions.
+    await openAddress("0xF0800170");
+    const data = page.locator("tbody tr[aria-selected]");
+    await data.first().waitFor();
+    await data.first().click({ button: "right" });
+    await menuItem("List objects: outgoing references");
+    const tab = page.getByRole("tab", { selected: true });
+    expect(await tab.innerText()).toMatch(/^References /);
+    const pane = (name: string) => page.getByRole("region", { name }).locator("tbody tr[aria-selected]");
+    const incoming = pane("Incoming");
+    const outgoing = pane("Outgoing");
+    await outgoing.nth(1).waitFor();
+    await incoming.nth(1).waitFor();
+    expect(below("0xF0800170", true)).toEqual(["0xF0B012C0"]);
+    expect(below("0xF0800170", false)).toEqual(["0xF08074C0"]);
+    expect(await incoming.count()).toBe(2);
+    const referrer = await incoming.nth(1).innerText();
+    expect(referrer).toContain("next");
+    expect(referrer).toContain("@ 0xF0B012C0");
+    expect(referrer.split("\t").slice(1)).toEqual(["24 B", "48 B"]);
+    expect(await outgoing.count()).toBe(2);
+    expect(await outgoing.nth(1).innerText()).toContain("<class>");
+    expect(await outgoing.nth(1).innerText()).toContain("@ 0xF08074C0");
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // A row of either pane opens further, and is then the one selected.
+    await incoming.nth(1).getByRole("button", { name: "Open row" }).click();
+    await incoming.nth(2).waitFor();
+    expect(await incoming.nth(2).innerText()).toContain(`@ ${below("0xF0B012C0", true)[0]}`);
+    // The keys open and close rows too.
+    await outgoing.nth(1).click();
+    expect(await outgoing.nth(1).getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("ArrowRight");
+    await outgoing.nth(2).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    expect(await outgoing.count()).toBe(2);
+
+    // A class object: static fields by name, and 25 of many referrers.
+    await openAddress("0xF0800000");
+    await page.getByRole("tab", { name: /^List objects 0xF0800000/i }).waitFor();
+    await data.first().getByRole("button", { name: "Open row" }).click();
+    await data.nth(5).waitFor();
+    const statics = await data.allInnerTexts();
+    expect(statics.length).toBe(1 + below("0xF0800000", false).length);
+    for (const field of ["<class>", "<super>", "<classloader>"]) expect(statics.join("\n")).toContain(field);
+    const names = await page.locator(".wb-field").allInnerTexts();
+    expect(names).toEqual(["<class>", "<super>", "<classloader>", "ROOTS", "<resolved_references>"]);
+    await shot("-statics");
+
+    await openAddress("0xF08074C0");
+    await page.getByRole("tab", { name: /^List objects 0xF08074C0/i }).waitFor();
+    await data.first().click({ button: "right" });
+    await menuItem("List objects: incoming references");
+    await incoming.nth(1).waitFor();
+    const end = () =>
+      page.getByRole("region", { name: "Incoming" }).locator(".wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+    const referrers = below("0xF08074C0", true);
+    expect(referrers.length).toBe(20_001);
+    await end();
+    await page.getByText(`@ ${referrers[24]}`).waitFor();
+    await page.getByRole("button", { name: "Show 50 more of 19,976" }).click();
+    await end();
+    await page.getByRole("button", { name: "Show 50 more of 19,926" }).waitFor();
+    await page.getByText(`@ ${referrers[74]}`).waitFor();
+    await shot("-more");
+
+    // Array places, and the text of strings, under a list of many rows.
+    await openAddress("list_objects java.lang.String");
+    await page.getByRole("contentinfo").getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    await page.locator(".wb-value").first().waitFor();
+    await data.nth(1).getByRole("button", { name: "Open row" }).click();
+    await page.locator(".wb-field").nth(1).waitFor();
+    const under = (await data.nth(2).innerText()) + (await data.nth(3).innerText());
+    expect(under).toContain("<class>");
+    expect(under).toContain("value");
+    // The rows after the open one are still the list's.
+    await data.first().click();
+    await page.locator(".wb-result .wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+    const last = cliRows(["list_objects", "java.lang.String"]).at(-1)!.split(" | ")[0]!;
+    await page.locator("tbody").getByText(`@ ${last}`).waitFor();
+    await shot("-strings");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

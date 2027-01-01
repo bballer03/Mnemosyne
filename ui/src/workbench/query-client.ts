@@ -15,13 +15,30 @@ export type QueryInfo = {
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];
 
+/** What is said of a row of an object list besides its cells. */
+export type About = {
+  /** The fields that make the link to the row above. */
+  field?: string;
+  /** The text of a string or `char[]`. */
+  value?: string;
+  roots?: string[];
+  /** How many rows the row opens to. */
+  children: number;
+};
+
 /** `id` names the row within its level, however the level is sorted and filtered. */
-export type QueryRow = { id: number; cells: QueryCell[]; hasChildren: boolean };
+/** `atLeast`: the row's retained size is a lower bound. */
+export type QueryRow = { id: number; cells: QueryCell[]; hasChildren: boolean; atLeast?: boolean; about?: About };
+
+/** The retained size of the row at `path`. */
+export type RetainedRow = { path: number[]; bytes: number; atLeast: boolean };
 
 export type QueryPage = {
   resultId: string;
   columns: QueryColumn[];
   tree: boolean;
+  /** The rows are objects that open to their references. */
+  objects?: boolean;
   /** The rows of the level that pass the filters. */
   totalRows: number;
   /** Sums over those rows, of the columns that can be summed. */
@@ -50,6 +67,8 @@ export type QueryBridge = {
   /** `from`: rows whose objects the query takes. */
   runQuery: (command: string[], from?: SelectedRows) => Promise<QueryPage>;
   getQueryRows: (input: RowsInput) => Promise<QueryPage>;
+  /** `precise`: measure each retained set, else a quick lower bound. */
+  calculateRetained: (resultId: string, rows: number[][], precise: boolean) => Promise<RetainedRow[]>;
   closeQueryResult: (resultId: string) => Promise<void>;
 };
 

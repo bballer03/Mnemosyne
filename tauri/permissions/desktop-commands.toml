@@ -16,6 +16,7 @@ commands.allow = [
   "list_queries",
   "run_query",
   "get_query_rows",
+  "calculate_retained",
   "get_query_selection",
   "close_query_result",
   "regroup_histogram",

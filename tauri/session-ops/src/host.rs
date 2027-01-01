@@ -51,7 +51,8 @@ use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 use crate::queries::{
-    self, QueryResult, QueryRows, QueryRowsInput, QuerySelection, RunQueryInput, SelectedRows,
+    self, QueryResult, QueryRows, QueryRowsInput, QuerySelection, RetainedInput, RetainedRow,
+    RunQueryInput, SelectedRows,
 };
 use crate::HeapSession;
 
@@ -1427,6 +1428,35 @@ pub fn get_query_rows(
             Ok((page, ()))
         },
         |()| {},
+    );
+    if result.is_err() {
+        forget_levels(state, &input.result_id);
+    }
+    result
+}
+
+/// The retained sizes of some rows of a histogram, kept with its result.
+pub fn calculate_retained(
+    input: RetainedInput,
+    events: &EventSink,
+    state: &HeapSession,
+) -> Result<OperationEnvelope<Vec<RetainedRow>>, String> {
+    let result = query_operation(
+        input.context.clone(),
+        events,
+        state,
+        |graph, dominator| {
+            let kept = state.queries.get(&input.result_id)?;
+            let mut held = kept.lock().map_err(|_| LOCK_ERROR.to_string())?;
+            let rows = held.retained(&input.rows, input.precise, graph, dominator)?;
+            drop(held);
+            Ok((rows.clone(), (kept, rows)))
+        },
+        |(kept, rows)| {
+            if let Ok(mut kept) = kept.lock() {
+                kept.keep_retained(&rows);
+            }
+        },
     );
     if result.is_err() {
         forget_levels(state, &input.result_id);
