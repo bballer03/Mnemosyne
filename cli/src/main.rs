@@ -76,8 +76,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        answer_query, expand, open_row, parse_query, run_query, Answer, Arrange, CellValue,
-        FlagValue, Objects, QueryError, QUERIES,
+        answer_query, expand, html_report, open_row, parse_query, run_query, Answer, Arrange,
+        CellValue, FlagValue, Objects, QueryError, ReportKind, QUERIES,
     },
     report::{
         cut_note,
@@ -144,6 +144,8 @@ enum Commands {
     Query(QueryArgs),
     /// Run a named query on the heap or on a set of objects.
     Run(RunArgs),
+    /// Write a report of the heap as one HTML file to send to someone.
+    HtmlReport(HtmlReportArgs),
     /// Generate AI explanations for a leak candidate.
     Explain(ExplainArgs),
     /// Start a bounded leak-focused chat session.
@@ -419,6 +421,21 @@ struct RunArgs {
     /// itself go before the query name.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
+}
+
+#[derive(Debug, Parser)]
+struct HtmlReportArgs {
+    heap: PathBuf,
+    /// Which report.
+    #[arg(value_parser = ReportKind::NAMES)]
+    report: String,
+    #[arg(short = 'o', long = "output-file", value_name = "FILE")]
+    output: PathBuf,
+    /// Write the same data as JSON instead.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    snapshot_flags: SnapshotFlags,
 }
 
 #[derive(Debug, Parser)]
@@ -802,6 +819,7 @@ async fn run() -> Result<()> {
         Commands::GcPath(args) => handle_gc_path(args).await?,
         Commands::Inspect(args) => handle_inspect(args).await?,
         Commands::Query(args) => handle_query(args).await?,
+        Commands::HtmlReport(args) => handle_html_report(args)?,
         Commands::Run(args) => handle_run(args)?,
         Commands::Explain(args) => handle_explain(args, &loaded_config.data).await?,
         Commands::Chat(args) => handle_chat(args, &loaded_config.data).await?,
@@ -1898,6 +1916,53 @@ fn handle_run(args: RunArgs) -> Result<()> {
         .map(|(name, sum)| format!(", {name} {sum}"))
         .collect();
     println!("{} {} rows{totals}", bold_label("Total:"), table.len());
+    Ok(())
+}
+
+fn handle_html_report(args: HtmlReportArgs) -> Result<()> {
+    validate_heap_file(&args.heap)?;
+    let kind: ReportKind = args
+        .report
+        .parse()
+        .map_err(|err: String| anyhow::anyhow!(err))?;
+    // Writing the report must never destroy the dump it is about.
+    if args.output.canonicalize().ok() == args.heap.canonicalize().ok() {
+        anyhow::bail!("the output file is the heap dump itself");
+    }
+
+    let pb = start_spinner("Making the report...");
+    let (graph, dominator) = match resolve_object_graph(
+        &args.heap,
+        args.snapshot_flags.snapshot.as_deref(),
+        args.snapshot_flags.refresh,
+        ParseOptions {
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
+        },
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            if snapshot_exit_code(&err).is_some() {
+                exit_snapshot_with_error(err);
+            }
+            return Err(err)
+                .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
+        }
+    };
+    let name = args
+        .heap
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let report = html_report(kind, &name, &graph, &dominator);
+    let written = if args.json {
+        serde_json::to_string(&report)?
+    } else {
+        report.to_html()
+    };
+    fs::write(&args.output, written)
+        .with_context(|| format!("Failed to write {}", args.output.display()))?;
+    finish_spinner(&pb, "Report complete.");
+    println!("{} {}", bold_label("Written:"), args.output.display());
     Ok(())
 }
 

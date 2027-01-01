@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB3 (2027-01-01) P3-08: how the HTML report is asked for
+**Question:** a report is a file, not a table of rows, so it does not fit a named
+query. How should the CLI and MCP offer it?
+**Choice:** a new command `mnemosyne html-report <dump> <suspects|overview|top_components>
+-o FILE` (`--json` writes the same data as JSON), and a new MCP tool `html_report`
+that returns the page as text and writes no file. Everything in the report comes
+from named queries. Long tables show 100 rows, a tree level 25, six levels.
+**Reason:** both only add something, so they are easy to undo.
+Answer:
+
 ## QB2 (2027-01-01) P3-05, P3-06: MAT's `-aggressive` argument is left out
 **Question:** the spec says that `aggressive` takes weakly held objects out of a component.
 In the installed MAT it changes no number on any of 22 reference dumps, not even for a

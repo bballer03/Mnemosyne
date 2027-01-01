@@ -96,6 +96,7 @@ The current server supports these methods:
 - `analyze_heap`
 - `query_heap`
 - `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
+- `html_report`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -670,6 +671,22 @@ as `Selection:` and `OQL:` lines.
 mnemosyne run heap.hprof --filter 'objects=>1000' --sort class histogram
 mnemosyne run heap.hprof --expand 1 histogram -by_package
 ```
+
+## `html_report`
+
+The report of `mnemosyne html-report <heap> <report> -o <file>`, returned as
+text. The server writes no file.
+
+```json
+{ "id": 8, "method": "html_report",
+  "params": { "heap_path": "heap.hprof", "report": "suspects" } }
+```
+
+Params: `heap_path`; `report` (`suspects`, `overview` or `top_components`);
+optional `snapshot` and `keep_unreachable`. Result: `{ "report": ..., "html": ... }`.
+The page is self-contained: it runs no script and loads nothing. Long tables say
+how many rows they leave out, and a section that has no query yet says "not
+available". The CLI's `--json` writes the same data as JSON.
 
 ## `map_to_code`
 

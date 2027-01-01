@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 const OVERVIEW_BANNER: &str = "Overview mode (streaming, no object graph)";
 const OVERVIEW_LIMITATION_NOTE: &str =
     "Approximate shallow sizes only. Retained sizes, dominator tree, and leak suspects are not available.";
-fn escape_html(input: &str) -> String {
+pub(crate) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {

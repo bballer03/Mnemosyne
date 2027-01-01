@@ -42,6 +42,7 @@ from xml.sax.saxutils import escape
 
 import components
 import consumers
+import html_report
 import leaks
 
 REPO = Path(__file__).resolve().parents[2]
@@ -1876,6 +1877,7 @@ def compare_dump(source, dump, show):
         ("component report query", None if no_graph else components.diff_component_report(sys.modules[__name__], dump, mat)),
         ("top components query", None if no_graph else components.diff_component_report_top(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
+        ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),
     ]
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),
