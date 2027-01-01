@@ -499,6 +499,10 @@ impl ObjectGraph {
             .chain(self.objects.target_numbers(number as usize))
     }
 
+    pub(crate) fn incoming_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        self.objects.inbound(number as usize).iter().copied()
+    }
+
     pub(crate) fn shallow_size(&self, number: u32) -> u64 {
         self.objects.shallow_size(number as usize)
     }

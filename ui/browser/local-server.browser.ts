@@ -898,13 +898,17 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // Every query that takes objects, and no other.
     const registry = await page.evaluate(() =>
-      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string; flags: { name: string }[] }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
     const takers = registry
       .filter((query) => query.objects !== "none")
-      .map((query) => query.name.replace(/_/g, " "))
-      .flatMap((name) => (name === "list objects" ? [`${name}: outgoing references`, `${name}: incoming references`] : [name]));
+      // A query that follows references either way has an entry for each.
+      .flatMap((query) => {
+        const name = query.name.replace(/_/g, " ");
+        const either = query.flags.some((flag) => flag.name === "inbound");
+        return either ? [`${name}: outgoing references`, `${name}: incoming references`] : [name];
+      });
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
     expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
@@ -1852,5 +1856,89 @@ test("an object list opens to what its objects reference and what references the
     await browser.close();
     server.kill();
     await server.exited;
+  }
+}, 120_000);
+
+test("objects are shown by class, by what they reference and by what references them", async () => {
+  const { MNEMOSYNE_CLI, CLASSES_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (CLASSES_SCREENSHOT) await page.screenshot({ path: resolve(CLASSES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    const data = page.locator("tbody tr[aria-selected]");
+    /** A row's cells as the CLI writes them: class, objects, bytes, seen. */
+    const shown = async (at: number) =>
+      (await data.nth(at).innerText()).split("\t").map((cell) => cell.replace(/[▸▾\n]/g, "").trim());
+    const expected = (args: string[], at: number) => {
+      const [name, objects, , seen] = cliRows(args)[at]!.split("|").map((cell) => cell.trim());
+      return [name, Number(objects).toLocaleString("en-US"), seen];
+    };
+    const same = async (at: number, args: string[], line: number) => {
+      const [name, objects, , seen = ""] = await shown(at);
+      expect([name, objects, seen]).toEqual(expected(args, line));
+    };
+    const open = (at: number) => data.nth(at).getByRole("button", { name: "Open row" }).click();
+
+    // From the palette: what the strings hold.
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("combobox").fill("class_references java.lang.String");
+    await page.keyboard.press("Enter");
+    await data.first().waitFor();
+    expect(await data.count()).toBe(1);
+    await same(0, ["class_references", "java.lang.String"], 0);
+    await open(0);
+    await data.nth(2).waitFor();
+    const held = ["--expand", "1", "class_references", "java.lang.String"];
+    await same(1, held, 0);
+    await same(2, held, 1);
+    expect((await shown(1)).slice(0, 2)).toEqual(["byte[]", "8,230"]);
+    await shot("-outgoing");
+
+    // From the menu of a row: what holds them, level by level.
+    await data.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Class references: incoming references" }).click();
+    await page.getByRole("contentinfo").getByText("1 of 1 rows").waitFor();
+    await data.first().waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 1);
+    await open(0);
+    const holders = ["--expand", "1", "class_references", "-inbound", "java.lang.String"];
+    expect(cliRows(holders).length).toBe(81);
+    await page.getByRole("button", { name: "Show 50 more of 56" }).waitFor();
+    await same(1, holders, 0);
+    await same(2, holders, 1);
+    // The second class of holders, opened: its own class is among theirs again.
+    await open(2);
+    const again = ["--expand", "1,2", "class_references", "-inbound", "java.lang.String"];
+    await page.locator("tbody").getByText("seen above").waitFor();
+    await same(4, again, 1);
+    expect((await shown(4))[3]).toBe("seen above");
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+
+    // A row stands for its objects: listing it gives that many.
+    const held_by = (await shown(2))[1]!;
+    await data.nth(2).click();
+    await page.keyboard.press("Enter");
+    await page.getByRole("contentinfo").getByText(`${held_by} of ${held_by} rows`).waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
   }
 }, 120_000);

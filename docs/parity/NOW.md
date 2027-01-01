@@ -5,9 +5,17 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-12, P2-13, P2-14
+**Next three rows:** P2-13, P2-14, P2-15
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-12 done (references by class)
+- `class_references` in core/src/query/registry.rs: `RowOf::Members` holds a
+  row's objects and the row above. No UI code: the menu goes by the `inbound` flag.
+- Checks: target/p2-12/diff.sh (all dumps), `flock ../heavy.lock bash
+  target/p2-12/all.sh` (all 19 browser tests; `-t "by class, by what"`,
+  CLASSES_SCREENSHOT). MAT needs `JAVA_HOME=/usr/lib/jvm/java-21-openjdk`.
+- `cargo clippy` of tauri/ reports two old lints in session-ops/src/host.rs; left.
 
 ## P2-10, P2-11 done (reference trees by object)
 - core/src/query/links.rs: what a row opens to, field names, text, roots.

@@ -46,6 +46,9 @@ pub trait Snapshot: Sync {
     /// [`Self::outgoing`] of the object with this number, as numbers. Leaves
     /// out references to addresses that have no object.
     fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_;
+    /// The numbers of the objects that reference the one with this number,
+    /// each once.
+    fn incoming_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_;
     /// The `at`-th of [`Self::outgoing_numbers`], to stop and resume a walk
     /// without a copy of the references. Places without an object count:
     /// `None` is past the last one, `Some(None)` one to pass over.
@@ -157,6 +160,10 @@ impl Snapshot for ObjectGraph {
 
     fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
         ObjectGraph::outgoing_numbers(self, number)
+    }
+
+    fn incoming_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        ObjectGraph::incoming_numbers(self, number)
     }
 
     fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {

@@ -1300,6 +1300,59 @@ def diff_object_sets(dump, top_level):
     return rows
 
 
+def diff_class_references(dump):
+    """[(command, MAT, ours)]: `class_references` groups a set by class, and a
+    row opens to the classes of what all its objects reference, or of all that
+    reference them, each object once: MAT's DISTINCT OBJECTS of the same."""
+    rows = []
+
+    def compare(command, arguments, select, expand=()):
+        table = {}
+        sizes = []
+        for line in our_rows(dump, command, expand=expand):
+            name, objects, shallow, _seen = line.split(" | ")
+            name = java_name(name)
+            before = table.get(name, (0, 0))
+            table[name] = (before[0] + int(objects), before[1] + int(shallow))
+            sizes.append(int(shallow))
+        expected = parse_histogram(mat_query(dump, f"histogram {select}"))
+        label = f"{' '.join(arguments)} {list(expand)}"
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{label}: order", "largest first", sizes[:5]))
+        for name in sorted(expected.keys() | table.keys()):
+            if expected.get(name) != table.get(name):
+                rows.append((f"{label}: {name}", expected.get(name), table.get(name)))
+
+    for name, subclasses in (("java.lang.String", False), ("java.lang.Class", False),
+                             ("java.lang.Object[]", False), ("java.lang.Thread", True),
+                             ("java.lang.ClassLoader", True)):
+        values = [name, "-include_subclasses"] if subclasses else [name]
+        top = ["class_references", *values]
+        instances = "INSTANCEOF " if subclasses else ""
+        compare(top, top, f"SELECT * FROM {instances}{name};")
+        names = [line.split(" | ")[0] for line in our_rows(dump, top)]
+        for way, flag in (("outbounds", []), ("inbounds", ["-inbound"])):
+            command = top + flag
+            # MAT's FROM takes every class of a name, so our row is the only
+            # one of its name; and its OQL reads no name but an ASCII one.
+            named = [(row, of) for row, of in enumerate(names, 1)
+                     if names.count(of) == 1 and re.fullmatch(r"[\w.$\[\];/]+", of, re.A)]
+            for row, of in named[:3]:
+                compare(command, command,
+                        f"SELECT DISTINCT OBJECTS {way}(s) FROM {java_name(of)} s", (row,))
+            # A level further down, where the row's objects can be named to MAT.
+            below = our_rows(dump, command, expand=(1,))
+            for row, line in enumerate(below, 1):
+                if int(line.split(" | ")[1]) <= 100:
+                    addresses = ",".join(
+                        member.split(" | ")[0]
+                        for member in our_rows(dump, command, row, expand=(1,)))
+                    compare(command, command,
+                            f"SELECT DISTINCT OBJECTS {way}(s) FROM OBJECTS {addresses} s", (1, row))
+                    break
+    return rows
+
+
 GROUPINGS = {"by_superclass": "BY_SUPERCLASS", "by_class_loader": "BY_CLASSLOADER",
              "by_package": "BY_PACKAGE"}
 GROUPED_SETS = ["", "java.util.HashMap.*", "java.util.AbstractMap -include_subclasses",
@@ -1836,6 +1889,7 @@ def compare_dump(source, dump, show):
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),
         ("column operations", None if no_graph else diff_column_ops(dump)),

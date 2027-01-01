@@ -135,6 +135,17 @@ const LIST_FLAGS: &[FlagSpec] = &[
     },
 ];
 
+const REFERENCE_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+    FlagSpec {
+        name: INBOUND,
+        help: "follow the references to the objects, not those they hold",
+    },
+];
+
 const HISTOGRAM_FLAGS: &[FlagSpec] = &[
     INCLUDE_SUBCLASSES_FLAG,
     INCLUDE_CLASS_INSTANCE_FLAG,
@@ -164,6 +175,14 @@ const HISTOGRAM_COLUMNS: &[Column] = &[
     column("shallow_size", ColumnKind::Bytes, true),
 ];
 
+/// `seen` says that a row's objects were in a row of the same class above.
+const CLASS_REFERENCES_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("seen", ColumnKind::Text, false),
+];
+
 /// The classes' retained sets overlap, so these have no total.
 const HISTOGRAM_MIN_RETAINED_COLUMNS: &[Column] = &[
     column("class", ColumnKind::Text, false),
@@ -189,6 +208,8 @@ pub struct Retained {
 }
 
 const LIST_OBJECTS: &str = "list_objects";
+
+const CLASS_REFERENCES: &str = "class_references";
 
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
@@ -253,6 +274,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: LIST_COLUMNS,
         tree: true,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: CLASS_REFERENCES,
+        category: "Objects",
+        help: "Group by class what a set of objects references, level by level",
+        flags: REFERENCE_FLAGS,
+        objects: Objects::Required,
+        columns: CLASS_REFERENCES_COLUMNS,
+        tree: true,
+        rows: class_references,
     },
     QuerySpec {
         name: SHOW_RETAINED_SET,
@@ -328,6 +359,18 @@ enum RowOf {
     Object(u32),
     Class(ClassId),
     Group(Arc<Group>),
+    Members(Arc<Members>),
+}
+
+/// A row of `class_references`: objects of one class, and the row above.
+#[derive(Debug)]
+struct Members {
+    class: ClassId,
+    /// Their numbers, ascending.
+    numbers: Vec<u32>,
+    /// The rows under it are the objects that reference these.
+    inbound: bool,
+    above: Option<Arc<Members>>,
 }
 
 /// A row of a grouped histogram with rows under it.
@@ -355,7 +398,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
                 classes.extend(group.own);
                 rows.extend(&group.rows);
             }
-            RowOf::Object(_) => {}
+            RowOf::Object(_) | RowOf::Members(_) => {}
         }
     }
     classes
@@ -1146,7 +1189,7 @@ impl QueryTable {
                         Some(loader) => (classes_under(row(at)?), loader),
                         None => (HashSet::new(), None),
                     },
-                    RowOf::Object(_) => (HashSet::new(), None),
+                    RowOf::Object(_) | RowOf::Members(_) => (HashSet::new(), None),
                 };
                 let objects = classes.iter().filter_map(|&id| snapshot.number_of(id));
                 set = ObjectSet::new(set.0.into_iter().chain(objects).chain(loader).collect());
@@ -1205,6 +1248,10 @@ impl QueryTable {
                 source.dominator_level(snapshot.object_ids().0[parent as usize])
             }
             RowOf::Group(group) => group.rows.clone(),
+            RowOf::Members(above) => {
+                let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
+                source.by_class(&set, above.inbound, Some(above))
+            }
             RowOf::Class(_) => Vec::new(),
         };
         Ok(QueryTable::new(
@@ -1233,6 +1280,13 @@ impl QueryTable {
                 dominator.dominated_by(id).len() > 0
             }
             RowOf::Group(group) => !group.rows.is_empty(),
+            RowOf::Members(members) => members.numbers.iter().any(|&number| {
+                if members.inbound {
+                    snapshot.incoming_numbers(number).next().is_some()
+                } else {
+                    snapshot.outgoing_numbers(number).next().is_some()
+                }
+            }),
             _ => false,
         }
     }
@@ -1249,6 +1303,19 @@ impl QueryTable {
         let objects = self.objects(snapshot, row).0.len();
         let (description, oql) = match &row.of {
             RowOf::Group(group) => (group.what.clone(), None),
+            RowOf::Members(members) => {
+                let name = |of: &Members| snapshot.class_name(of.class).unwrap_or(UNKNOWN);
+                let mut what = format!("instances of {}", name(members));
+                let (link, mut above) = match members.inbound {
+                    false => ("referenced by", &members.above),
+                    true => ("referencing", &members.above),
+                };
+                while let Some(row) = above {
+                    what = format!("{what} {link} instances of {}", name(row));
+                    above = &row.above;
+                }
+                (what, None)
+            }
             &RowOf::Object(at) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
@@ -1311,8 +1378,9 @@ impl QueryTable {
     ) -> ObjectSet {
         let (mut numbers, mut classes) = (Vec::new(), HashSet::new());
         for row in rows {
-            match row.of {
-                RowOf::Object(number) => numbers.push(number),
+            match &row.of {
+                &RowOf::Object(number) => numbers.push(number),
+                RowOf::Members(members) => numbers.extend(&members.numbers),
                 _ => classes.extend(classes_under(row)),
             }
         }
@@ -1489,6 +1557,9 @@ pub fn run_query_on(
             *rows = source.group(std::mem::take(rows), grouping);
         }
     }
+    if let (CLASS_REFERENCES, Some(set)) = (query.name, &input) {
+        body = Body::Made(source.by_class(set, flags.contains(INBOUND), None));
+    }
     let tree = query.tree || !groupings.is_empty();
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
     if query.name == LIST_OBJECTS {
@@ -1646,6 +1717,11 @@ fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
     input.map_or_else(|| Body::Objects(Vec::new()), |set| source.list_objects(set))
 }
 
+/// The rows are made by [`run_query_on`], which knows the direction.
+fn class_references(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(Vec::new())
+}
+
 fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(source.dominator_tree())
 }
@@ -1656,6 +1732,24 @@ fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
 
 fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(source.biggest_objects())
+}
+
+/// The objects that any of `numbers` references, or that reference any.
+fn referenced_by_any(snapshot: &impl Snapshot, numbers: &[u32], inbound: bool) -> ObjectSet {
+    let mut found = vec![false; snapshot.object_ids().0.len()];
+    for &number in walk(OperationPhase::Analyzing, "objects", numbers.iter()) {
+        if inbound {
+            snapshot
+                .incoming_numbers(number)
+                .for_each(|at| found[at as usize] = true);
+        } else {
+            snapshot
+                .outgoing_numbers(number)
+                .for_each(|at| found[at as usize] = true);
+        }
+    }
+    let numbers = found.iter().enumerate().filter(|(_, &found)| found);
+    ObjectSet(numbers.map(|(at, _)| at as u32).collect())
 }
 
 /// A row that stands for no object.
@@ -1693,6 +1787,54 @@ impl ClassNames {
 }
 
 impl<S: Snapshot> Source<'_, S> {
+    /// `set` as one row of `class_references` for each class, under `above`.
+    fn by_class(&self, set: &ObjectSet, inbound: bool, above: Option<&Arc<Members>>) -> Vec<Row> {
+        let mut numbers: HashMap<ClassId, Vec<u32>> = HashMap::new();
+        for &number in &set.0 {
+            if stop_asked() {
+                break;
+            }
+            let class = self.snapshot.class_of(number);
+            numbers.entry(class).or_default().push(number);
+        }
+        let mut rows = self.histogram(Some(set));
+        for row in &mut rows {
+            let RowOf::Class(class) = row.of else {
+                continue;
+            };
+            let numbers = numbers.remove(&class).unwrap_or_default();
+            let mut earlier = Vec::new();
+            let mut higher = above;
+            while let Some(members) = higher {
+                if members.class == class {
+                    earlier.push(&members.numbers);
+                }
+                higher = members.above.as_ref();
+            }
+            let seen = numbers
+                .iter()
+                .filter(|number| {
+                    earlier
+                        .iter()
+                        .any(|in_it| in_it.binary_search(number).is_ok())
+                })
+                .count();
+            let seen = match seen {
+                0 => "",
+                all if all == numbers.len() => "seen above",
+                _ => "partly",
+            };
+            row.cells.push(CellValue::Str(seen.to_string()));
+            row.of = RowOf::Members(Arc::new(Members {
+                class,
+                numbers,
+                inbound,
+                above: above.cloned(),
+            }));
+        }
+        rows
+    }
+
     /// What the `class` cells of [`Self::object_row`] can say.
     fn class_names(&self) -> ClassNames {
         let snapshot = self.snapshot;
@@ -1755,7 +1897,7 @@ impl<S: Snapshot> Source<'_, S> {
             .enumerate()
             .filter_map(|(at, row)| match row.of {
                 RowOf::Class(class) => Some((class, at)),
-                RowOf::Object(_) | RowOf::Group(_) => None,
+                RowOf::Object(_) | RowOf::Group(_) | RowOf::Members(_) => None,
             })
             .collect();
         let ids = self.snapshot.object_ids().0;
@@ -2064,5 +2206,49 @@ mod tests {
         assert!(class_name_regex(".*String")
             .unwrap()
             .is_match("java.lang.String"));
+    }
+
+    #[test]
+    fn a_row_says_when_its_objects_were_in_a_row_of_its_class_above() {
+        let graph =
+            crate::hprof::parse_hprof(&crate::hprof::test_fixtures::build_graph_fixture()).unwrap();
+        let dominator = crate::build_dominator_tree(&graph);
+        let source = Source {
+            snapshot: &graph,
+            dominator: &dominator,
+        };
+        let count = graph.object_ids().0.len() as u32;
+        let class = Snapshot::class_of(&graph, 0);
+        let other = (1..count)
+            .find(|&number| Snapshot::class_of(&graph, number) != class)
+            .unwrap();
+        let above = |class, numbers| {
+            Arc::new(Members {
+                class,
+                numbers,
+                inbound: false,
+                above: None,
+            })
+        };
+        let seen = |set: Vec<u32>, higher: &Arc<Members>| {
+            let rows = source.by_class(&ObjectSet::new(set), false, Some(higher));
+            rows.iter()
+                .map(|row| text(&row.cells[3]).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seen(vec![0], &above(class, vec![0])), ["seen above"]);
+        assert_eq!(seen(vec![0], &above(class, vec![other])), [""]);
+        // A row further up counts too, and a row of another class does not.
+        let higher = Arc::new(Members {
+            class: Snapshot::class_of(&graph, other),
+            numbers: vec![0],
+            inbound: false,
+            above: Some(above(class, vec![0])),
+        });
+        assert_eq!(seen(vec![0], &higher), ["seen above"]);
+        let second = (1..count).find(|&number| Snapshot::class_of(&graph, number) == class);
+        if let Some(second) = second {
+            assert_eq!(seen(vec![0, second], &higher), ["partly"]);
+        }
     }
 }
