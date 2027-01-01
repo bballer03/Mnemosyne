@@ -1,13 +1,22 @@
 STATE: RUN
-NEXT: BUILD phase=2 HARD
+NEXT: BUILD phase=2
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-19, P2-20, P2-21
+**Next three rows:** P2-20, P2-21, P2-22
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-19 done (merged shortest paths)
+- core/src/query/paths.rs `merge` (on leaks.rs `search_without`), rows in
+  merged_paths.rs. `-groupBy`, `-excludes`. A row's second set is "Referenced
+  objects" (`RowOf::Merged`, `set_of`). UI: `MergedBar`, `rerun` in store.ts
+  (regroup uses it). P2-20/21 can reuse the two-set menu.
+- MAT's text page cuts at 500 rows without `-limit`, and its path2gc page
+  overflows on DumpSet's node chain.
+- Checks: target/p2-19/browser.sh (all 26 tests: `.` under heavy.lock), time.py.
 
 ## Merge of parity/b repaired
 - diff.py had run a target/release/mnemosyne-cli built before the merge ("no

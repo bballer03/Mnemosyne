@@ -60,7 +60,8 @@ export type QueryPage = {
 };
 
 /** `more`: there is at least one path more. */
-export type PathsFound = { count: number; more: boolean; excluding: boolean };
+/** `of` is set for the merged paths of a set: `count` of its `of` objects have a path. */
+export type PathsFound = { count: number; more: boolean; excluding: boolean; of?: number };
 
 /** Rows of an earlier result, each by its path of row ids. */
 /** `dominated`: the rows' second sets, called `otherSet`. */

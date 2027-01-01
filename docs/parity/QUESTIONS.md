@@ -2,6 +2,22 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q97 (2027-01-02) P2-19: merged paths — how much MAT can confirm, and the look
+Choices: (a) MAT's batch pages (text, HTML) show only the top rows of a merged
+tree, in all three groupings. diff.py compares those exactly, and the length of
+whole paths for sets of one object against MAT's `path2gc`. Rows further down are
+not compared with MAT one by one (the P3-07 merged tree, which MAT does open,
+uses the same breadth-first order). If you can open the MAT window, a look at a
+few levels would close this.
+(b) Merged paths are a result tab of their own with the shared tree and a
+"Show as" switch, not the lower panel of design/Paths.png.
+(c) Changing the grouping or the exclusions searches again (MAT keeps the paths
+when only the grouping changes); the answers are the same.
+(d) Rows that reach as many objects have no order in MAT; ours list them by
+address, or by class name.
+Reason: the shared tree already selects, copies and gives the row menu.
+Answer:
+
 ## Q96 (2027-01-02) merge of parity/b: two ways to write an argument's value
 Both branches added arguments that take a value, written differently:
 `immediate_dominators -skip X` and `path2gc -excludes X -numberOfPaths 5` (the

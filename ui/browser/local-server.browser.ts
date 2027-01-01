@@ -2580,3 +2580,96 @@ test("paths to GC roots leave out the references that are chosen, and are search
     await server.exited;
   }
 }, 120_000);
+
+test("the shortest paths of a set are merged, shown three ways, and give the objects behind a row", async () => {
+  const { MNEMOSYNE_CLI, MERGED_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const bar = page.locator(".wb-paths");
+    const show = page.getByRole("group", { name: "Show as" });
+    const shot = async (name: string) => {
+      if (MERGED_SCREENSHOT) await page.screenshot({ path: resolve(MERGED_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // From the row of a class: the whole group of objects, under the one thread that keeps it.
+    await row("DumpSet$Node").click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "Merge shortest paths" }).click();
+    await bar.getByText("20,000 of 20,000 objects have a path · weak, soft and phantom references excluded").waitFor({
+      timeout: 30_000,
+    });
+    expect(await data.count()).toBe(1);
+    const thread = data.first();
+    for (const cell of ["0xF081DB08", "Thread", "20,000"]) expect(await thread.innerText()).toContain(cell);
+    // It opens to the next step of the paths, by the keyboard.
+    await thread.click();
+    await page.keyboard.press("ArrowRight");
+    await data.nth(1).waitFor({ timeout: 30_000 });
+    const opened = await data.count();
+    const below = cliRows(["--expand", "1", "merge_shortest_paths", "DumpSet$Node"]);
+    expect(opened).toBe(1 + below.length);
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // The same paths by class, from the roots and from the objects.
+    await show.getByRole("button", { name: "Classes from roots" }).click();
+    await row("java.lang.Thread").getByText("20,000").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("Merge shortest paths DumpSet$Node by class");
+    await show.getByRole("button", { name: "Classes from objects" }).click();
+    await row("DumpSet$Node").getByText("20,000").first().waitFor({ timeout: 30_000 });
+    await shot("-classes");
+
+    // A row gives its own objects, or those of the set behind it.
+    await show.getByRole("button", { name: "Classes from roots" }).click();
+    await row("java.lang.Thread").click({ button: "right" });
+    await menu.getByRole("group", { name: "These objects", exact: true }).waitFor();
+    await shot("-menu");
+    await menu
+      .getByRole("group", { name: "Referenced objects", exact: true })
+      .getByRole("menuitem", { name: "Histogram" })
+      .click();
+    await row("DumpSet$Node").getByText("20,000").first().waitFor({ timeout: 30_000 });
+
+    // Leaving out a field cuts the paths, in the tab itself.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("merge_shortest_paths");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Merge shortest paths" });
+    await dialog.getByLabel(/^Objects/).fill("DumpSet$Value");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await bar.getByText("1,802 of 1,802 objects have a path").waitFor({ timeout: 30_000 });
+    const count = await tabs.count();
+    await bar.getByRole("button", { name: "change" }).click();
+    await page.getByRole("menuitem", { name: "Exclude custom fields…" }).click();
+    await dialog.getByLabel("Excludes").fill("java.util.ArrayList:elementData");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await bar.getByText("0 of 1,802 objects have a path · excluding java.util.ArrayList:elementData").waitFor({
+      timeout: 30_000,
+    });
+    expect(await tabs.count()).toBe(count);
+    await shot("-none");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);

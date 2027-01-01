@@ -1,13 +1,16 @@
 //! Why an object is still alive: the shortest paths from it back to GC roots.
 //!
-//! See docs/parity/specs/P2-17-18-paths.md.
+//! See docs/parity/specs/P2-17-18-paths.md, and P2-19-merged-paths.md for the
+//! paths of a whole set, merged.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use regex::Regex;
 
+use super::leaks::Heap;
 use super::links;
+use crate::graph::DominatorTree;
 use crate::operation::stop_asked;
 use crate::snapshot::Snapshot;
 
@@ -48,11 +51,19 @@ pub struct PathsFound {
     pub more: bool,
     /// Whether any reference was left out of the search.
     pub excluding: bool,
+    /// For the merged paths of a set, how many objects it has; `count` of them
+    /// have a path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<usize>,
 }
 
 impl PathsFound {
     /// What is said with the result.
     pub fn note(&self) -> String {
+        if let Some(of) = self.of {
+            let count = self.count;
+            return format!("{count} of {of} objects have a path");
+        }
         match (self.count, self.more) {
             (0, _) if self.excluding => "no path with these exclusions".to_string(),
             (0, _) => "no path to a GC root".to_string(),
@@ -147,6 +158,7 @@ pub(super) fn search(
         count: paths.len(),
         more,
         excluding: !excluded.is_empty(),
+        of: None,
     };
     let mut nodes = vec![PathNode {
         number: target,
@@ -205,6 +217,187 @@ fn skips(
                 }
             });
             named && !other
+        }
+    }
+}
+
+/// No parent: the object was not reached.
+const NONE: u32 = u32::MAX;
+
+/// How the rows of merged paths are made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Grouping {
+    /// A row for each object, roots at the top.
+    Roots,
+    /// A row for each class, roots at the top.
+    RootsByClass,
+    /// A row for each class, the set's objects at the top.
+    ObjectsByClass,
+}
+
+/// One shortest path from a GC root to each object of a set, joined into a
+/// tree: every object on them has one object above it.
+#[derive(Debug)]
+pub(super) struct Shortest {
+    /// The object above each; a root's is itself.
+    parent: Vec<u32>,
+    /// For each object, how many of the set are reached through it, and their
+    /// shallow size.
+    count: Vec<u32>,
+    bytes: Vec<u64>,
+    member: Vec<bool>,
+    /// The objects under object `n` that lead to some of the set are
+    /// `children[first[n]..first[n + 1]]`.
+    first: Vec<u32>,
+    children: Vec<u32>,
+    roots: Vec<u32>,
+    /// The objects of the set that have a path, and those of the set.
+    pub reached: usize,
+    pub of: usize,
+    pub excluding: bool,
+}
+
+impl Shortest {
+    pub(super) fn parent(&self, number: u32) -> Option<u32> {
+        Some(self.parent[number as usize]).filter(|&above| above != number && above != NONE)
+    }
+
+    pub(super) fn children(&self, number: u32) -> &[u32] {
+        let at = number as usize;
+        &self.children[self.first[at] as usize..self.first[at + 1] as usize]
+    }
+
+    pub(super) fn roots(&self) -> &[u32] {
+        &self.roots
+    }
+
+    /// How many of the set are reached through `number`, and their shallow size.
+    pub(super) fn through(&self, number: u32) -> (u32, u64) {
+        (self.count[number as usize], self.bytes[number as usize])
+    }
+
+    pub(super) fn is_member(&self, number: u32) -> bool {
+        self.member[number as usize]
+    }
+}
+
+/// The paths to `members`, without the references of `excluded`.
+pub(super) fn merge<S: Snapshot>(
+    snapshot: &S,
+    dominator: &DominatorTree,
+    members: &[u32],
+    excluded: &HashMap<u64, Option<HashSet<&str>>>,
+) -> Arc<Shortest> {
+    let locals = links::thread_locals(snapshot);
+    let ids = snapshot.object_ids().0;
+    // The targets left out of the references of the object asked about last.
+    let mut left_out: (u32, Option<HashSet<u64>>) = (NONE, None);
+    let targets: HashSet<u32> = members.iter().copied().collect();
+    let (order, parent) = Heap::new(snapshot, dominator).search_without(&targets, |from, to| {
+        if excluded.is_empty() {
+            return false;
+        }
+        if left_out.0 != from {
+            left_out = (from, skipped_of(snapshot, from, excluded, &locals));
+        }
+        left_out
+            .1
+            .as_ref()
+            .is_none_or(|skipped| skipped.contains(&ids[to as usize]))
+    });
+
+    let len = ids.len();
+    let mut member = vec![false; len];
+    let mut count = vec![0u32; len];
+    let mut bytes = vec![0u64; len];
+    // How many children each object has, then where they start.
+    let mut first = vec![0u32; len + 1];
+    let mut roots = Vec::new();
+    let mut reached = 0;
+    // Children come after their parents, so backwards every sum is whole.
+    for &number in order.iter().rev() {
+        let at = number as usize;
+        if targets.contains(&number) {
+            member[at] = true;
+            count[at] += 1;
+            bytes[at] += snapshot.shallow_size(number);
+            reached += 1;
+        }
+        if count[at] == 0 {
+            continue;
+        }
+        let above = parent[at] as usize;
+        if above == at {
+            roots.push(number);
+        } else {
+            first[above] += 1;
+            count[above] += count[at];
+            bytes[above] += bytes[at];
+        }
+    }
+    let mut end = 0;
+    for slot in &mut first {
+        end += *slot;
+        *slot = end;
+    }
+    let mut children = vec![0; end as usize];
+    // Backwards again, each child goes before those already placed.
+    for &number in order.iter().rev() {
+        let at = number as usize;
+        let above = parent[at];
+        if count[at] > 0 && above != number {
+            first[above as usize] -= 1;
+            children[first[above as usize] as usize] = number;
+        }
+    }
+    Arc::new(Shortest {
+        parent,
+        count,
+        bytes,
+        member,
+        first,
+        children,
+        roots,
+        reached,
+        of: targets.len(),
+        excluding: !excluded.is_empty(),
+    })
+}
+
+/// The objects `from` references only in ways that are left out; `None` if all
+/// of its references are.
+fn skipped_of(
+    snapshot: &impl Snapshot,
+    from: u32,
+    excluded: &HashMap<u64, Option<HashSet<&str>>>,
+    locals: &links::ThreadLocals,
+) -> Option<HashSet<u64>> {
+    let id = snapshot.object_ids().0[from as usize];
+    // A class object holds the static fields of the class it is.
+    let class = match snapshot.class(id) {
+        Some(_) => id,
+        None => snapshot.class_of(from),
+    };
+    match excluded.get(&class) {
+        None => Some(HashSet::new()),
+        Some(None) => None,
+        Some(Some(fields)) => {
+            let (mut named, mut other) = (HashSet::new(), HashSet::new());
+            links::each_reference(
+                snapshot,
+                from,
+                |_| true,
+                locals,
+                |to, field| {
+                    if fields.contains(field) {
+                        named.insert(to);
+                    } else {
+                        other.insert(to);
+                    }
+                },
+            );
+            named.retain(|to| !other.contains(to));
+            Some(named)
         }
     }
 }

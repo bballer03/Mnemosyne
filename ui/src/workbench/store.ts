@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
-import { firstRun, openPaths, PATHS, pathsTitle, withPaths } from "./paths";
+import { firstRun, MERGED, openPaths, PATHS, pathsTitle, withArguments, withPaths } from "./paths";
 import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows } from "./query-client";
 import {
   CHUNK,
@@ -104,6 +104,8 @@ type WorkbenchState = {
   reopen: (run: Run) => Promise<string | undefined>;
   /** Show a tab's query grouped another way, in the tab's place. */
   regroup: (id: string, flag: string | undefined) => void;
+  /** Run a tab's query again with other words, in its place. */
+  rerun: (id: string, command: string[]) => void;
   /** Find one path more to the GC roots, in the tab that has them. */
   nextPath: (id: string) => Promise<unknown>;
   /** Search a tab's paths again under other exclusions, in its place. */
@@ -170,7 +172,8 @@ const TITLE_CHARS = 48;
 /** The query, then what it ran on: class names without their packages. */
 function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
-  const own = query === PATHS ? pathsTitle(args) : args;
+  const paths = query === PATHS || query === MERGED;
+  const own = paths ? pathsTitle(args) : args;
   const words = own.map((word) => {
     if (word === "-inbound") return "incoming";
     if (word === "-skip") return "skip";
@@ -182,7 +185,7 @@ function titleOf([query, ...args]: string[], from?: From): string {
   });
   const title = [sentenceCase(query!), ...on, ...words].join(" ");
   // Paths say which references they leave out, at the end.
-  const room = query === PATHS ? TITLE_CHARS + 24 : TITLE_CHARS;
+  const room = paths ? TITLE_CHARS + 24 : TITLE_CHARS;
   return title.length > room ? `${title.slice(0, room)}…` : title;
 }
 
@@ -443,6 +446,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       if (!run) return;
       const command = run.command.filter((word) => !groupingOf(word));
       if (flag) command.push(flag);
+      get().rerun(id, command);
+    },
+    rerun: (id, command) => {
+      const run = get().history.find((other) => other.id === id);
+      if (!run) return;
       // Runs on selected rows are numbered; the number stays with the tab.
       const number = run.from ? ` ${id.slice(id.lastIndexOf(" ") + 1)}` : "";
       const next = `${command.join(" ")}${number}`;
@@ -457,7 +465,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       get().close(id);
     },
     nextPath: (id) => repath(id),
-    exclude: (id, excludes) => repath(id, excludes),
+    exclude: (id, excludes) => {
+      const command = get().history.find((run) => run.id === id)?.command;
+      if (command?.[0] !== MERGED) return repath(id, excludes);
+      get().rerun(id, withArguments(command, "excludes", excludes));
+      return Promise.resolve(undefined);
+    },
     discard: (id) => {
       const { visits, at, tabs } = get();
       const before = visits[at - 1];

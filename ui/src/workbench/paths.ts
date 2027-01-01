@@ -3,6 +3,20 @@ import type { QueryBridge } from "./query-client";
 import { CHUNK, keyOf, levelOf, rowsInput, type Selected, type Table } from "./table";
 
 export const PATHS = "path2gc";
+export const MERGED = "merge_shortest_paths";
+
+/** The ways merged paths are shown, and what `-groupBy` takes for each. */
+export const MERGE_GROUPINGS = [
+  { value: undefined, label: "Objects", title: undefined },
+  { value: "FROM_GC_ROOTS_BY_CLASS", label: "Classes from roots", title: "by class" },
+  { value: "FROM_OBJECTS_BY_CLASS", label: "Classes from objects", title: "by class from objects" },
+] as const;
+
+/** `command` with `words` in place of what it says after each `-name`. */
+export function withArguments(command: string[], name: string, words: string[]): string[] {
+  const rest = command.filter((word, at) => word !== `-${name}` && command[at - 1] !== `-${name}`);
+  return [...rest, ...words];
+}
 
 /** Levels opened without being asked; a longer path opens by hand from there. */
 const OPEN_LEVELS = 200;
@@ -79,9 +93,10 @@ export function pathsTitle(command: string[]): string[] {
   const preset = presetOf(command);
   const said = preset ? preset.title : "custom excludes";
   const words = command.filter(
-    (word, at) => !word.startsWith("-") && !["-excludes", "-numberOfPaths"].includes(command[at - 1]!),
+    (word, at) => !word.startsWith("-") && !["-excludes", "-numberOfPaths", "-groupBy"].includes(command[at - 1]!),
   );
-  return said ? [...words, `(${said})`] : words;
+  const grouped = MERGE_GROUPINGS.find((grouping) => grouping.value === argument(command, "groupBy"))?.title;
+  return [...words, ...(grouped ? [grouped] : []), ...(said ? [`(${said})`] : [])];
 }
 
 /** The arguments that ask for `preset`. */

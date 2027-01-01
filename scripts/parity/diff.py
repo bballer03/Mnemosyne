@@ -649,6 +649,116 @@ def diff_path2gc(dump, classes):
     return rows
 
 
+# The sets of `merge_shortest_paths`: the instances of the first of these a dump
+# has, and the exclusions and groupings each is asked with.
+MERGE_SETS = ["DumpSet$Node", "DumpSet$Value", "java.lang.String", "java.util.HashMap$Node",
+              "java.lang.Thread", "java.lang.Object", "java.util.HashMap"]
+MERGE_SET_COUNT = 4
+MERGE_CASES = [(None, None), ("none.None:none", "FROM_GC_ROOTS"),
+               (None, "FROM_GC_ROOTS_BY_CLASS"), (None, "FROM_OBJECTS_BY_CLASS"),
+               (PATH_EXCLUDES[1], "FROM_GC_ROOTS_BY_CLASS"),
+               (PATH_EXCLUDES[2], "FROM_GC_ROOTS")]
+# Sets of one object whose whole path is compared for length.
+MERGE_CHAINS = 3
+
+
+def merged_rows(rows):
+    """The rows in an order both programs have: rows that reach as many of the
+    set have none in MAT."""
+    return sorted(rows, key=lambda row: (-row[1], row))
+
+
+def mat_merged_rows(dump, command):
+    """[(address or class, numbers...)] of MAT's merged paths, by referenced objects."""
+    page, log = ask_mat(dump, command, ["-format=txt", f"-limit={NO_LIMIT}"], "*_Query/pages/*")
+    if page is None:
+        if NO_ROWS in log:
+            return []
+        raise ToolError(f"MAT gave no tree for {command!r}:\n{log[-2000:]}")
+    header = next(line for line in page.splitlines() if line.startswith("Class Name"))
+    columns = [cell.strip() for cell in header.split("|")][1:]
+    rows = []
+    for line in page.splitlines():
+        cells = [cell.strip() for cell in line.rsplit("|", len(columns))]
+        if len(cells) <= len(columns) or line == header or cells[0].startswith("Total:"):
+            continue
+        numbers = [int(cell.replace(",", "")) for cell in cells[1:]]
+        address = re.search(r" @ (0x[0-9a-f]+)", cells[0])
+        # The referenced objects first, as the rows are ordered by them.
+        at = columns.index("Referenced Objects")
+        numbers = [numbers[at], *numbers[:at], *numbers[at + 1:]]
+        rows.append((int(address[1], 16) if address else cells[0], *numbers))
+    return merged_rows(rows)
+
+
+def our_merged_rows(dump, values, options, expand=()):
+    """The same of `run merge_shortest_paths`, and what it says of the set."""
+    out = dump.parent / "query.txt"
+    opened = ["--expand", ",".join(map(str, expand))] if expand else []
+    run([str(BIN), "run", str(dump), *KEEP_OURS, *opened, "merge_shortest_paths", values,
+         *options], out)
+    text = out.read_text()
+    columns = re.search(r"^Columns: (.*)$", text, re.M)[1].split(", ")
+    rows = []
+    for line in text.partition("Matched:")[2].splitlines()[1:]:
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) != len(columns):
+            continue
+        row = dict(zip(columns, cells))
+        numbers = [int(row["referenced_objects"])]
+        if "address" in row:
+            numbers += [int(row[name]) for name in
+                        ("shallow_size", "referenced_shallow_size", "retained_size")]
+            rows.append((int(row["address"], 16), *numbers))
+        else:
+            numbers += [int(row["objects"]), int(row["referenced_shallow_size"])]
+            rows.append((row["class"], *numbers))
+    return merged_rows(rows), re.search(r"^Paths: (.*)$", text, re.M)[1]
+
+
+def diff_merged_paths(dump, classes):
+    """[(command, MAT, ours)]: `run merge_shortest_paths` has MAT's top rows under
+    every grouping, and for a set of one object a path of the length of MAT's
+    shortest. MAT's batch pages open no row below the top."""
+    rows = []
+    names = [name for name in MERGE_SETS if name in classes][:MERGE_SET_COUNT]
+    for name in names:
+        for excludes, grouping in MERGE_CASES:
+            # MAT reads `$` in a pattern as the end of the name; ours takes it as it is.
+            theirs, options = "", []
+            if excludes is not None:
+                theirs = " -excludes " + excludes.replace("$", "\\$")
+                options = ["-excludes", excludes]
+            if grouping is not None:
+                theirs += f" -groupby {grouping}"
+                options += ["-groupBy", grouping]
+            command = f"merge_shortest_paths {name}{theirs}"
+            expected = mat_merged_rows(dump, command)
+            actual, said = our_merged_rows(dump, name, options)
+            if expected != actual:
+                differ = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
+                              min(len(expected), len(actual)))
+                rows.append((f"{command} (row {differ} of {len(expected)}/{len(actual)})",
+                             expected[differ:differ + 2], actual[differ:differ + 2]))
+    # DumpSet's nodes are a chain so long that MAT's text page of a path overflows.
+    for name in [name for name in names if name != "DumpSet$Node"][-1:]:
+        targets = mat_sample(dump, f'oql "SELECT s.@objectAddress FROM {name} s"', MERGE_CHAINS)
+        for target in (int(row[0]) for row in targets):
+            command = f"path2gc {target:#x} -excludes none.None:none"
+            expected = len(first_branch(parse_tree(mat_page(dump, command))))
+            length = 0
+            while length <= PATH_LEVELS:
+                level = our_merged_rows(dump, f"{target:#x}", ["-excludes", "none.None:none"],
+                                        [1] * length)[0]
+                if not level:
+                    break
+                length += 1
+            if length <= PATH_LEVELS and length != expected:
+                rows.append((f"{command} against the merged path", f"{expected} objects",
+                             f"{length} objects"))
+    return rows
+
+
 def without_graph(report):
     """(report, missing): without a histogram Mnemosyne built no object graph,
     and what it lists as dominators are file records, not objects."""
@@ -2375,6 +2485,7 @@ def compare_dump(source, dump, show):
           for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
         ("path2gc query", None if no_graph else diff_path2gc(dump, mat)),
+        ("merged shortest paths", None if no_graph else diff_merged_paths(dump, mat)),
         ("star patterns", None if no_graph else diff_star_patterns(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),

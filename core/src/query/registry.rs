@@ -24,8 +24,9 @@ use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
 use super::loaders::{self, Explorer};
+use super::merged_paths::{self, Merge, Place};
 use super::overview;
-use super::paths::{self, Exclude, PathTree};
+use super::paths::{self, Exclude, Grouping, PathTree};
 use super::reference_leak::{self, Merged};
 use super::threads;
 
@@ -152,6 +153,8 @@ const BY_PACKAGE: &str = "by_package";
 const EXCLUDES: &str = "excludes";
 const NUMBER_OF_PATHS: &str = "numberOfPaths";
 const PATH2GC: &str = "path2gc";
+const MERGE_PATHS: &str = "merge_shortest_paths";
+const GROUP_BY: &str = "groupBy";
 /// The dominators `immediate_dominators` looks past unless told otherwise.
 const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
 /// The flags that make a histogram or a dominator tree a tree of groups.
@@ -521,6 +524,16 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: dominator_tree,
     },
     QuerySpec {
+        name: MERGE_PATHS,
+        category: "Paths",
+        help: "Show what keeps a set of objects alive: one shortest path to each, merged",
+        flags: MERGE_FLAGS,
+        objects: Objects::Required,
+        columns: merged_paths::OBJECT_COLUMNS,
+        tree: true,
+        rows: dominator_tree,
+    },
+    QuerySpec {
         name: TOP_CONSUMERS,
         category: "Leaks",
         help: "List what retains the most: objects, classes, class loaders or packages",
@@ -648,7 +661,7 @@ const LEAK_COLUMNS: &[Column] = &[
 const DOMINATOR_TREE: &str = "dominator_tree";
 const SHOW_DOMINATOR_TREE: &str = "show_dominator_tree";
 
-const UNKNOWN: &str = "<unknown>";
+pub(super) const UNKNOWN: &str = "<unknown>";
 
 const IMMEDIATE_DOMINATORS: &str = "immediate_dominators";
 
@@ -677,6 +690,29 @@ const PATH_FLAGS: &[FlagSpec] = &[
 ];
 
 /// A path's rows are not parts of one whole, so they have no totals.
+/// The values of `-groupBy`.
+const MERGE_GROUPINGS: [(&str, Grouping); 3] = [
+    ("FROM_GC_ROOTS", Grouping::Roots),
+    ("FROM_GC_ROOTS_BY_CLASS", Grouping::RootsByClass),
+    ("FROM_OBJECTS_BY_CLASS", Grouping::ObjectsByClass),
+];
+
+const MERGE_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: EXCLUDES,
+        value: FlagValue::Text(paths::DEFAULT_EXCLUDES),
+        help: "references not to follow, as class:field,field; a class stands for its \
+               subclasses too, and without fields for all of its references; empty \
+               leaves out none",
+    },
+    FlagSpec {
+        name: GROUP_BY,
+        value: FlagValue::Text("FROM_GC_ROOTS"),
+        help: "FROM_GC_ROOTS (a row for each object), FROM_GC_ROOTS_BY_CLASS or \
+               FROM_OBJECTS_BY_CLASS (the set's objects at the top)",
+    },
+];
+
 const PATH_COLUMNS: &[Column] = &[
     column("address", ColumnKind::Address, false),
     column("class", ColumnKind::Text, false),
@@ -721,7 +757,7 @@ const GROUPED_TREE_COLUMNS: &[Column] = &[
 ];
 
 /// The `class` cell of the row of a class object.
-fn class_object_name(class: &ClassInfo) -> String {
+pub(super) fn class_object_name(class: &ClassInfo) -> String {
     format!("class {}", class.name.as_deref().unwrap_or(UNKNOWN))
 }
 
@@ -783,6 +819,8 @@ pub(super) enum RowOf {
     Keepers(Arc<Keepers>),
     /// A place in the paths to GC roots.
     Path(Arc<PathTree>, usize),
+    /// A place in the merged shortest paths of a set.
+    Merged(Arc<Merge>, Arc<Place>),
     /// A class loader, by its place among them all.
     Loader(Arc<Explorer>, usize),
 }
@@ -896,7 +934,8 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Local(_)
             | RowOf::Dominators(_)
             | RowOf::Keepers(_)
-            | RowOf::Path(..) => {}
+            | RowOf::Path(..)
+            | RowOf::Merged(..) => {}
         }
     }
     classes
@@ -991,6 +1030,7 @@ impl Row {
             RowOf::Members(members) => only(&members.numbers),
             RowOf::Section(section) => only(&section.set.0),
             RowOf::Paths(_, nodes) => only(nodes),
+            RowOf::Merged(_, place) => only(&place.nodes),
             RowOf::Loader(explorer, at) => explorer.object(*at).map(address),
             RowOf::Dominators(group) => match &group.under {
                 Under::ByClass(own) | Under::Objects(own) => only(own),
@@ -1036,6 +1076,9 @@ pub struct QueryTable {
     referrers_of: Option<Option<u32>>,
     /// How many paths to GC roots the result holds.
     pub paths: Option<paths::PathsFound>,
+    /// Set for a level of merged paths with a row for each object: the number
+    /// of the object it is under, `None` at the top.
+    merged_under: Option<Option<u32>>,
 }
 
 /// How the rows of an object list open.
@@ -1455,6 +1498,7 @@ impl QueryTable {
             dominated: None,
             referrers_of: None,
             paths: None,
+            merged_under: None,
         }
     }
 
@@ -1471,17 +1515,23 @@ impl QueryTable {
         snapshot: &impl Snapshot,
         dominator: &DominatorTree,
     ) -> Vec<About> {
-        let (parent, inbound) = match (self.walk, self.dominated, self.referrers_of) {
+        let referrers_of = self.referrers_of;
+        let (parent, inbound) = match (self.walk, self.dominated, referrers_of) {
             (Some(walk), ..) => (walk.parent, walk.inbound),
             (None, Some(parent), _) => (parent, false),
             (None, None, Some(under)) => (under, true),
-            (None, None, None) => return Vec::new(),
+            // The object above a row of merged paths references it.
+            (None, None, None) => match self.merged_under {
+                Some(above) => (above, false),
+                None => return Vec::new(),
+            },
         };
         let numbers: Vec<u32> = rows
             .iter()
             .filter_map(|row| match row.of {
                 RowOf::Object(number) => Some(number),
                 RowOf::Path(ref tree, at) => Some(tree.nodes[at].number),
+                RowOf::Merged(_, ref place) => Some(place.nodes[0]),
                 _ => None,
             })
             .collect();
@@ -1496,11 +1546,21 @@ impl QueryTable {
         }
         // A row of a path opens to the next steps of the paths through it.
         for (about, row) in about.iter_mut().zip(rows) {
-            if let RowOf::Path(tree, at) = &row.of {
-                about.children = tree.nodes[*at].next.len();
+            match &row.of {
+                RowOf::Path(tree, at) => about.children = tree.nodes[*at].next.len(),
+                RowOf::Merged(merge, place) => {
+                    about.children = merge.tree.children(place.nodes[0]).len()
+                }
+                _ => {}
             }
         }
         about
+    }
+
+    /// Whether the rows also say how they are linked and whether they are
+    /// roots: those of paths to GC roots that stand for one object each.
+    pub fn names_links(&self) -> bool {
+        self.referrers_of.is_some() || self.merged_under.is_some()
     }
 
     /// Whether this is a result of `path2gc` or a level of one.
@@ -1873,6 +1933,19 @@ impl QueryTable {
             level.paths = self.paths;
             return Ok(level);
         }
+        if let RowOf::Merged(merge, place) = &row.of {
+            let rows = merge.rows_under(snapshot, dominator, place);
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                true,
+                Body::Made(rows),
+                self.input.clone(),
+            );
+            level.merged_under = self.merged_under.map(|_| Some(place.nodes[0]));
+            level.paths = self.paths;
+            return Ok(level);
+        }
         let rows = match &row.of {
             RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
             RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
@@ -1903,7 +1976,7 @@ impl QueryTable {
                 let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
                 source.by_class(&set, above.inbound, Some(above))
             }
-            RowOf::Class(_) | RowOf::Keepers(_) | RowOf::Path(..) => Vec::new(),
+            RowOf::Class(_) | RowOf::Keepers(_) | RowOf::Path(..) | RowOf::Merged(..) => Vec::new(),
             RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
@@ -1931,6 +2004,7 @@ impl QueryTable {
             RowOf::Object(number) if self.tree => source_dominates(snapshot, dominator, *number),
             RowOf::Group(group) => !group.rows.is_empty(),
             RowOf::Path(tree, at) => !tree.nodes[*at].next.is_empty(),
+            RowOf::Merged(merge, place) => merge.has_rows_under(place),
             RowOf::Dominators(group) => match &group.under {
                 Under::ByClass(own) => own
                     .iter()
@@ -1989,6 +2063,20 @@ impl QueryTable {
                 (what, None)
             }
             RowOf::Group(group) => (group.what.clone(), None),
+            RowOf::Merged(_, place) => {
+                let first = place.nodes[0];
+                let name = snapshot
+                    .class_name(snapshot.class_of(first))
+                    .unwrap_or(UNKNOWN);
+                let what = match (dominated, place.nodes.len()) {
+                    (false, 1) => {
+                        format!("{name} @ 0x{:08X}", snapshot.object_ids().0[first as usize])
+                    }
+                    (false, _) => format!("instances of {name} on the paths"),
+                    (true, _) => format!("the query's objects reached through {name}"),
+                };
+                (what, None)
+            }
             RowOf::Dominators(group) => (group.what.clone(), None),
             RowOf::Section(section) => (section.what.clone(), None),
             RowOf::Paths(..) => (
@@ -2073,7 +2161,11 @@ impl QueryTable {
 
     /// What the second set of a row is called, where rows have two.
     pub fn other_set(&self) -> Option<&'static str> {
-        (self.query == IMMEDIATE_DOMINATORS).then_some("Dominated objects")
+        match self.query {
+            IMMEDIATE_DOMINATORS => Some("Dominated objects"),
+            MERGE_PATHS => Some("Referenced objects"),
+            _ => None,
+        }
     }
 
     /// [`Self::objects_of`] `rows`, or with `dominated` their second sets.
@@ -2088,12 +2180,15 @@ impl QueryTable {
         }
         let mut numbers = Vec::new();
         for row in rows {
-            let RowOf::Keepers(keepers) = &row.of else {
-                return Err(format!(
-                    "only a row of {IMMEDIATE_DOMINATORS} has dominated objects"
-                ));
-            };
-            numbers.extend(&keepers.dominated);
+            match &row.of {
+                RowOf::Keepers(keepers) => numbers.extend(&keepers.dominated),
+                RowOf::Merged(merge, place) => numbers.extend(merge.referenced(place).0),
+                _ => {
+                    return Err(format!(
+                        "only a row of {IMMEDIATE_DOMINATORS} or {MERGE_PATHS} has a second set"
+                    ))
+                }
+            }
         }
         Ok(ObjectSet::new(numbers))
     }
@@ -2122,6 +2217,7 @@ impl QueryTable {
                 RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
                 RowOf::Loader(explorer, at) => numbers.extend(explorer.object(*at)),
                 RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
+                RowOf::Merged(_, place) => numbers.extend(&place.nodes),
                 RowOf::Dominators(group) => group.add_to(&mut numbers),
                 RowOf::Keepers(keepers) => numbers.extend(&keepers.dominators),
                 _ => classes.extend(classes_under(row)),
@@ -2257,6 +2353,7 @@ pub fn run_query_on(
     let mut skipped = SKIPPED_BY_DEFAULT;
     let mut excludes = Vec::new();
     let mut wanted = None;
+    let mut group_by = None;
     let mut threshold = None;
     let mut skip = None;
     let mut arguments = arguments.iter();
@@ -2299,6 +2396,7 @@ pub fn run_query_on(
                         match spec.name {
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
+                            GROUP_BY => group_by = Some(value.as_str()),
                             _ => wanted = Some(value.as_str()),
                         }
                     }
@@ -2347,9 +2445,22 @@ pub fn run_query_on(
     let keeper_skip = (query.name == IMMEDIATE_DOMINATORS)
         .then(|| class_name_regex(skipped))
         .transpose()?;
-    let path_options = (query.name == PATH2GC)
+    let path_options = matches!(query.name, PATH2GC | MERGE_PATHS)
         .then(|| path_options(&excludes, wanted))
         .transpose()?;
+    let merge_grouping = match group_by {
+        None => Grouping::Roots,
+        Some(given) => {
+            MERGE_GROUPINGS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(given))
+                .ok_or_else(|| {
+                    let names = MERGE_GROUPINGS.map(|(name, _)| name).join(", ");
+                    format!("-{GROUP_BY} takes one of {names}, not '{given}'")
+                })?
+                .1
+        }
+    };
     let source = Source {
         snapshot,
         dominator,
@@ -2425,7 +2536,27 @@ pub fn run_query_on(
         body = Body::Made(source.keepers(set, skip));
     }
     let mut found = None;
-    if let (Some((excludes, wanted)), Some(set)) = (&path_options, &input) {
+    let mut merged_under = None;
+    if let (MERGE_PATHS, Some((excludes, _)), Some(set)) = (query.name, &path_options, &input) {
+        let excluded = excluded_classes(snapshot, excludes);
+        let tree = paths::merge(snapshot, dominator, &set.0, &excluded);
+        found = Some(paths::PathsFound {
+            count: tree.reached,
+            more: false,
+            excluding: tree.excluding,
+            of: Some(tree.of),
+        });
+        let merge = Arc::new(Merge {
+            tree,
+            grouping: merge_grouping,
+        });
+        body = Body::Made(merge.top(snapshot, dominator));
+        if merge_grouping == Grouping::Roots {
+            merged_under = Some(None);
+        } else {
+            columns = merged_paths::CLASS_COLUMNS;
+        }
+    } else if let (Some((excludes, wanted)), Some(set)) = (&path_options, &input) {
         let excluded = excluded_classes(snapshot, excludes);
         let tree = paths::search(snapshot, set.0[0], &excluded, *wanted);
         body = Body::Made(vec![source.path_row(&tree, 0)]);
@@ -2446,7 +2577,8 @@ pub fn run_query_on(
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
     table.dominated = dominated;
     table.paths = found;
-    table.referrers_of = found.map(|_| None);
+    table.referrers_of = found.filter(|found| found.of.is_none()).map(|_| None);
+    table.merged_under = merged_under;
     if query.name == LIST_OBJECTS {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),

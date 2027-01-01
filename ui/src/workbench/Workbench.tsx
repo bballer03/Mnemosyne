@@ -20,7 +20,7 @@ import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { PathChoices, RowMenu } from "./RowMenu";
-import { excludedWords } from "./paths";
+import { excludedWords, MERGE_GROUPINGS, MERGED, withArguments } from "./paths";
 import { DominatorBar, HistogramBar, isDominators, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
@@ -29,7 +29,10 @@ import { TREE_FIRST } from "./table";
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
 function selectionTotals(tab: Tab): { objects: number; shallow: number; dominated: number } {
   const { columns } = tab.table!;
-  const grouped = columns.some((column) => column.name === "objects");
+  // The rows of merged paths stand for other objects than those under them,
+  // while their referenced objects hold those of the rows under them.
+  const merged = columns.some((column) => column.name === "referenced_objects");
+  const grouped = !merged && columns.some((column) => column.name === "objects");
   const keys = new Set(tab.selected.map((row) => row.key));
   // A group counts the rows under it, so those are not counted again.
   const counted = tab.selected.filter(
@@ -41,12 +44,22 @@ function selectionTotals(tab: Tab): { objects: number; shallow: number; dominate
   };
   // The row of what nothing dominates counts the root, which is no object.
   const real = tab.table!.otherSet ? counted.filter((row) => row.cells[0] !== "<ROOT>") : counted;
-  return { objects: sum("objects", 1, real), shallow: sum("shallow_size", 0), dominated: sum("dominated_objects", 0) };
+  const outermost = tab.selected.filter(
+    (row) => !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
+  );
+  return {
+    objects: merged ? sum("objects", 1) : sum("objects", 1, real),
+    shallow: sum("shallow_size", 0),
+    dominated: merged ? sum("referenced_objects", 0, outermost) : sum("dominated_objects", 0),
+  };
 }
 
 function selectionSummary(tab: Tab): string {
   const { objects, shallow } = selectionTotals(tab);
-  return `${count(tab.selected.length)} selected · ${count(objects)} objects · ${size(shallow)} shallow`;
+  // Rows without a shallow size, as merged paths by class, have no sum of it.
+  const sized = tab.table!.columns.some((column) => column.name === "shallow_size");
+  const said = `${count(tab.selected.length)} selected · ${count(objects)} objects`;
+  return sized ? `${said} · ${size(shallow)} shallow` : said;
 }
 
 /** What the selected rows are called in the title of a result. */
@@ -192,23 +205,52 @@ type ResultProps = {
   onCustom?: (tab: Tab) => void;
 };
 
-/** How many paths a result of `path2gc` holds, and the way to one more. */
+/** How the rows of merged paths are made. */
+function MergedBar({ tab, command, busy }: { tab: Tab; command: string[]; busy: boolean }) {
+  const shown = command[command.indexOf("-groupBy") + 1];
+  const grouped = MERGE_GROUPINGS.find((grouping) => grouping.value === shown)?.value;
+  return (
+    <div className="wb-groups" role="group" aria-label="Show as">
+      <span className="wb-muted">Show as</span>
+      {MERGE_GROUPINGS.map((grouping) => (
+        <button
+          key={grouping.label}
+          type="button"
+          aria-pressed={grouping.value === grouped}
+          disabled={busy}
+          onClick={() => {
+            const words = grouping.value ? ["-groupBy", grouping.value] : [];
+            useWorkbenchStore.getState().rerun(tab.id, withArguments(command, "groupBy", words));
+          }}
+        >
+          {grouping.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** How many paths a result of `path2gc` or of merged paths holds, and what it follows. */
 function PathsBar({ tab, onCustom }: { tab: Tab; onCustom: () => void }) {
   const [menu, setMenu] = useState<At>();
   const run = useWorkbenchStore((state) => state.history.find((other) => other.id === tab.id));
   const busy = useWorkbenchStore(isBusy);
-  const { count: found, more, excluding } = tab.table!.paths!;
+  const { count: found, more, excluding, of } = tab.table!.paths!;
   const said =
-    found === 0
+    of !== undefined
+      ? `${count(found)} of ${count(of)} objects have a path`
+      : found === 0
       ? excluding
         ? "No path with these exclusions"
         : "No path to a GC root"
       : `${count(found)} path${found === 1 ? "" : "s"} found${more ? "" : ", no more"}`;
   return (
     <div className="wb-paths">
-      <button type="button" disabled={busy || !more} onClick={() => void useWorkbenchStore.getState().nextPath(tab.id)}>
-        Find next path
-      </button>
+      {of === undefined ? (
+        <button type="button" disabled={busy || !more} onClick={() => void useWorkbenchStore.getState().nextPath(tab.id)}>
+          Find next path
+        </button>
+      ) : null}
       <span>
         {said} · {excludedWords(run?.command ?? [])} ·
       </span>
@@ -336,6 +378,7 @@ export function Workbench() {
   const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
   const dominators = isDominators(recent.find((run) => run.id === activeId));
+  const merged = recent.find((run) => run.id === activeId && run.command[0] === MERGED)?.command;
 
   useEffect(() => {
     reset(artifact);
@@ -482,6 +525,8 @@ export function Workbench() {
               <HistogramBar tab={tab} command={histogram} busy={busy} />
             ) : tab && dominators ? (
               <DominatorBar tab={tab} command={dominators} busy={busy} />
+            ) : tab && merged ? (
+              <MergedBar tab={tab} command={merged} busy={busy} />
             ) : (
               <span className="wb-muted">{tab?.title}</span>
             )}
@@ -506,10 +551,13 @@ export function Workbench() {
                 onMenu={openRowMenu}
                 onQuery={runOnSelection}
                 onCustom={(tab) => {
-                  // The object of the paths, by its address.
+                  const run = recent.find((other) => other.id === tab.id);
+                  const query = queries.find((other) => other.name === run?.command[0]);
+                  // The object of the paths, by its address; a merged set, as it was first given.
+                  const from = query?.name === MERGED ? run!.from : undefined;
                   const address = tab.table!.levels[""]?.chunks[0]?.[0]?.subject;
-                  const query = queries.find((other) => other.name === "path2gc");
-                  if (query && address) setAsked({ query, from: undefined, named: address, replaces: tab.id });
+                  const named = query?.name === MERGED ? (from?.subject ?? run!.command[1]) : address;
+                  if (query && named) setAsked({ query, from, named, replaces: tab.id });
                 }}
               />
             ) : null}
@@ -551,7 +599,11 @@ export function Workbench() {
             if (!other) return [{ queries: taking(objects), dominated: false }];
             // Rows with two sets are offered each by its name.
             return [
-              { label: "Dominating objects", queries: objects > 0 ? taking(objects) : [], dominated: false },
+              {
+                label: tab.table!.paths ? "These objects" : "Dominating objects",
+                queries: objects > 0 ? taking(objects) : [],
+                dominated: false,
+              },
               { label: other, queries: taking(dominated), dominated: true },
             ].filter((group) => group.queries.length > 0);
           })()}
@@ -560,7 +612,8 @@ export function Workbench() {
             const { address } = rowMenu;
             const selection = address === undefined ? selectedRows(tab)! : undefined;
             if (selection && dominated) {
-              selection.from = { ...selection.from, dominated, subject: `dominated by ${selection.from.subject}` };
+              const through = tab.table!.paths ? "reached through" : "dominated by";
+              selection.from = { ...selection.from, dominated, subject: `${through} ${selection.from.subject}` };
               selection.objects = selectionTotals(tab).dominated;
             }
             const of = selection?.from ?? address!;

@@ -1,6 +1,8 @@
 import type { QueryCell, QueryColumn } from "./query-client";
 
 const COLUMN_LABELS: Record<string, string> = {
+  referenced_objects: "Behind",
+  referenced_shallow_size: "Their shallow",
   class: "Class",
   objects: "Objects",
   address: "Address",

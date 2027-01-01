@@ -283,6 +283,8 @@
 .wb-table:has(col[data-column="dominated_objects"]) col[data-column="class"] { width: 22%; }
 .wb-table col[data-column="dominated_objects"],
 .wb-table col[data-column="dominated_shallow_size"] { width: 280px; }
+/* Merged paths: the object is read with its link and its kind of root. */
+.wb-table:has(col[data-column="referenced_objects"]) col[data-column="class"] { width: 34%; }
 .wb-table col[data-column="address"] { width: 160px; }
 .wb-table col[data-column="retained_share"],
 .wb-table col[data-column="heap_share"] { width: 210px; }

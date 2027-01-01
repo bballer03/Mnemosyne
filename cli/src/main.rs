@@ -1900,6 +1900,8 @@ fn handle_run(args: RunArgs) -> Result<()> {
     let mut names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
     if let Some(found) = table.paths {
         println!("{} {}", bold_label("Paths:"), found.note());
+    }
+    if table.names_links() {
         names.extend(["field", "gc_roots"]);
     }
     println!("{} {}", bold_label("Columns:"), names.join(", "));
@@ -1908,7 +1910,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
     let page = table.page(args.offset, limit, &graph, &dominator);
     let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
     // A row of a path also says how it is linked and whether it is a root.
-    let mut about = table.paths.map(|_| {
+    let mut about = table.names_links().then(|| {
         let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
         table.about(&rows, &graph, &dominator).into_iter()
     });
