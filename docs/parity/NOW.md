@@ -1,5 +1,5 @@
 STATE: RUN
-NEXT: BUILD phase=2
+NEXT: BUILD phase=2 HARD
 
 # Now
 
