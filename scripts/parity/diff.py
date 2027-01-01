@@ -2473,6 +2473,7 @@ def compare_dump(source, dump, show):
         ("thread frames and locals", None if no_graph else threads.diff_thread_frames(sys.modules[__name__], dump)),
         ("thread details and stacks", None if no_graph else threads.diff_thread_details(sys.modules[__name__], dump)),
         ("class loader explorer", None if no_graph else loaders.diff_class_loader_explorer(sys.modules[__name__], dump)),
+        ("duplicate classes query", None if no_graph else loaders.diff_duplicate_classes(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
         ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),
     ]

@@ -1,16 +1,20 @@
 //! Which class loaders exist, what each defined and how they are related:
-//! `class_loader_explorer`.
-//! See docs/parity/specs/P4-04-class-loader-explorer.md.
+//! `class_loader_explorer`. And which class names several of them defined:
+//! `duplicate_classes`.
+//! See docs/parity/specs/P4-04-class-loader-explorer.md and
+//! docs/parity/specs/P4-05-duplicate-classes.md.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::hprof::{ClassId, FieldValue, ObjectId};
 use crate::operation::{walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
+use super::links::root_name;
 use super::overview::subclasses;
-use super::registry::{Row, RowOf};
+use super::registry::{Row, RowOf, Section};
 use super::{CellValue, ObjectSet};
 
 /// What the bootstrap loader, which the dump holds no object for, is called.
@@ -134,6 +138,124 @@ fn loader_of(snapshot: &impl Snapshot, loaders: &HashSet<ClassId>, number: u32) 
     }
 }
 
+/// The classes of the heap by the loader that defined them, each with its name
+/// and how many objects it has.
+fn defined(
+    snapshot: &impl Snapshot,
+    objects: &HashMap<ClassId, u64>,
+) -> HashMap<ObjectId, Vec<(String, ClassId, u64)>> {
+    let mut classes: HashMap<ObjectId, Vec<(String, ClassId, u64)>> = HashMap::new();
+    for class in snapshot.classes() {
+        let id = class.class_obj_id;
+        if snapshot.number_of(id).is_none() {
+            continue;
+        }
+        let name = snapshot.class_name(id).unwrap_or("<unknown>").to_string();
+        let count = objects.get(&id).copied().unwrap_or(0);
+        classes
+            .entry(class.class_loader_id)
+            .or_default()
+            .push((name, id, count));
+    }
+    classes
+}
+
+/// What a loader is called: the class of its object and its address.
+fn label(snapshot: &impl Snapshot, id: ObjectId) -> String {
+    match snapshot.number_of(id) {
+        _ if id == 0 => BOOT.to_string(),
+        Some(number) => {
+            let class = snapshot.class_name(snapshot.class_of(number));
+            format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
+        }
+        None => format!("<unknown> @ 0x{id:08X}"),
+    }
+}
+
+/// Each class name that two or more classes have, with a row under it for each
+/// of them: its loader, and what that loader defined in all.
+pub(super) fn duplicate_classes(snapshot: &impl Snapshot) -> Vec<Row> {
+    let mut objects: HashMap<ClassId, u64> = HashMap::new();
+    let count = snapshot.object_ids().0.len() as u32;
+    for number in walk(OperationPhase::Analyzing, "objects", 0..count) {
+        *objects.entry(snapshot.class_of(number)).or_default() += 1;
+    }
+    let classes = defined(snapshot, &objects);
+
+    // The loader of each class of a name, and the class object.
+    let mut names: BTreeMap<&str, Vec<(ObjectId, ClassId)>> = BTreeMap::new();
+    let mut totals: HashMap<ObjectId, (u64, u64)> = HashMap::new();
+    for (&loader, defined) in &classes {
+        for (name, class, objects) in defined {
+            names.entry(name).or_default().push((loader, *class));
+            let total = totals.entry(loader).or_default();
+            total.0 += 1;
+            total.1 += objects;
+        }
+    }
+    names.retain(|_, classes| classes.len() > 1);
+
+    let mut roots: HashMap<ClassId, Vec<&str>> = names
+        .values()
+        .flatten()
+        .map(|&(_, class)| (class, Vec::new()))
+        .collect();
+    for root in snapshot.root_records() {
+        if let Some(kinds) = roots.get_mut(&root.object_id) {
+            let kind = root_name(&root.root_type);
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+    }
+
+    let mut names: Vec<_> = names.into_iter().collect();
+    // Stable: names with as many classes stay in name order.
+    names.sort_by_key(|(_, classes)| Reverse(classes.len()));
+    names
+        .into_iter()
+        .map(|(name, mut found)| {
+            found.sort_by_key(|&(loader, class)| {
+                let (defined, objects) = totals[&loader];
+                (Reverse(defined), Reverse(objects), loader, class)
+            });
+            let rows = found
+                .iter()
+                .map(|&(loader, class)| {
+                    let mut label = label(snapshot, loader);
+                    if !roots[&class].is_empty() {
+                        label = format!("{label} ({})", roots[&class].join(", "));
+                    }
+                    let (defined, objects) = totals[&loader];
+                    let cells = vec![
+                        CellValue::Str(label),
+                        CellValue::Null,
+                        CellValue::Int(defined as i64),
+                        CellValue::Int(objects as i64),
+                    ];
+                    Row::new(cells, RowOf::Value(snapshot.number_of(loader)))
+                })
+                .collect();
+            let numbers = found
+                .iter()
+                .filter_map(|&(_, class)| snapshot.number_of(class))
+                .collect();
+            let cells = vec![
+                CellValue::Str(name.to_string()),
+                CellValue::Int(found.len() as i64),
+                CellValue::Null,
+                CellValue::Null,
+            ];
+            let section = Section {
+                what: format!("the classes named {name}"),
+                set: ObjectSet::new(numbers),
+                rows,
+            };
+            Row::new(cells, RowOf::Section(Arc::new(section)))
+        })
+        .collect()
+}
+
 /// The first level: every loader, in a tree only those without a parent, and of
 /// a set only the loaders its objects stand for.
 pub(super) fn class_loader_explorer(
@@ -158,19 +280,7 @@ pub(super) fn class_loader_explorer(
         }
     }
 
-    let mut classes: HashMap<ObjectId, Vec<(String, ClassId, u64)>> = HashMap::new();
-    for class in snapshot.classes() {
-        let id = class.class_obj_id;
-        if snapshot.number_of(id).is_none() {
-            continue;
-        }
-        let name = snapshot.class_name(id).unwrap_or("<unknown>").to_string();
-        let count = objects.get(&id).copied().unwrap_or(0);
-        classes
-            .entry(class.class_loader_id)
-            .or_default()
-            .push((name, id, count));
-    }
+    let mut classes = defined(snapshot, &objects);
     found.extend(classes.keys().copied());
 
     // The parents of the parents too; each loader is looked at once.
@@ -192,14 +302,7 @@ pub(super) fn class_loader_explorer(
         .iter()
         .map(|&id| {
             let number = snapshot.number_of(id);
-            let label = match number {
-                _ if id == 0 => BOOT.to_string(),
-                Some(number) => {
-                    let class = snapshot.class_name(snapshot.class_of(number));
-                    format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
-                }
-                None => format!("<unknown> @ 0x{id:08X}"),
-            };
+            let label = label(snapshot, id);
             let mut classes = classes.remove(&id).unwrap_or_default();
             classes.sort_by(|a, b| (b.2, &a.0, a.1).cmp(&(a.2, &b.0, b.1)));
             Loader {

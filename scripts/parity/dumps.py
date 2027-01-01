@@ -12,7 +12,8 @@ garbage-cycles.hprof is written here, not by a JVM: garbage in cycles of many
 shapes, for `diff.py --keep-unreachable` (which object of each becomes a root).
 two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 leaky.hprof has a known leak. component.hprof has small components with known
-waste, for the component report.
+waste, for the component report. duplicates.hprof has a duplicated class that
+is a GC root.
 """
 
 import gzip
@@ -55,7 +56,8 @@ def generate():
             )
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
-            leaky(classes), component(classes)]
+            leaky(classes), component(classes),
+            duplicates(classes)]
 
 
 def two_heaps(classes):
@@ -102,6 +104,16 @@ def component(classes):
     if not path.exists():
         subprocess.run(["javac", "-d", str(classes), str(HERE / "Component.java")], check=True)
         subprocess.run(["java", "-Xmx256m", "-XX:+UseSerialGC", "-cp", str(classes), "Component",
+                        str(path)], check=True, stdout=sys.stderr)
+    return path
+
+
+def duplicates(classes):
+    """Class names defined twice or more, one of the classes a system class."""
+    path = OUT / "duplicates.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Duplicates.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-XX:+UseSerialGC", "-cp", str(classes), "Duplicates",
                         str(path)], check=True, stdout=sys.stderr)
     return path
 
