@@ -23,6 +23,7 @@ use super::basics;
 use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
+use super::loaders::{self, Explorer};
 use super::overview;
 use super::reference_leak::{self, Merged};
 use super::threads;
@@ -333,6 +334,17 @@ const THREAD_DETAIL_COLUMNS: &[Column] = &[
 
 const THREAD_STACK_COLUMNS: &[Column] = &[column("stack", ColumnKind::Text, false)];
 
+const CLASS_LOADER_EXPLORER: &str = "class_loader_explorer";
+const TREE: &str = "tree";
+const LOADER_FLAGS: &[FlagSpec] = &[flag(TREE, "nest class loaders under their parents")];
+
+/// A level of loaders, or of one loader's classes, adds up.
+const LOADER_COLUMNS: &[Column] = &[
+    column("class_name", ColumnKind::Text, false),
+    column("defined_classes", ColumnKind::Count, true),
+    column("instances", ColumnKind::Count, true),
+];
+
 const CLASS_REFERENCES: &str = "class_references";
 
 const OBJECT_INFO: &str = "object_info";
@@ -560,6 +572,16 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: false,
         rows: made_by_the_caller,
     },
+    QuerySpec {
+        name: CLASS_LOADER_EXPLORER,
+        category: "Class Loaders",
+        help: "List the class loaders, what each defined and how they are related",
+        flags: LOADER_FLAGS,
+        objects: Objects::Optional,
+        columns: LOADER_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
 ];
 
 const DROP_COLUMNS: &[Column] = &[
@@ -650,6 +672,8 @@ pub(super) enum RowOf {
     /// when asked for, so a long path is no deep structure.
     Paths(Arc<Merged>, Arc<Vec<u32>>),
     Members(Arc<Members>),
+    /// A class loader, by its place among them all.
+    Loader(Arc<Explorer>, usize),
 }
 
 /// A row of `object_info` that opens to more of them.
@@ -712,6 +736,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Node(..)
             | RowOf::Paths(..)
             | RowOf::Members(_)
+            | RowOf::Loader(..)
             | RowOf::Local(_) => {}
         }
     }
@@ -807,6 +832,7 @@ impl Row {
             RowOf::Members(members) => only(&members.numbers),
             RowOf::Section(section) => only(&section.set.0),
             RowOf::Paths(_, nodes) => only(nodes),
+            RowOf::Loader(explorer, at) => explorer.object(*at).map(address),
             RowOf::Group(_) | RowOf::Heading(_) | RowOf::Value(None) => None,
         }
     }
@@ -1625,6 +1651,7 @@ impl QueryTable {
                 source.by_class(&set, above.inbound, Some(above))
             }
             RowOf::Class(_) => Vec::new(),
+            RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
         Ok(QueryTable::new(
@@ -1657,6 +1684,7 @@ impl QueryTable {
             RowOf::Node(_, rows) => !rows.is_empty(),
             RowOf::Section(section) => !section.rows.is_empty(),
             RowOf::Paths(merged, nodes) => merged.has_rows_under(nodes),
+            RowOf::Loader(explorer, at) => explorer.has_rows_under(*at),
             RowOf::Heading(Heading::Rows(rows)) => !rows.is_empty(),
             &RowOf::Heading(Heading::Elements(_, length)) => length > 0,
             RowOf::Members(members) => members.numbers.iter().any(|&number| {
@@ -1701,6 +1729,7 @@ impl QueryTable {
                 (what, None)
             }
             RowOf::Value(None) | RowOf::Heading(_) => ("no object".to_string(), None),
+            RowOf::Loader(explorer, at) => (explorer.label(*at).to_string(), None),
             &RowOf::Object(at)
             | &RowOf::Node(at, _)
             | &RowOf::Local(at)
@@ -1775,6 +1804,7 @@ impl QueryTable {
                 RowOf::Members(members) => numbers.extend(&members.numbers),
                 RowOf::Section(section) => numbers.extend(&section.set.0),
                 RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
+                RowOf::Loader(explorer, at) => numbers.extend(explorer.object(*at)),
                 _ => classes.extend(classes_under(row)),
             }
         }
@@ -2004,8 +2034,15 @@ pub fn run_query_on(
                 threads::thread_details(snapshot, dominator, set, &names)?
             })
         }
+        CLASS_LOADER_EXPLORER => Body::Made(loaders::class_loader_explorer(
+            snapshot,
+            input.as_ref(),
+            flags.contains(TREE),
+        )?),
         _ => (query.rows)(&source, input.as_ref()),
     };
+    // A set says which loaders to list; each row's classes stay whole.
+    let input = input.filter(|_| query.name != CLASS_LOADER_EXPLORER);
     // Only a histogram takes these flags, and its rows are made.
     if let Body::Made(rows) = &mut body {
         if flags.contains(MIN_RETAINED_SIZE) {

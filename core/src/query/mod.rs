@@ -6,6 +6,7 @@ mod html_report;
 mod inspect;
 mod leaks;
 mod links;
+mod loaders;
 mod overview;
 mod parser;
 mod reference_leak;
