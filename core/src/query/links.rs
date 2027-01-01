@@ -232,7 +232,9 @@ fn links(
             if !label.is_empty() {
                 label.push_str(", ");
             }
-            label.push_str(if label.len() > LABEL_CHARS {
+            // Only the places of an array are cut; field names are all given.
+            let place = name.starts_with('[');
+            label.push_str(if place && label.len() > LABEL_CHARS {
                 "..."
             } else {
                 name
@@ -254,5 +256,59 @@ pub(super) fn root_name(kind: &GcRootType) -> &'static str {
         GcRootType::ThreadObject { .. } => "thread",
         GcRootType::Unreachable => "unreachable",
         GcRootType::Unknown(_) => "unknown root",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hprof::test_fixtures::{HeapDumpBuilder, HprofBuilder};
+
+    const TYPE_OBJECT: u8 = 2;
+
+    /// MAT names every field that makes a link, however many, and cuts only
+    /// the places of an array.
+    #[test]
+    fn only_array_places_are_cut() {
+        const FIELDS: u64 = 20;
+        let names: Vec<String> = (0..FIELDS)
+            .map(|i| format!("LONG_FIELD_NAME_{i}"))
+            .collect();
+        let mut dump = HprofBuilder::new(4);
+        dump.add_string(1, "java/lang/Object")
+            .add_string(2, "Holder")
+            .add_string(3, "[Ljava/lang/Object;")
+            .add_load_class(1, 0x108, 0, 1)
+            .add_load_class(2, 0x200, 0, 2)
+            .add_load_class(3, 0x300, 0, 3);
+        for (id, name) in (10..).zip(&names) {
+            dump.add_string(id, name);
+        }
+        let fields: Vec<_> = (10..10 + FIELDS).map(|id| (id, TYPE_OBJECT)).collect();
+        let mut heap = HeapDumpBuilder::new(4);
+        heap.add_class_dump(0x108, 0, 0, &[])
+            .add_class_dump(0x200, 0x108, 4 * FIELDS as u32, &fields)
+            .add_class_dump(0x300, 0x108, 0, &[])
+            .add_gc_root_sticky_class(0x2000)
+            .add_gc_root_sticky_class(0x3000)
+            .add_instance_dump(0x1000, 0x108, &[])
+            .add_instance_dump(
+                0x2000,
+                0x200,
+                &0x1000u32.to_be_bytes().repeat(FIELDS as usize),
+            )
+            .add_obj_array_dump(0x3000, 0x300, &[0x1000; 100]);
+        dump.add_heap_dump(heap.build());
+        let graph = crate::hprof::parse_hprof(&dump.build()).unwrap();
+        let number = |id| Snapshot::number_of(&graph, id).unwrap();
+        let label = |holder| {
+            about(&graph, Some(number(0x1000)), true, &[number(holder)])[0]
+                .field
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(label(0x2000), format!("{} of", names.join(", ")));
+        assert!(label(0x3000).starts_with("[0], [1], "));
+        assert!(label(0x3000).ends_with(", ... of"));
     }
 }
