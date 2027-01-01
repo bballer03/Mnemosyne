@@ -114,8 +114,6 @@ NEXT: BUILD phase=2
   limit), get_query_selection, close_query_result. Rows are addressed by paths
   of row numbers as shown. run_query and get_query_rows need a context.
 - The UI bridge calls list, run, rows and close; not get_query_selection yet.
-- New row P2-26 (todo): huge object lists are slow and use GBs. Do it before
-  P2-10. Do not run list_objects over all of big-1g without need.
 - Browser test 8 needs MNEMOSYNE_CLI. Session tests: `cargo test
   --manifest-path tauri/session-ops/Cargo.toml --features test-fixtures`.
 - `cargo clippy` of session-ops itself has 2 old warnings in host.rs.
