@@ -68,6 +68,11 @@ export const uiTestBatches: readonly UiTestBatch[] = [
     ],
   },
   {
+    id: "workbench",
+    rssCeilingMiB: 384,
+    files: ["src/workbench/Workbench.test.tsx"],
+  },
+  {
     id: "bridge-light",
     rssCeilingMiB: 512,
     files: [

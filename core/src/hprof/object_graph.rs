@@ -47,6 +47,11 @@ pub struct ObjectGraph {
     #[serde(default)]
     pub(crate) heaps: Heaps,
 
+    /// When the dump was written, from the HPROF header: milliseconds since
+    /// 1970, or 0 where the file does not say.
+    #[serde(default)]
+    pub(crate) taken_millis: u64,
+
     /// The identifier size from the HPROF header (4 or 8 bytes).
     pub(crate) identifier_size: u8,
 
@@ -408,6 +413,7 @@ impl ObjectGraph {
             identifier_size,
             reference_size: identifier_size,
             heaps: Heaps::default(),
+            taken_millis: 0,
             utf16_big_endian: false,
         }
     }

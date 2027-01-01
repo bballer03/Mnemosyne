@@ -1017,7 +1017,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
             return f"{v[0] * 100 / max(v[1], 1):.2f}%"
         return str(v)
 
-    tool = [" | ".join(shown(kind, v) for cell in cells for kind, v in cell.items())
+    # A cell with no value is the bare word "Null".
+    tool = [" | ".join("null" if cell == "Null" else shown(*next(iter(cell.items()))) for cell in cells)
             for cells in result["rows"]]
     more = result.get("more")
     if more:
@@ -1028,7 +1029,7 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         f", {c['name']} {totals[c['name']]}" for c in result["columns"] if c["total"]))
     if complete := not offset and limit is None:
         for at, column in enumerate(result["columns"]):
-            if column["total"] and totals[column["name"]] != sum(r[at]["Int"] for r in result["rows"]):
+            if column["total"] and totals[column["name"]] != sum(r[at]["Int"] for r in result["rows"] if r[at] != "Null"):
                 raise ToolError(f"run_{name}: the total of {column['name']} is not the sum of its rows")
     # A line of `run` can hold line breaks from a name, so compare the text.
     shown_rows = len(tool) - 1
@@ -1135,6 +1136,49 @@ TREE_OPS = [
     ([(3, ">1%")], 1),
     ([(3, "!..0.01")], 2),
 ]
+
+
+def diff_overview(dump):
+    """[(fact, MAT, ours)]: `run heap_dump_overview` says what MAT's does, and
+    `run biggest_objects` takes the top of the dominator tree, which is compared
+    with MAT's above, as far as docs/parity/specs/P2-07-overview.md says."""
+    page = mat_reports(dump, ["heap_dump_overview"])[0]
+    mat = {row[0]: row[1] for row in csv.reader(io.StringIO(page)) if len(row) > 1}
+    ours = dict(zip(
+        "used objects classes loaders roots unreachable unreachable_size fate jvm "
+        "taken identifier compressed heap".split(),
+        our_rows(dump, ["heap_dump_overview"])[0].split(" | ")))
+    used = int(ours["used"])
+    version = re.search(r'version "([^"]+)"', mat.get("JVM version", ""))
+    rows = [(name, mat[name].replace(",", ""), ours[key]) for name, key in (
+        ("Number of objects", "objects"), ("Number of classes", "classes"),
+        ("Number of class loaders", "loaders"), ("Number of GC roots", "roots"),
+        ("Identifier size", "identifier"))]
+    # MAT rounds the heap to one decimal of its unit.
+    number, unit = mat["Used heap dump"].split()
+    scale = 1024 ** ["B", "KB", "MB", "GB"].index(unit)
+    # MAT writes "1 MB" for 1.0.
+    rows.append(("Used heap dump", f"{float(number):.1f}", f"{used / scale:.1f}"))
+    rows.append(("JVM version", version[1] if version else "not available", ours["jvm"]))
+    told = mat.get("Compressed object pointers")
+    rows.append(("Compressed object pointers",
+                 {"true": "yes", "false": "no", None: "not available"}[told], ours["compressed"]))
+
+    tree = [line.split(" | ") for line in our_rows(dump, ["dominator_tree"], limit=10)
+            if not line.startswith("Not shown")]
+    taken, total = [], 0
+    for row in tree:
+        if len(taken) >= 3 and (total >= used // 4 or len(taken) >= 10):
+            break
+        taken.append(row)
+        total += int(row[3])
+        if int(row[3]) < used // 100:
+            break
+    wanted = [" | ".join(row) for row in taken]
+    if used > total:
+        wanted.append(f"null | Remainder | null | {used - total} | {(used - total) * 100 / used:.2f}%")
+    rows.append(("biggest objects", "\n".join(wanted), "\n".join(our_rows(dump, ["biggest_objects"]))))
+    return [row for row in rows if row[1] != row[2]]
 
 
 def diff_column_ops(dump):
@@ -1799,6 +1843,7 @@ def compare_dump(source, dump, show):
         ("column operations", None if no_graph else diff_column_ops(dump)),
         ("find_leaks query", None if no_graph else leaks.diff_find_leaks(sys.modules[__name__], dump)),
         ("big drops query", None if no_graph else leaks.diff_big_drops(sys.modules[__name__], dump)),
+        ("heap overview", None if no_graph else diff_overview(dump)),
     ]
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),

@@ -15,6 +15,59 @@ from MAT was found. To check by hand: run the query in MAT's window on
 target/parity-dumps/leaky.hprof, open the first row, and compare.
 Answer:
 
+## Q89 (2027-01-01) P2-07: what the overview leaves out or changes
+Choices: (a) the workbench now opens on the overview; the histogram is a link on
+it, not run at once. (b) Two new queries and MCP tools, `heap_dump_overview` and
+`biggest_objects`. (c) "File" shows the file's name, not its full path: the host
+keeps paths from the page on purpose. (d) "Taken" is in UTC, as the core has no
+time zones. (e) The JVM is the version number only (`java.version`, else
+`java.specification.version`, as MAT falls back), not MAT's three lines.
+Reason: spec and design, with the smallest change; each is easy to change.
+Answer:
+
+## Q88 (2027-01-01) P2-05: queries that need objects, with nothing selected
+The spec offers such a query only when the selection stands for an object, and
+also asks for all queries in the palette. Choice: with nothing selected the
+palette lists them under "Choose the objects first", and picking one opens the
+argument dialog; the row menu is unchanged. Reason: else they are reachable only
+by typing a command; the section is one line to remove.
+Answer:
+
+## Q87 (2027-01-01) P2-04: history place and closed results
+The design shows no history and no back or forward. Choice: two arrow buttons
+and a "History" menu at the left of the toolbar (keys Alt Left and Alt Right).
+A closed tab keeps its result, so it opens again without a new run; one with
+over 1,000,000 rows is dropped to give its memory back and is run again. Back
+and forward pass over closed tabs. Reason: smallest addition to the drawn
+shell; place, limit and rule are each easy to change.
+Answer:
+
+## Q86 (2026-12-31) P2-02: where the column filters go
+The spec asks for a filter row under the header. With one, the first data row
+starts at 172 px, over the 150 px the design allows. Choice: each column's filter
+box sits inside its 28 px header cell, beside the name. Reason: one filter per
+column stays, and the design's heights hold; a row of its own is easy to add back.
+Answer:
+
+## Q85 (2026-12-31) P2-01: Ctrl W in a browser
+Chrome keeps Ctrl W to close its own tab, so a page in local server mode cannot
+use it. Choice: the workbench closes a result tab on Ctrl W (works in the
+desktop app) and also on Alt W. Reason: the design key stays, and there is a key
+that works in the browser; easy to change.
+Answer:
+
+## Q84 (2026-12-31) P2-25 has no screen, and a huge object list costs 7.8 GB
+**Question:** (a) P2-25 is a UI row with no screen of its own; can its screenshot
+be of the app the browser test called from? (b) Its operations page the largest
+result of the 1 GB dump in under 1 s, but making that result takes 9.9 s and
+7.8 GB, as `run` always has. Keep P2-25 open for that?
+**Choice:** (a) yes: the proof is the browser test comparing every answer with
+the CLI, and the session tests. (b) no: split off as P2-26 (todo, phase 2).
+**Reason:** the screens that show the results are rows of their own with their
+own screenshots; the memory cost is in the registry's rows, a change of its own.
+To undo, set P2-25 to built.
+Answer:
+
 ## Q83 (2026-12-31) Phase 1 passes gate 12 with two speed and memory gaps
 **Question:** all dumps equal MAT and the tests pass, but two things miss their
 mark: (a) Ctrl-C while dominators are computed took 1.90 s once, over the 1 s

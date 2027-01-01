@@ -38,6 +38,7 @@ use serde_json::{json, Value};
 mod dispatch;
 pub mod host;
 mod operation;
+pub mod queries;
 mod session;
 pub use dispatch::dispatch;
 pub use session::HeapSession;

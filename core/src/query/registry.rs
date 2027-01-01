@@ -16,6 +16,8 @@ use crate::hprof::{ClassId, ClassInfo};
 use crate::operation::{quiet, stop_asked, walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
+use super::overview;
+
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
     pub name: &'static str,
@@ -188,8 +190,47 @@ const HISTOGRAM_MIN_RETAINED_COLUMNS: &[Column] = &[
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 
+const OVERVIEW_COLUMNS: &[Column] = &[
+    column("used_heap", ColumnKind::Bytes, false),
+    column("objects", ColumnKind::Count, false),
+    column("classes", ColumnKind::Count, false),
+    column("class_loaders", ColumnKind::Count, false),
+    column("gc_roots", ColumnKind::Count, false),
+    column("unreachable_objects", ColumnKind::Count, false),
+    column("unreachable_size", ColumnKind::Bytes, false),
+    column("unreachable_fate", ColumnKind::Text, false),
+    column("jvm_version", ColumnKind::Text, false),
+    column("taken", ColumnKind::Text, false),
+    column("identifier_size", ColumnKind::Text, false),
+    column("compressed_references", ColumnKind::Text, false),
+    column("heap", ColumnKind::Text, false),
+];
+
+/// What the row after the biggest objects is called.
+const REMAINDER: &str = "Remainder";
+
 /// Every query there is.
 pub const QUERIES: &[QuerySpec] = &[
+    QuerySpec {
+        name: "heap_dump_overview",
+        category: "Overview",
+        help: "Say what the dump is: its sizes, counts and the JVM that wrote it",
+        flags: &[],
+        objects: Objects::None,
+        columns: OVERVIEW_COLUMNS,
+        tree: false,
+        rows: heap_dump_overview,
+    },
+    QuerySpec {
+        name: "biggest_objects",
+        category: "Overview",
+        help: "List the few objects that retain the most, and what is left",
+        flags: &[],
+        objects: Objects::None,
+        columns: TREE_COLUMNS,
+        tree: false,
+        rows: biggest_objects,
+    },
     QuerySpec {
         name: "histogram",
         category: "Overview",
@@ -443,7 +484,7 @@ pub struct QueryTable {
 }
 
 /// How to sort and filter the rows of a result, as the user wrote it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Arrange {
     /// `column`, `column:asc` or `column:desc`. Numbers sort descending and
     /// text ascending, ignoring case, unless the direction is given.
@@ -589,6 +630,95 @@ impl Filter {
     }
 }
 
+/// An [`Arrange`] read for one table's columns.
+struct Ordered {
+    filters: Vec<(usize, Filter)>,
+    /// The column, whether it holds words, and whether it descends.
+    sort: Option<(usize, bool, bool)>,
+}
+
+impl Ordered {
+    fn parse(columns: &[Column], arrange: &Arrange) -> Result<Self, String> {
+        let mut filters: Vec<(usize, Filter)> = Vec::new();
+        for filter in &arrange.filters {
+            let (name, criteria) = filter
+                .split_once('=')
+                .ok_or_else(|| format!("'{filter}' is not column=criteria"))?;
+            let at = column_at(columns, name)?;
+            if filters.iter().any(|&(other, _)| other == at) {
+                return Err(format!("two filters for column '{name}'"));
+            }
+            filters.push((at, Filter::parse(columns[at].kind, criteria)?));
+        }
+        let sort = match &arrange.sort {
+            Some(sort) => {
+                let (name, direction) = match sort.split_once(':') {
+                    Some((name, direction)) => (name, Some(direction)),
+                    None => (sort.as_str(), None),
+                };
+                let at = column_at(columns, name)?;
+                let words = matches!(columns[at].kind, ColumnKind::Text | ColumnKind::Address);
+                let descending = match direction {
+                    Some("asc") => false,
+                    Some("desc") => true,
+                    None => !words,
+                    Some(other) => return Err(format!("'{other}' is not asc or desc")),
+                };
+                Some((at, words, descending))
+            }
+            None => None,
+        };
+        Ok(Self { filters, sort })
+    }
+
+    fn keeps(&self, row: &Row) -> bool {
+        self.filters
+            .iter()
+            .all(|(at, filter)| filter.keeps(&row.cells[*at]))
+    }
+
+    /// Sort `items`, which are rows or places in `rows`. Both sorts are
+    /// stable, so equal rows stay in the query's order.
+    fn sort<T: Placed>(&self, items: &mut [T], rows: &[Row]) {
+        match self.sort {
+            Some((at, true, descending)) => {
+                items.sort_by_cached_key(|item| text(&item.row(rows).cells[at]).to_lowercase());
+                if descending {
+                    items.reverse();
+                }
+            }
+            Some((at, false, descending)) => items.sort_by(|a, b| {
+                let order = number(&a.row(rows).cells[at])
+                    .partial_cmp(&number(&b.row(rows).cells[at]))
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }),
+            None => {}
+        }
+    }
+}
+
+/// What [`Ordered`] can sort: a row, or its place in a table's rows.
+trait Placed {
+    fn row<'a>(&'a self, rows: &'a [Row]) -> &'a Row;
+}
+
+impl Placed for Row {
+    fn row<'a>(&'a self, _: &'a [Row]) -> &'a Row {
+        self
+    }
+}
+
+impl Placed for u32 {
+    fn row<'a>(&'a self, rows: &'a [Row]) -> &'a Row {
+        &rows[*self as usize]
+    }
+}
+
 /// Some rows of a table, and what comes after them.
 pub struct Page<'a> {
     pub rows: &'a [Row],
@@ -620,13 +750,18 @@ impl QueryTable {
         self.sums(&self.rows)
     }
 
-    fn sums(&self, rows: &[Row]) -> Vec<(&'static str, i64)> {
+    /// The sums of the totalled columns over `rows` of this table.
+    pub fn sums<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Row, IntoIter: Clone>,
+    ) -> Vec<(&'static str, i64)> {
+        let rows = rows.into_iter();
         self.columns
             .iter()
             .enumerate()
             .filter(|(_, column)| column.total)
             .map(|(at, column)| {
-                let sum = rows.iter().filter_map(|row| match row.cells[at] {
+                let sum = rows.clone().filter_map(|row| match row.cells[at] {
                     CellValue::Int(value) => Some(value),
                     _ => None,
                 });
@@ -638,63 +773,55 @@ impl QueryTable {
     /// Drop the rows the filters do not keep and sort the rest. A bad column or
     /// filter changes nothing.
     pub fn arrange(&mut self, arrange: &Arrange) -> Result<(), String> {
-        let mut filters: Vec<(usize, Filter)> = Vec::new();
-        for filter in &arrange.filters {
-            let (name, criteria) = filter
-                .split_once('=')
-                .ok_or_else(|| format!("'{filter}' is not column=criteria"))?;
-            let at = column_at(self.columns, name)?;
-            if filters.iter().any(|&(other, _)| other == at) {
-                return Err(format!("two filters for column '{name}'"));
-            }
-            filters.push((at, Filter::parse(self.columns[at].kind, criteria)?));
-        }
-        let sort = match &arrange.sort {
-            Some(sort) => {
-                let (name, direction) = match sort.split_once(':') {
-                    Some((name, direction)) => (name, Some(direction)),
-                    None => (sort.as_str(), None),
-                };
-                let at = column_at(self.columns, name)?;
-                let words = matches!(
-                    self.columns[at].kind,
-                    ColumnKind::Text | ColumnKind::Address
-                );
-                let descending = match direction {
-                    Some("asc") => false,
-                    Some("desc") => true,
-                    None => !words,
-                    Some(other) => return Err(format!("'{other}' is not asc or desc")),
-                };
-                Some((at, words, descending))
-            }
-            None => None,
-        };
-
-        self.rows
-            .retain(|row| !stop_asked() && filters.iter().all(|(at, f)| f.keeps(&row.cells[*at])));
-        // Both sorts are stable, so equal rows stay in the query's order.
-        match sort {
-            Some((at, true, descending)) => {
-                self.rows
-                    .sort_by_cached_key(|row| text(&row.cells[at]).to_lowercase());
-                if descending {
-                    self.rows.reverse();
-                }
-            }
-            Some((at, false, descending)) => self.rows.sort_by(|a, b| {
-                let order = number(&a.cells[at])
-                    .partial_cmp(&number(&b.cells[at]))
-                    .unwrap_or(std::cmp::Ordering::Equal);
-                if descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            }),
-            None => {}
-        }
+        let ordering = Ordered::parse(self.columns, arrange)?;
+        self.rows.retain(|row| !stop_asked() && ordering.keeps(row));
+        ordering.sort(&mut self.rows, &[]);
         Ok(())
+    }
+
+    /// The places in `rows` of what [`Self::arrange`] would leave, in its
+    /// order. The table stays as it is.
+    pub fn order(&self, arrange: &Arrange) -> Result<Vec<u32>, String> {
+        let ordering = Ordered::parse(self.columns, arrange)?;
+        let mut order: Vec<u32> = (0..self.rows.len() as u32)
+            .take_while(|_| !stop_asked())
+            .filter(|&at| ordering.keeps(&self.rows[at as usize]))
+            .collect();
+        ordering.sort(&mut order, &self.rows);
+        Ok(order)
+    }
+
+    /// The rows under `row` of a tree, not arranged.
+    pub fn below(
+        &self,
+        row: &Row,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Result<QueryTable, String> {
+        if !self.tree {
+            return Err("this result is not a tree".to_string());
+        }
+        let source = Source {
+            snapshot,
+            dominator,
+            threshold: None,
+            skip: None,
+        };
+        let rows = match &row.of {
+            &RowOf::Object(parent) => {
+                source.dominator_level(snapshot.object_ids().0[parent as usize])
+            }
+            RowOf::Group(group) => group.rows.clone(),
+            RowOf::Node(_, rows) => rows.to_vec(),
+            RowOf::Class(_) | RowOf::Section(_) => Vec::new(),
+        };
+        Ok(QueryTable {
+            query: self.query,
+            columns: self.columns,
+            tree: self.tree,
+            rows,
+            input: self.input.clone(),
+        })
     }
 
     /// Whether `row` of a tree has rows under it.
@@ -773,20 +900,31 @@ impl QueryTable {
 
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
-        if let RowOf::Object(number) | RowOf::Node(number, _) = row.of {
-            return ObjectSet(vec![number]);
+        self.objects_of(snapshot, [row])
+    }
+
+    /// The objects that any of `rows` of this table or its levels stands for.
+    pub fn objects_of<'a>(
+        &self,
+        snapshot: &impl Snapshot,
+        rows: impl IntoIterator<Item = &'a Row>,
+    ) -> ObjectSet {
+        let (mut numbers, mut classes) = (Vec::new(), HashSet::new());
+        for row in rows {
+            match &row.of {
+                &RowOf::Object(number) | &RowOf::Node(number, _) => numbers.push(number),
+                RowOf::Section(section) => numbers.extend(&section.set.0),
+                _ => classes.extend(classes_under(row)),
+            }
         }
-        if let RowOf::Section(section) = &row.of {
-            return section.set.clone();
+        if !classes.is_empty() {
+            let member = |&number: &u32| classes.contains(&snapshot.class_of(number));
+            match &self.input {
+                Some(set) => numbers.extend(set.0.iter().copied().filter(member)),
+                None => numbers.extend((0..snapshot.object_ids().0.len() as u32).filter(member)),
+            }
         }
-        let classes = classes_under(row);
-        let member = |&number: &u32| classes.contains(&snapshot.class_of(number));
-        ObjectSet(match &self.input {
-            Some(set) => set.0.iter().copied().filter(member).collect(),
-            None => (0..snapshot.object_ids().0.len() as u32)
-                .filter(member)
-                .collect(),
-        })
+        ObjectSet::new(numbers)
     }
 }
 
@@ -835,21 +973,7 @@ pub fn expand(
         return Err("this result is not a tree".to_string());
     }
     for &number in path {
-        let of = row_at(&table, number)?.of.clone();
-        let source = Source {
-            snapshot,
-            dominator,
-            threshold: None,
-            skip: None,
-        };
-        table.rows = match of {
-            RowOf::Object(parent) => {
-                source.dominator_level(snapshot.object_ids().0[parent as usize])
-            }
-            RowOf::Group(group) => group.rows.clone(),
-            RowOf::Class(_) | RowOf::Section(_) => Vec::new(),
-            RowOf::Node(_, rows) => rows.to_vec(),
-        };
+        table = table.below(row_at(&table, number)?, snapshot, dominator)?;
         table.arrange(arrange)?;
     }
     Ok(table)
@@ -872,6 +996,17 @@ pub fn open_row(
 /// joined.
 pub fn run_query(
     command: &[String],
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+) -> Result<QueryTable, String> {
+    run_query_on(command, None, snapshot, dominator)
+}
+
+/// [`run_query`] with `given` objects, such as those of selected rows, joined
+/// to the values' objects.
+pub fn run_query_on(
+    command: &[String],
+    given: Option<ObjectSet>,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
@@ -931,10 +1066,11 @@ pub fn run_query(
             None => values.push(argument.as_str()),
         }
     }
-    if !values.is_empty() && query.objects == Objects::None {
+    let no_objects = values.is_empty() && given.is_none();
+    if !no_objects && query.objects == Objects::None {
         return Err(format!("query '{name}' takes no objects"));
     }
-    if values.is_empty() && query.objects == Objects::Required {
+    if no_objects && query.objects == Objects::Required {
         return Err(format!(
             "query '{name}' needs objects: class names, addresses or OQL selects"
         ));
@@ -955,10 +1091,11 @@ pub fn run_query(
     if query.name == SHOW_RETAINED_SET {
         flags.insert(RETAINED);
     }
-    let input = if values.is_empty() {
+    let input = if no_objects {
         None
     } else {
-        Some(object_set(&values, &flags, snapshot, dominator)?)
+        let given = given.map_or_else(Vec::new, |set| set.0);
+        Some(object_set(given, &values, &flags, snapshot, dominator)?)
     };
     let source = Source {
         snapshot,
@@ -985,12 +1122,12 @@ pub fn run_query(
 }
 
 fn object_set(
+    mut numbers: Vec<u32>,
     values: &[&str],
     flags: &HashSet<&str>,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<ObjectSet, String> {
-    let mut numbers = Vec::new();
     let mut classes: HashSet<ClassId> = HashSet::new();
     // Each select walks the heap: with several, their counts would go back.
     let _scans = (values.len() > 1).then(quiet);
@@ -1108,6 +1245,8 @@ trait Rows {
     fn dominator_tree(&self) -> Vec<Row>;
     fn find_leaks(&self) -> Vec<Row>;
     fn big_drops(&self) -> Vec<Row>;
+    fn heap_dump_overview(&self) -> Vec<Row>;
+    fn biggest_objects(&self) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -1137,6 +1276,26 @@ fn find_leaks(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
 
 fn big_drops(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.big_drops()
+}
+
+fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.heap_dump_overview()
+}
+
+fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.biggest_objects()
+}
+
+/// A row that stands for no object.
+fn plain_row(what: &str, cells: Vec<CellValue>) -> Row {
+    Row {
+        cells,
+        of: RowOf::Group(Arc::new(Group {
+            what: what.to_string(),
+            own: None,
+            rows: Vec::new(),
+        })),
+    }
 }
 
 impl<S: Snapshot> Source<'_, S> {
@@ -1395,6 +1554,35 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             Some(skip) => leaks::big_drops(self.snapshot, self.dominator, &skip),
             None => Vec::new(),
         }
+    }
+
+    fn heap_dump_overview(&self) -> Vec<Row> {
+        vec![plain_row("the whole heap", overview::facts(self.snapshot))]
+    }
+
+    fn biggest_objects(&self) -> Vec<Row> {
+        let (top, heap) = overview::biggest(self.dominator);
+        let mut left = heap;
+        let mut rows: Vec<Row> = top
+            .into_iter()
+            .filter_map(|(id, retained)| {
+                let mut row = self.object_row(self.snapshot.number_of(id)?, id);
+                row.cells.push(CellValue::Share(retained, heap));
+                left -= retained;
+                Some(row)
+            })
+            .collect();
+        if left > 0 {
+            let cells = vec![
+                CellValue::Null,
+                CellValue::Str(REMAINDER.to_string()),
+                CellValue::Null,
+                CellValue::Int(left as i64),
+                CellValue::Share(left, heap),
+            ];
+            rows.push(plain_row(REMAINDER, cells));
+        }
+        rows
     }
 }
 

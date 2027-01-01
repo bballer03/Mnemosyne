@@ -264,6 +264,9 @@ export function HeapSessionBar({
       ) : null}
       {hasHeap ? (
         <>
+          <Link to="/workbench" style={{ ...buttonStyle(), textDecoration: "none", display: "inline-block" }}>
+            New workbench
+          </Link>
           <Link to="/" style={{ ...buttonStyle(), textDecoration: "none", display: "inline-block" }}>
             Home
           </Link>

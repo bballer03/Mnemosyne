@@ -54,6 +54,14 @@ impl Heaps {
         self.read.max(1)
     }
 
+    /// Milliseconds from the time in the file header to this heap.
+    pub(crate) fn offset_millis(&self) -> u64 {
+        let at = self.number() as usize - 1;
+        self.seconds
+            .get(at)
+            .map_or(0, |seconds| (seconds * 1000.0) as u64)
+    }
+
     /// Which heap this is and what else there is, if there is a choice.
     pub fn note(&self) -> Option<String> {
         if self.seconds.len() < 2 {

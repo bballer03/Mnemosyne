@@ -26,6 +26,22 @@
  * The seventh takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
  * picture.
  *
+ * The eighth takes DUMP, OBJECTS and MNEMOSYNE_CLI, the release CLI, and
+ * RUN_QUERY_SCREENSHOT keeps a picture of the app it called from.
+ *
+ * The ninth takes DUMP, OBJECTS and MNEMOSYNE_CLI, for a dump of 863 classes
+ * (generated-compressed.hprof); WORKBENCH_SCREENSHOT keeps a dark and a light
+ * picture.
+ *
+ * The tenth takes DUMP, OBJECTS, MNEMOSYNE_CLI and MAT_DUMP, MAT's test dump
+ * mat/sun_jdk6_18_x64.hprof; TABLE_SCREENSHOT keeps pictures.
+ *
+ * The eleventh takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
+ * generated-compressed.hprof; MENU_SCREENSHOT keeps pictures.
+ *
+ * The fifteenth takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
+ * generated-compressed.hprof; OVERVIEW_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -34,7 +50,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { connect } from "node:net";
 import { request } from "node:http";
-import { chromium } from "playwright-core";
+import { chromium, type Page } from "playwright-core";
+import { count, sharePercent, sizeCell } from "../src/workbench/format";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
 const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
@@ -439,6 +456,1118 @@ test("the query console shows the first 1000 rows of a large result and counts t
       await note.scrollIntoViewIfNeeded();
       await page.screenshot({ path: resolve(QUERY_SCREENSHOT) });
     }
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+/** The rows `mnemosyne-cli run` prints, as the cells the host sends. */
+/** Run a query of the whole heap from the palette. */
+/** The workbench opens on the overview; the histogram is a link on it. */
+async function openHistogram(page: Page) {
+  await page.getByRole("button", { name: "Open histogram" }).click({ timeout: 60_000 });
+}
+
+async function runQuery(page: Page, query: string) {
+  await page.getByRole("button", { name: "Run a query" }).click();
+  await page.getByRole("combobox").fill(query);
+  await page.keyboard.press("Enter");
+}
+
+function cliRows(args: string[]): string[] {
+  const out = Bun.spawnSync([resolve(process.env.MNEMOSYNE_CLI!), "run", resolve(DUMP!), ...args]);
+  expect(out.exitCode).toBe(0);
+  return out.stdout
+    .toString()
+    .split("\n")
+    .filter((line) => line.includes(" | "));
+}
+
+type QueryPage = {
+  resultId: string;
+  columns: { type: string }[];
+  totalRows: number;
+  rows: { id: number; cells: unknown[]; hasChildren: boolean }[];
+};
+
+function written(page: QueryPage): string[] {
+  return page.rows.map((row) =>
+    row.cells
+      .map((cell, at) => {
+        if (page.columns[at].type !== "share") return String(cell);
+        const [part, whole] = cell as [number, number];
+        return `${((part * 100) / Math.max(whole, 1)).toFixed(2)}%`;
+      })
+      .join(" | "),
+  );
+}
+
+test("registry queries run through the local server with the rows of the CLI", async () => {
+  const { MNEMOSYNE_CLI, RUN_QUERY_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const token = url.searchParams.get("token")!;
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
+
+    // No screen calls these yet, so the page does, as its transport would.
+    let operations = 0;
+    const invoke = async (command: string, args: unknown) => {
+      const text = await page.evaluate(
+        async ([command, token, body]) =>
+          (
+            await fetch(`/invoke/${command}`, {
+              method: "POST",
+              headers: { "X-Mnemosyne-Token": token },
+              body,
+            })
+          ).text(),
+        [command, token, JSON.stringify(args)],
+      );
+      const lines = text.trim().split("\n").map((line) => JSON.parse(line));
+      const last = lines[lines.length - 1];
+      if ("error" in last) throw new Error(last.error);
+      return { ok: last.ok, progress: lines.slice(0, -1).map((line) => line.progress) };
+    };
+    const operation = async (command: string, input: object) => {
+      const context = { workspaceId: "browser", revision: 1, operationId: `op-${++operations}` };
+      const { ok, progress } = await invoke(command, { input: { ...input, context } });
+      expect(progress.at(-1).phase).toBe("complete");
+      return ok.data as QueryPage;
+    };
+
+    const names = ((await invoke("list_queries", {})).ok as { name: string }[]).map((q) => q.name);
+    expect(names).toContain("histogram");
+    expect(names).toContain("dominator_tree");
+
+    const histogram = await operation("run_query", { command: ["histogram"], limit: 20 });
+    expect(written(histogram)).toEqual(cliRows(["--limit", "20", "histogram"]));
+    const second = await operation("get_query_rows", { resultId: histogram.resultId, offset: 20, limit: 20 });
+    expect(written(second)).toEqual(cliRows(["--offset", "20", "--limit", "20", "histogram"]));
+    const arranged = await operation("get_query_rows", {
+      resultId: histogram.resultId,
+      sort: "class:asc",
+      filters: ["class=java", "objects=>1"],
+      limit: 30,
+    });
+    const options = ["--sort", "class:asc", "--filter", "class=java", "--filter", "objects=>1", "--limit", "30"];
+    expect(arranged.rows.length).toBeGreaterThan(0);
+    expect(written(arranged)).toEqual(cliRows([...options, "histogram"]));
+
+    const tree = await operation("run_query", { command: ["dominator_tree"], limit: 20 });
+    expect(written(tree)).toEqual(cliRows(["--limit", "20", "dominator_tree"]));
+    // Row N of `run` has the id N - 1 where nothing sorted or filtered it.
+    const parent = tree.rows.findIndex((row) => row.hasChildren);
+    expect(parent).toBeGreaterThanOrEqual(0);
+    const level = await operation("get_query_rows", { resultId: tree.resultId, path: [tree.rows[parent]!.id], limit: 20 });
+    expect(written(level)).toEqual(cliRows(["--expand", String(parent + 1), "--limit", "20", "dominator_tree"]));
+
+    const listed = await operation("run_query", {
+      command: ["list_objects"],
+      from: { resultId: histogram.resultId, rows: [[1]] },
+      limit: 20,
+    });
+    expect(written(listed)).toEqual(cliRows(["--row", "2", "--limit", "20", "histogram"]));
+
+    await invoke("close_query_result", { resultId: histogram.resultId });
+    await expect(operation("get_query_rows", { resultId: histogram.resultId })).rejects.toThrow("No query result");
+    if (RUN_QUERY_SCREENSHOT) {
+      await page.screenshot({ path: resolve(RUN_QUERY_SCREENSHOT) });
+    }
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench opens a heap in tabs with a side inspector and a status bar", async () => {
+  const { MNEMOSYNE_CLI, WORKBENCH_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const commands: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
+    const sent = (command: string) => commands.filter((name) => name === command).length;
+
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+
+    // The top bar and the first histogram row.
+    const banner = page.getByRole("banner");
+    await banner.getByText(`${OBJECTS} objects · 863 classes`).waitFor({ timeout: 30_000 });
+    const rows = page.locator("tbody tr");
+    const [name, objects] = cliRows(["--limit", "1", "histogram"])[0]!.split(" | ");
+    const top = await rows.first().innerText();
+    expect(top).toContain(name!);
+    expect(top).toContain(Number(objects).toLocaleString("en-US"));
+    expect((await rows.first().boundingBox())!.y).toBeLessThanOrEqual(150);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor();
+
+    // Two queries give two tabs.
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    await runQuery(page, "dominator_tree");
+    const address = cliRows(["--limit", "1", "dominator_tree"])[0]!.split(" | ")[0]!;
+    await rows.first().getByText(address).waitFor();
+    if (WORKBENCH_SCREENSHOT) {
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT.replace(/\.png$/, "-tree.png")) });
+    }
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+
+    // A finished result is shown again, not computed again.
+    // Two queries for the overview, then one for each tab.
+    expect(sent("run_query")).toBe(4);
+    await runQuery(page, "histogram");
+    await rows.first().getByText(name!).waitFor();
+    expect(await tabs.count()).toBe(3);
+    expect(sent("run_query")).toBe(4);
+
+    // Selecting rows fills the status bar and the inspector.
+    await rows.nth(0).click();
+    await rows.nth(1).click({ modifiers: ["Control"] });
+    await status.getByText(/^2 selected · [\d,]+ objects · .+ shallow$/).waitFor();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByText("last selected of 2").waitFor();
+    if (WORKBENCH_SCREENSHOT) {
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT) });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.screenshot({ path: resolve(WORKBENCH_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+
+    // The inspector is resized by keyboard, and starts collapsed when narrow.
+    const width = async () => (await inspector.boundingBox())!.width;
+    expect(await width()).toBe(340);
+    await page.getByRole("separator", { name: "Resize inspector" }).press("ArrowLeft");
+    expect(await width()).toBe(360);
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await inspector.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Inspector" }).click();
+    await inspector.waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Ctrl W closes the tab and its result; Overview stays.
+    await page.keyboard.press("Control+w");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Dominator tree"]);
+    await page.keyboard.press("Control+w");
+    await page.keyboard.press("Control+w");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview"]);
+    // Both results are kept, to be opened again from the history. The one closed
+    // is the row of facts, which the page has read.
+    expect(sent("close_query_result")).toBe(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree rows", async () => {
+  const { MNEMOSYNE_CLI, MAT_DUMP, TABLE_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI || !MAT_DUMP) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB, MNEMOSYNE_CLI and MAT_DUMP");
+  }
+  const browser = await chromium.launch({ channel: "chrome" });
+  const errors: string[] = [];
+
+  async function onDump(dump: string, work: (page: Page) => Promise<void>) {
+    const server = Bun.spawn([resolve(MNEMOSYNE_WEB!), resolve(dump), "--ui", resolve(import.meta.dir, "../dist")], {
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      const first = await server.stdout.getReader().read();
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(new TextDecoder().decode(first.value).trim());
+      await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+      await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+      await page.locator("tbody tr[aria-selected]").first().waitFor({ timeout: 60_000 });
+      await work(page);
+      await page.close();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }
+  const shot = async (page: Page, name: string) => {
+    if (TABLE_SCREENSHOT) await page.screenshot({ path: resolve(TABLE_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+  };
+  const data = (page: Page) => page.locator("tbody tr[aria-selected]");
+  /** The class, objects and shallow cells of the rows in the page. */
+  const texts = (page: Page) =>
+    data(page).evaluateAll((rows) =>
+      rows.map((row) =>
+        [...row.querySelectorAll("td")].map((cell) => (cell.querySelector("[title]")?.getAttribute("title") ?? cell.textContent)!),
+      ),
+    );
+  const rowElements = (page: Page) => page.locator("tbody tr").count();
+  const toEnd = (page: Page) => page.locator(".wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+  const filter = async (page: Page, column: string, criteria: string) => {
+    const box = page.getByRole("textbox", { name: `Filter ${column}` });
+    await box.fill(criteria);
+    await box.press("Enter");
+  };
+
+  try {
+    await onDump(DUMP, async (page) => {
+      const status = page.getByRole("contentinfo");
+      await status.getByText("863 of 863 rows").waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+      await page.getByText("Total of 863 rows").waitFor();
+      expect(await page.locator("tfoot").innerText()).toContain(OBJECTS);
+
+      // The last row, which was in no page fetched at first.
+      const all = cliRows(["histogram"]);
+      await toEnd(page);
+      const last = all[all.length - 1]!.split(" | ")[0]!;
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+
+      // P1-09 acceptance: MAT's eight rows.
+      await filter(page, "Objects", ">1000");
+      await status.getByText("8 of 863 rows").waitFor();
+      const classes = page.locator("thead").getByRole("button", { name: "Class" });
+      await classes.click();
+      await page.locator('th[data-column="class"][aria-sort="ascending"]').waitFor();
+      expect((await texts(page)).map((row) => [row[0], row[1]])).toEqual([
+        ["byte[]", "10,325"],
+        ["DumpSet$Node", "20,000"],
+        ["DumpSet$Value", "1,802"],
+        ["java.lang.Integer", "1,306"],
+        ["java.lang.Object[]", "1,061"],
+        ["java.lang.String", "8,238"],
+        ["java.util.concurrent.ConcurrentHashMap$Node", "2,107"],
+        ["java.util.HashMap$Node", "1,556"],
+      ]);
+      await page.getByText("Total of 8 filtered rows").waitFor();
+      expect(await page.locator("tfoot").innerText()).toContain("46,395");
+
+      // Selection stays with its row when sorted and filtered anew.
+      await data(page).nth(5).click();
+      await classes.click();
+      await page.locator('th[data-column="class"][aria-sort="descending"]').waitFor();
+      expect(await page.locator('tr[aria-selected="true"]').innerText()).toContain("String");
+      expect((await texts(page))[2]![0]).toBe("java.lang.String");
+      await shot(page, "-filtered");
+
+      // A bad filter is said at its box and changes nothing.
+      await filter(page, "Shallow", "much");
+      await page.getByRole("alert").getByText("'much' is not a number filter").waitFor();
+      expect(await data(page).count()).toBe(8);
+      await shot(page, "-bad-filter");
+      await filter(page, "Shallow", "");
+      await filter(page, "Objects", "");
+      await status.getByText("863 of 863 rows").waitFor();
+      expect(await page.getByRole("alert").count()).toBe(0);
+
+      await filter(page, "Class", "java\\.util\\..*");
+      await page.getByText(/^Total of \d+ filtered rows$/).waitFor();
+      await page.getByRole("button", { name: "Shallow" }).click();
+      await page.locator('th[data-column="shallow_size"][aria-sort="descending"]').waitFor();
+      await filter(page, "Class", "nothing has this name");
+      await page.getByText("No rows match the filter.").waitFor();
+      await filter(page, "Class", "java\\.util\\..*");
+      await data(page).first().waitFor();
+      const first = (await texts(page))[0]!;
+      expect(first.slice(0, 2)).toEqual(["java.util.concurrent.ConcurrentHashMap$Node[]", "37"]);
+      expect(first[2]).toBe("89.6 KB");
+      await filter(page, "Class", "");
+      await status.getByText("863 of 863 rows").waitFor();
+
+      // Widths by keyboard and by drag, kept when the tab is left.
+      const header = page.locator('th[data-column="objects"]');
+      const width = async () => Math.round((await header.boundingBox())!.width);
+      const before = await width();
+      const grip = page.getByRole("separator", { name: "Resize Objects" });
+      await grip.press("ArrowRight");
+      expect(await width()).toBeGreaterThan(before);
+      const at = (await grip.boundingBox())!;
+      const wider = await width();
+      await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(at.x + 80, at.y + at.height / 2);
+      await page.mouse.up();
+      const dragged = await width();
+      expect(dragged).toBeGreaterThan(wider + 40);
+      await page.getByRole("tab", { name: "Overview" }).click();
+      await page.getByRole("tab", { name: "Histogram" }).click();
+      expect(await width()).toBe(dragged);
+
+      // Shift takes a range, also past the rows held.
+      await data(page).first().click();
+      await toEnd(page);
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      await data(page).last().click({ modifiers: ["Shift"] });
+      await status.getByText(`863 selected · ${OBJECTS} objects`).waitFor();
+
+      // A tree: 25 rows, rows under a row, then 50 more.
+      await runQuery(page, "dominator_tree");
+      await status.getByText(/^25 of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
+      const top = cliRows(["--limit", "25", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
+      expect((await texts(page)).map((row) => row[0]!.replace(/^[▸▾]/, ""))).toEqual(top);
+      await page.getByRole("button", { name: "Open row" }).first().click();
+      const below = cliRows(["--expand", "1", "--limit", "3", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
+      await page.locator('tbody tr[aria-level="2"]').first().waitFor();
+      const opened = await page.locator('tbody tr[aria-level="2"] td:first-child').allInnerTexts();
+      for (const address of below) expect(opened.join()).toContain(address);
+      await shot(page, "-tree");
+      await page.getByRole("button", { name: "Close row" }).click();
+      expect(await page.locator('tbody tr[aria-level="2"]').count()).toBe(0);
+      await toEnd(page);
+      await page.getByRole("button", { name: /^Show 50 more of / }).click();
+      await status.getByText(/^75 of [\d,]+ rows$/).waitFor();
+    });
+
+    await onDump(MAT_DUMP, async (page) => {
+      const out = Bun.spawnSync([resolve(MNEMOSYNE_CLI), "run", resolve(MAT_DUMP), "histogram"]);
+      const rows = out.stdout.toString().split("\n").filter((line) => line.includes(" | "));
+      const last = rows[rows.length - 1]!.split(" | ")[0]!;
+      await toEnd(page);
+      await data(page).last().getByTitle(last, { exact: true }).waitFor();
+      expect(await rowElements(page)).toBeLessThan(100);
+      await shot(page, "-end");
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+  }
+}, 180_000);
+
+test("the row menu runs the registry's queries on the selected rows", async () => {
+  const { MNEMOSYNE_CLI, MENU_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const item = (name: string) => menu.getByRole("menuitem", { name });
+    const shot = async (name: string) => {
+      if (MENU_SCREENSHOT) await page.screenshot({ path: resolve(MENU_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // Every query that takes objects, and no other.
+    const registry = await page.evaluate(() =>
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
+        .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
+    );
+    const takers = registry.filter((query) => query.objects !== "none").map((query) => query.name.replace(/_/g, " "));
+    await row("java.lang.String").click({ button: "right" });
+    await menu.waitFor();
+    expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
+    await status.getByText(/^1 selected · 8,238 objects/).waitFor();
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // Escape closes it, as does a click elsewhere.
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await row("java.lang.String").click({ button: "right" });
+    await page.getByRole("banner").click();
+    await menu.waitFor({ state: "hidden" });
+
+    // P2-03 acceptance: the String row's objects.
+    await row("java.lang.String").click({ button: "right" });
+    await item("List objects").click();
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "List objects String"]);
+    await shot("-list");
+
+    // The rows of a result have the menu too: one object, by its own histogram.
+    await data.first().click({ button: "right" });
+    await item("Histogram").click();
+    await status.getByText("1 of 1 rows").waitFor();
+    await row("java.lang.String").waitFor();
+
+    // By keyboard: two selected rows stand for the objects of both.
+    await tabs.filter({ hasText: /^Histogram$/ }).click();
+    await data.first().waitFor();
+    await row("java.lang.String").click();
+    await row("java.lang.Integer").click({ modifiers: ["Control"] });
+    await page.keyboard.press("Shift+F10");
+    await menu.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await status.getByText("9,544 of 9,544 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects 2 rows");
+
+    // A tree row gives its object.
+    await runQuery(page, "dominator_tree");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    await data.first().click({ button: "right" });
+    await item("Show retained set").click();
+    const retained = cliRows(["--limit", "1", "dominator_tree"])[0]!.split(" | ")[0]!;
+    const expected = cliRows(["show_retained_set", retained]);
+    await status.getByText(`${expected.length.toLocaleString("en-US")} of ${expected.length.toLocaleString("en-US")} rows`).waitFor({ timeout: 30_000 });
+    await shot("-retained");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench keeps a history and goes back and forward through its tabs", async () => {
+  const { MNEMOSYNE_CLI, HISTORY_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const commands: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
+    const sent = (command: string) => commands.filter((name) => name === command).length;
+
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const active = page.getByRole("tab", { selected: true });
+    const back = page.getByRole("button", { name: "Back" });
+    const forward = page.getByRole("button", { name: "Forward" });
+    const history = page.getByRole("menu", { name: "History" });
+    const openHistory = () => page.getByRole("button", { name: "History" }).click();
+
+    // A run on a row, then one of the whole heap.
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "List objects" }).click();
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    const object = await data.first().innerText();
+    await runQuery(page, "dominator_tree");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    expect(sent("run_query")).toBe(5);
+
+    // Back and forward, by button and by key.
+    expect(await forward.isDisabled()).toBe(true);
+    await back.click();
+    expect(await active.innerText()).toBe("List objects String");
+    await page.keyboard.press("Alt+ArrowLeft");
+    expect(await active.innerText()).toBe("Histogram");
+    await forward.click();
+    expect(await active.innerText()).toBe("List objects String");
+    await page.keyboard.press("Alt+ArrowRight");
+    expect(await active.innerText()).toBe("Dominator tree");
+    expect(page.url()).toContain("/workbench");
+
+    // A closed tab is listed, and opens again without a new run.
+    await page.getByRole("button", { name: "Close List objects String" }).click();
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+    await openHistory();
+    const items = history.getByRole("menuitem");
+    expect((await items.allInnerTexts()).map((text) => text.replace(/\s+/g, " "))).toEqual([
+      "Dominator tree",
+      "List objects String closed",
+      "Histogram",
+    ]);
+    if (HISTORY_SCREENSHOT) await page.screenshot({ path: resolve(HISTORY_SCREENSHOT) });
+    await openHistory();
+    await history.waitFor({ state: "hidden" });
+    // Back passes over the closed tab.
+    await back.click();
+    expect(await active.innerText()).toBe("Histogram");
+    await openHistory();
+    await items.filter({ hasText: "List objects String" }).click();
+    await status.getByText("8,238 of 8,238 rows").waitFor();
+    expect(await data.first().innerText()).toBe(object);
+    expect(await active.innerText()).toBe("List objects String");
+    expect(sent("run_query")).toBe(5);
+
+    // So does the query menu, and the history by keyboard.
+    await page.keyboard.press("Control+w");
+    await page.getByRole("button", { name: "History" }).press("Enter");
+    await history.waitFor();
+    await page.keyboard.press("Enter");
+    await status.getByText("8,238 of 8,238 rows").waitFor();
+    expect(sent("run_query")).toBe(5);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the palette and the argument dialog run any query of the registry", async () => {
+  const { MNEMOSYNE_CLI, PALETTE_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const search = page.getByRole("combobox");
+    const option = (name: string | RegExp) => palette.getByRole("option", { name });
+    const shot = async (name: string) => {
+      if (PALETTE_SCREENSHOT) await page.screenshot({ path: resolve(PALETTE_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // Every query of the registry is listed, with nothing selected.
+    const registry = await page.evaluate(() =>
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string }[]> } })
+        .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
+    );
+    await page.keyboard.press("Control+k");
+    await palette.waitFor();
+    const listed = (await palette.getByRole("option").allInnerTexts()).map((text) => text.toLowerCase());
+    for (const query of registry) {
+      expect(listed.some((line) => line.startsWith(query.name.replace(/_/g, " ")))).toBe(true);
+    }
+    await shot("");
+    await page.keyboard.press("Escape");
+    await palette.waitFor({ state: "hidden" });
+
+    // P2-05 acceptance: dominator_tree by name, all by keyboard.
+    await page.keyboard.press("Control+k");
+    await search.fill("dominator_tree");
+    await page.keyboard.press("Enter");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    expect(await data.first().innerText()).toContain("class DumpSet");
+    expect(await data.first().innerText()).toContain("3.5");
+    expect(await tabs.last().innerText()).toBe("Dominator tree");
+
+    // A required argument left empty: the query's message, and no tab.
+    await page.keyboard.press("Control+k");
+    await search.fill("list obj");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "List objects" });
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await dialog.getByRole("alert").getByText("needs objects").waitFor();
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
+    await shot("-arguments");
+
+    // So is a wrong one; then a right one runs, with its switch.
+    const objects = dialog.getByRole("textbox", { name: /Objects/ });
+    await objects.fill("0x1");
+    await page.keyboard.press("Control+Enter");
+    await dialog.getByRole("alert").getByText("no object at 0x1").waitFor();
+    await objects.fill("java.lang.Number");
+    await dialog.getByRole("checkbox", { name: /Include subclasses/ }).check();
+    await page.keyboard.press("Control+Enter");
+    const numbers = cliRows(["list_objects", "java.lang.Number", "-include_subclasses"]).length.toLocaleString("en-US");
+    await status.getByText(`${numbers} of ${numbers} rows`).waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects Number -include_subclasses");
+
+    // A typed command line.
+    await page.keyboard.press("Control+k");
+    await search.fill("histogram java.lang.String");
+    await page.keyboard.press("Enter");
+    await status.getByText("1 of 1 rows").waitFor();
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).waitFor();
+
+    // A class found by name, then queries on the selected rows.
+    await tabs.filter({ hasText: /^Histogram$/ }).click();
+    await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click();
+    await page.keyboard.press("Control+k");
+    await palette.getByText("Run on 1 selected row").waitFor();
+    await search.fill("string");
+    await palette.getByText("Classes", { exact: true }).waitFor();
+    await option(/^java\.lang\.String\b.*8,238 objects/).waitFor();
+    await shot("-classes");
+    await search.fill("list");
+    await shot("-selected");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    // Shift Enter asks for the arguments, with the selection filled in.
+    await page.keyboard.press("Shift+Enter");
+    await dialog.getByText("8,238 objects, from your selection").waitFor();
+    await shot("-arguments-selected");
+    await page.keyboard.press("Control+Enter");
+    await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("List objects String");
+
+    // What was run is recent, and is shown again.
+    await page.keyboard.press("Control+k");
+    await option(/^Dominator tree/).first().click();
+    expect(await page.getByRole("tab", { selected: true }).innerText()).toBe("Dominator tree");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench is used from the keyboard, copies rows and opens an address", async () => {
+  const { MNEMOSYNE_CLI, KEYBOARD_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: "dark",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    // No mouse from here on.
+    await page.getByRole("link", { name: "New workbench" }).press("Enter");
+    // The links can be pressed once the overview has loaded.
+    await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Open histogram" }).press("Enter");
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const selected = page.locator('tbody tr[aria-selected="true"]');
+    const table = page.getByRole("group", { name: "Result rows" });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const current = page.getByRole("tab", { selected: true });
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const search = page.getByRole("combobox");
+    const press = (key: string) => page.keyboard.press(key);
+    const focused = (locator: typeof table) => locator.evaluate((element) => element === document.activeElement);
+    const names = async () => (await selected.allInnerTexts()).map((text) => text.split("\t")[0]!.trim());
+    const shot = async (name: string) => {
+      if (KEYBOARD_SCREENSHOT) await page.screenshot({ path: resolve(KEYBOARD_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // The table has the keys. Arrows move, Shift extends.
+    await table.and(page.locator(":focus")).waitFor();
+    const classes = cliRows(["--limit", "3", "histogram"]).map((row) => row.split(" | ")[0]!);
+    await press("ArrowDown");
+    await selected.first().waitFor();
+    await press("ArrowDown");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 1);
+    await press("Shift+ArrowDown");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 2);
+
+    // Ctrl C copies them with the header.
+    await press("Control+c");
+    const copied = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    expect(copied.length).toBe(3);
+    expect(copied[0]!.split("\t").length).toBeGreaterThan(2);
+    expect(copied[0]!.startsWith("Class")).toBe(true);
+    expect(copied.slice(1).map((line) => line.split("\t")[0])).toEqual(classes.slice(1, 3));
+    await shot("");
+
+    // A key whose query is not registered does nothing.
+    await press("g");
+    await press("d");
+    await press("t");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
+
+    // The row menu takes the keys and gives them back.
+    await press("Shift+F10");
+    await page.getByRole("menu").first().waitFor();
+    await press("Escape");
+    await page.getByRole("menu").first().waitFor({ state: "hidden" });
+    expect(await focused(table)).toBe(true);
+
+    // Enter lists the row's objects; Alt Left goes back; the keys follow.
+    await press("ArrowUp");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 1);
+    await press("Enter");
+    await status.getByText(/^[\d,]+ of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
+    await current.getByText(/^List objects /).waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+    await press("Alt+ArrowLeft");
+    await status.getByText("863 of 863 rows").waitFor();
+    expect(await current.innerText()).toBe("Histogram");
+    await table.and(page.locator(":focus")).waitFor();
+    expect(await selected.count()).toBe(1);
+
+    // R is registered.
+    await press("r");
+    await current.getByText(/^Show retained set/).waitFor({ timeout: 30_000 });
+    // Close it and the list before it, back to the histogram.
+    await press("Alt+w");
+    await current.getByText(/^List objects /).waitFor();
+    await press("Alt+w");
+    await status.getByText("863 of 863 rows").waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+
+    // Ctrl F is the filter.
+    await press("Control+f");
+    expect(await page.evaluate(() => document.activeElement?.closest(".wb-class-filter") !== null)).toBe(true);
+    await page.keyboard.type("DumpSet\\$Node");
+    await press("Enter");
+    await status.getByText("1 of 863 rows").waitFor();
+
+    // A tree: Right and Left open and close.
+    await press("Control+k");
+    await search.fill("dominator_tree");
+    await press("Enter");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+    const all = page.locator("tbody tr[aria-selected]");
+    await press("ArrowDown");
+    await selected.first().waitFor();
+    const root = await names();
+    await press("ArrowRight");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-level="2"]').length > 0);
+    await press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector('tbody tr[aria-selected="true"]')?.getAttribute("aria-level") === "2");
+    await press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector('tbody tr[aria-selected="true"]')?.getAttribute("aria-level") === "1");
+    expect((await names()).map((text) => text.replace(/[▸▾\s]/g, ""))).toEqual(root.map((text) => text.replace(/[▸▾\s]/g, "")));
+    await press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-level="2"]').length === 0);
+    expect(await all.count()).toBeGreaterThan(1);
+
+    // An address from a log: the class object opens its class.
+    await press("Control+k");
+    await search.fill("0xF0800000");
+    await shot("-address");
+    await press("Enter");
+    await status.getByText("1 of 1 rows").waitFor();
+    const row = await all.first().innerText();
+    expect(row).toContain("class DumpSet");
+    expect(cliRows(["list_objects", "0xf0800000"])[0]).toContain("3673656");
+    expect(row).toContain("3.5");
+
+    // One that no object has, and one that is not an address: no tab.
+    const before = await tabs.allInnerTexts();
+    await press("Control+k");
+    await search.fill("0x1");
+    await press("Enter");
+    await palette.getByRole("alert").getByText("no object at 0x1").waitFor();
+    expect(await tabs.allInnerTexts()).toEqual(before);
+    await shot("-no-object");
+    await search.fill("0xzz");
+    await palette.getByRole("alert").getByText("Not an address").waitFor();
+    await press("Enter");
+    expect(await tabs.allInnerTexts()).toEqual(before);
+    await press("Escape");
+    await palette.waitFor({ state: "hidden" });
+    await table.and(page.locator(":focus")).waitFor();
+
+    // Escape with nothing open stops the running query.
+    await page.route("**/run_query*", async (route) => {
+      await new Promise((done) => setTimeout(done, 1500));
+      await route.continue();
+    });
+    const cancel = page.waitForRequest((request) => request.url().includes("cancel"));
+    await press("Control+k");
+    await search.fill("histogram java.lang.String");
+    await press("Enter");
+    await status.getByText(/^Running /).waitFor();
+    await press("Escape");
+    await cancel;
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench opens on the overview, whose biggest objects are rows with a menu", async () => {
+  const { MNEMOSYNE_CLI, OVERVIEW_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+
+    const active = page.getByRole("tab", { selected: true });
+    const bars = page.getByRole("table", { name: "Biggest objects by retained size" });
+    await bars.waitFor({ timeout: 60_000 });
+    expect(await active.innerText()).toBe("Overview");
+
+    // The facts of docs/parity/specs/P2-07-overview.md, as MAT gives them.
+    const facts = page.getByRole("region", { name: "Heap facts" });
+    const fact = (label: string) => facts.locator("dl > div", { has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd").innerText();
+    expect(await fact("Used heap")).toBe("5.4 MB");
+    expect(await fact("Objects")).toBe(OBJECTS);
+    expect(await fact("Classes")).toBe("863");
+    expect(await fact("Class loaders")).toBe("5");
+    expect(await fact("GC roots")).toBe("832");
+    expect(await fact("JVM")).toBe("21.0.13.1");
+    expect(await fact("Identifier size")).toBe("64-bit");
+    expect(await fact("Compressed references")).toBe("yes");
+    // The host gives the page the file name only, never the path.
+    expect(await fact("File")).toBe(resolve(DUMP).split("/").pop()!);
+    expect(await fact("File size")).toBe("8,787,177 bytes");
+    expect(await fact("Taken")).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/);
+
+    // Three objects as the CLI lists them, and everything else.
+    const rows = bars.locator("tr");
+    const told = cliRows(["biggest_objects"]).map((line) => line.split(" | "));
+    expect(await rows.count()).toBe(told.length);
+    expect(told.length).toBe(4);
+    const texts = await rows.allInnerTexts();
+    expect(texts[0]).toContain("DumpSet");
+    expect(texts[0]).toContain("3.5 MB · 65.0%");
+    expect(texts[1]).toContain("831.3 KB");
+    expect(texts[2]).toContain("105.1 KB");
+    expect(texts[3]).toContain("Everything else");
+    expect(texts[3]).toContain("997.2 KB");
+    if (OVERVIEW_SCREENSHOT) await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT) });
+
+    // A bar is a row: it is selected, inspected and has the menu.
+    const status = page.getByRole("contentinfo");
+    await rows.nth(0).click();
+    await status.getByText(/^1 selected · 1 objects · 8 B shallow$/).waitFor();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByText(told[0]![0]!).waitFor();
+    await rows.nth(3).click();
+    expect(await rows.nth(3).getAttribute("aria-selected")).toBeNull();
+    await rows.nth(1).click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    await menu.waitFor();
+    if (OVERVIEW_SCREENSHOT) {
+      await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-menu.png")) });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await menu.getByRole("menuitem", { name: "List objects" }).click();
+    await page.locator("tbody tr").first().getByText(told[1]![0]!).waitFor();
+    expect(await active.innerText()).toBe("List objects ClassLoaders$AppClassLoader");
+
+    // The keys: down to the next bar, Enter lists the object.
+    await page.getByRole("tab", { name: "Overview" }).click();
+    await rows.nth(0).focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    expect(await rows.nth(2).getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("Enter");
+    await page.locator("tbody tr").first().getByText(told[2]![0]!).waitFor();
+
+    // The links open the other screens.
+    await page.getByRole("tab", { name: "Overview" }).click();
+    await page.getByRole("button", { name: "Open dominator tree" }).click();
+    await page.locator("tbody tr").first().getByText(told[0]![0]!).waitFor();
+    expect(await active.innerText()).toBe("Dominator tree");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the histogram groups its classes, filters them and shows each row's share of the heap", async () => {
+  const { MNEMOSYNE_CLI, HISTOGRAM_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    const shot = async (name: string) => {
+      if (HISTOGRAM_SCREENSHOT) await page.screenshot({ path: resolve(HISTOGRAM_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    /** Class, objects, shallow size and share of each row in the page. */
+    const texts = () =>
+      rows.evaluateAll((all) =>
+        all.map((row) =>
+          [...row.querySelectorAll("td")].map(
+            (cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!,
+          ),
+        ),
+      );
+    const USED_HEAP = 5_653_648;
+    const cells = (name: string, objects: number, shallow: number) => [
+      name,
+      count(objects),
+      sizeCell(shallow),
+      `${sharePercent([shallow, USED_HEAP]).toFixed(1)}%`,
+    ];
+    /** The rows `run` prints, as the table writes them. */
+    const told = (args: string[]) =>
+      cliRows(args).map((line) => {
+        const [name, objects, shallow] = line.split(" | ");
+        return cells(name!, Number(objects), Number(shallow));
+      });
+    const shows = async (expected: string[][]) => {
+      await page.waitForFunction(
+        ([name, objects]) => {
+          const row = document.querySelector("tbody tr[aria-selected]");
+          return row?.querySelector(".wb-class")?.getAttribute("title") === name && row.children[1]?.textContent === objects;
+        },
+        expected[0]!,
+        { timeout: 30_000 },
+      );
+      expect((await texts()).slice(0, expected.length)).toEqual(expected);
+    };
+    const groups = page.getByRole("group", { name: "Group by" });
+    const pressed = () => groups.locator('[aria-pressed="true"]').innerText();
+    const group = (label: string) => groups.getByRole("button", { name: label, exact: true }).click();
+
+    // By class, largest shallow size first, with the numbers of the spec.
+    await shows(told(["--limit", "8", "histogram"]));
+    expect((await texts())[0]).toEqual(cells("byte[]", 10_325, 3_857_160));
+    expect(await pressed()).toBe("Class");
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("shallow_size");
+    expect(await page.getByRole("textbox", { name: "Filter Class" }).count()).toBe(1);
+    await shot("");
+
+    // The toolbar filter is the class filter.
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    await page.keyboard.press("Control+f");
+    await page.keyboard.type("DumpSet\\$Node$|^java\\.lang\\.String$");
+    await page.keyboard.press("Enter");
+    await shows([cells("DumpSet$Node", 20_000, 480_000), cells("java.lang.String", 8_238, 197_712)]);
+    expect(await rows.count()).toBe(2);
+    expect(await page.locator("tfoot").innerText()).toContain("Total of 2 filtered rows");
+    expect(await page.locator("footer").innerText()).toContain("2 of 863 rows");
+    await shot("-filter");
+    await filter.fill("(");
+    await filter.press("Enter");
+    await page.getByRole("alert").first().waitFor();
+    expect(await rows.count()).toBe(2);
+    await filter.fill("");
+    await filter.press("Enter");
+    await shows(told(["--limit", "3", "histogram"]));
+
+    // Each grouping takes the tab's place and keeps its name apart.
+    const tabs = () => page.getByRole("tab").allInnerTexts();
+    await group("Class loader");
+    await shows(told(["--limit", "3", "histogram", "-by_class_loader"]));
+    expect(await texts()).toEqual([
+      cells("<bootstrap>", 32_047, 5_134_968),
+      expect.arrayContaining(["22,011", sizeCell(518_664)]),
+      expect.arrayContaining(["1", "16 B"]),
+    ]);
+    expect(await tabs()).toEqual(["Overview", "Histogram by class loader"]);
+    expect(await pressed()).toBe("Class loader");
+
+    await group("Superclass");
+    await shows([cells("java.lang.Object", 54_059, USED_HEAP)]);
+    expect(await rows.count()).toBe(1);
+    await page.getByRole("button", { name: "Open row" }).first().click();
+    await page.locator('tbody tr[aria-level="2"]').first().waitFor();
+
+    await group("Package");
+    await shows(told(["--limit", "5", "histogram", "-by_package"]));
+    expect(await tabs()).toEqual(["Overview", "Histogram by package"]);
+    await shot("-package");
+
+    // A grouping seen before is shown again without a new run.
+    const runs: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/run_query") && runs.push(sent.url()));
+    await group("Class");
+    await shows(told(["--limit", "3", "histogram"]));
+    expect(await tabs()).toEqual(["Overview", "Histogram"]);
+    expect(runs).toEqual([]);
+
+    // A histogram of selected rows is grouped as well, and says what it is of.
+    await rows.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Histogram/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 1);
+    await group("Package");
+    await shows([cells("byte[]", 10_325, 3_857_160)]);
+    expect((await tabs()).at(-1)).toBe("Histogram byte[] by package");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

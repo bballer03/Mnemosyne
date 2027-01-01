@@ -20,7 +20,8 @@ use crate::{
     SnapshotWorkspaceHydrate, StartWorkflowSessionInput, DEFAULT_CLASS_INSTANCES_LIMIT,
     DEFAULT_DOMINATOR_CHILDREN_LIMIT,
 };
-use mnemosyne_core::graph::build_dominator_tree_controlled;
+use mnemosyne_core::graph::{build_dominator_tree_controlled, DominatorTree};
+use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::snapshot::SnapshotStore;
 use mnemosyne_core::snapshot::{Snapshot, SnapshotManifest};
 use mnemosyne_core::workflow::WorkflowDescription;
@@ -49,6 +50,9 @@ use serde_json::Value;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
+use crate::queries::{
+    self, QueryResult, QueryRows, QueryRowsInput, QuerySelection, RunQueryInput, SelectedRows,
+};
 use crate::HeapSession;
 
 const NO_HEAP_LOADED: &str = "No heap loaded";
@@ -321,7 +325,9 @@ pub async fn run_desktop_analysis(
             .session_mutation
             .lock()
             .map_err(|_| LOCK_ERROR.to_string())?;
+        state.queries.cancel_running(&state.operations);
         let mut graph = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
+        state.queries.clear();
         let mut dominator = state
             .dominator
             .write()
@@ -428,7 +434,9 @@ pub async fn run_desktop_analysis(
         (None, None) => None,
         _ => return Err("Analysis returned an incomplete graph/dominator pair".to_string()),
     };
+    state.queries.cancel_running(&state.operations);
     let mut graph = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
+    state.queries.clear();
     let mut dominator = state
         .dominator
         .write()
@@ -799,7 +807,9 @@ pub async fn generate_desktop_flamegraph(
             emit_indeterminate(&observer, OperationPhase::Cancelled, started);
             return Err(error);
         }
+        state.queries.cancel_running(&state.operations);
         let mut graph_slot = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
+        state.queries.clear();
         let mut dominator_slot = state
             .dominator
             .write()
@@ -1148,7 +1158,9 @@ async fn load_heap_internal(
         emit_indeterminate(&observer, OperationPhase::Cancelled, started);
         return Err(error);
     }
+    state.queries.cancel_running(&state.operations);
     let mut graph_slot = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
+    state.queries.clear();
     let mut dominator_slot = state
         .dominator
         .write()
@@ -1184,7 +1196,9 @@ pub fn unload_heap(state: &HeapSession) -> Result<(), String> {
         .session_mutation
         .lock()
         .map_err(|_| LOCK_ERROR.to_string())?;
+    state.queries.cancel_running(&state.operations);
     let mut graph = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
+    state.queries.clear();
     let mut dominator = state
         .dominator
         .write()
@@ -1319,6 +1333,133 @@ pub async fn query_heap(
         );
     }
     result.map(|data| OperationEnvelope::new(context, data))
+}
+
+/// Run `work` on the loaded heap as an operation with progress and cancel.
+/// The heap is read where it is, not copied; `keep` runs only if the operation
+/// was not cancelled, and before the heap can change.
+fn query_operation<T, K>(
+    context: Option<OperationContext>,
+    events: &EventSink,
+    state: &HeapSession,
+    work: impl FnOnce(&ObjectGraph, &DominatorTree) -> Result<(T, K), String>,
+    keep: impl FnOnce(K),
+) -> Result<OperationEnvelope<T>, String> {
+    let started = std::time::Instant::now();
+    let context = require_operation_context(context)?;
+    let (observer, registration) =
+        registered_operation_observer(events, Some(context.clone()), "query", &state.operations)?;
+    let registration = registration.ok_or_else(|| "Missing operation registration".to_string())?;
+    state.queries.started(&context);
+    emit_completed(&observer, OperationPhase::Accepted, started);
+    emit_indeterminate(&observer, OperationPhase::Analyzing, started);
+    let result: Result<T, String> = (|| {
+        let graph = state.graph.read().map_err(|_| LOCK_ERROR.to_string())?;
+        let graph = graph.as_ref().ok_or_else(|| NO_HEAP_LOADED.to_string())?;
+        let dominator = state.dominator.read().map_err(|_| LOCK_ERROR.to_string())?;
+        let dominator = dominator
+            .as_ref()
+            .ok_or_else(|| NO_HEAP_LOADED.to_string())?;
+        let (data, made) = run_cancellable(&observer, || work(graph, dominator))??;
+        registration
+            .commit_if_current(|| keep(made))
+            .ok_or_else(structured_operation_cancelled_error)?;
+        Ok(data)
+    })();
+    state.queries.ended(&context);
+    match &result {
+        Ok(_) => emit_completed(&observer, OperationPhase::Complete, started),
+        Err(error) => emit_operation_error(&observer, error, started),
+    }
+    result.map(|data| OperationEnvelope::new(context, data))
+}
+
+/// Every registry query and what it takes.
+pub fn list_queries() -> Value {
+    queries::list_queries()
+}
+
+/// Run a registry query and keep its result for [`get_query_rows`].
+pub fn run_query(
+    input: RunQueryInput,
+    events: &EventSink,
+    state: &HeapSession,
+) -> Result<OperationEnvelope<QueryRows>, String> {
+    let result = query_operation(
+        input.context.clone(),
+        events,
+        state,
+        |graph, dominator| {
+            let (id, result, page) = QueryResult::run(&input, &state.queries, graph, dominator)?;
+            Ok((page, (id, result)))
+        },
+        |(id, result)| state.queries.keep(id, result),
+    );
+    // A cancel may have left the levels of the source result in part.
+    if let (Err(_), Some(from)) = (&result, &input.from) {
+        forget_levels(state, &from.result_id);
+    }
+    result
+}
+
+/// Rows of one level of a kept result, sorted and filtered.
+pub fn get_query_rows(
+    input: QueryRowsInput,
+    events: &EventSink,
+    state: &HeapSession,
+) -> Result<OperationEnvelope<QueryRows>, String> {
+    let result = query_operation(
+        input.context.clone(),
+        events,
+        state,
+        |graph, dominator| {
+            let kept = state.queries.get(&input.result_id)?;
+            let mut kept = kept.lock().map_err(|_| LOCK_ERROR.to_string())?;
+            let page = kept.rows(
+                &input.result_id,
+                &input.path,
+                &input.shown,
+                input.offset,
+                input.limit.unwrap_or(queries::DEFAULT_PAGE),
+                graph,
+                dominator,
+            )?;
+            Ok((page, ()))
+        },
+        |()| {},
+    );
+    if result.is_err() {
+        forget_levels(state, &input.result_id);
+    }
+    result
+}
+
+/// What the selected rows of a result stand for.
+pub fn get_query_selection(
+    input: SelectedRows,
+    state: &HeapSession,
+) -> Result<QuerySelection, String> {
+    let graph = state.graph.read().map_err(|_| LOCK_ERROR.to_string())?;
+    let graph = graph.as_ref().ok_or_else(|| NO_HEAP_LOADED.to_string())?;
+    let dominator = state.dominator.read().map_err(|_| LOCK_ERROR.to_string())?;
+    let dominator = dominator
+        .as_ref()
+        .ok_or_else(|| NO_HEAP_LOADED.to_string())?;
+    let kept = state.queries.get(&input.result_id)?;
+    let mut kept = kept.lock().map_err(|_| LOCK_ERROR.to_string())?;
+    kept.selection(&input.rows, graph, dominator)
+}
+
+pub fn close_query_result(result_id: String, state: &HeapSession) -> Result<(), String> {
+    state.queries.close(&result_id)
+}
+
+fn forget_levels(state: &HeapSession, result_id: &str) {
+    if let Ok(kept) = state.queries.get(result_id) {
+        if let Ok(mut kept) = kept.lock() {
+            kept.forget();
+        }
+    }
 }
 
 pub async fn regroup_histogram(
@@ -1980,6 +2121,7 @@ pub async fn open_snapshot(
         .session_mutation
         .lock()
         .map_err(|_| LOCK_ERROR.to_string())?;
+    state.queries.cancel_running(&state.operations);
     let mut graph_slot = state.graph.write().map_err(|_| LOCK_ERROR.to_string())?;
     let mut dominator_slot = state
         .dominator
@@ -1998,6 +2140,7 @@ pub async fn open_snapshot(
         .as_ref()
         .ok_or_else(|| "Missing operation registration".to_string())?;
     let committed = registration.commit_if_current(|| {
+        state.queries.clear();
         replace_session_analysis(
             &mut graph_slot,
             &mut dominator_slot,

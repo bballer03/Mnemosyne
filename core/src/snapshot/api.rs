@@ -22,6 +22,8 @@ pub trait Snapshot: Sync {
     fn reference_size(&self) -> u8;
     /// Which heap of the file this is, if the file holds several.
     fn heap_note(&self) -> Option<String>;
+    /// When this heap was written, in milliseconds since 1970, if the file says.
+    fn taken_millis(&self) -> Option<u64>;
     /// The byte order of UTF-16 text in `byte[]` strings.
     fn utf16_big_endian(&self) -> bool;
 
@@ -89,6 +91,10 @@ pub trait Snapshot: Sync {
 impl Snapshot for ObjectGraph {
     fn identifier_size(&self) -> u8 {
         self.identifier_size
+    }
+
+    fn taken_millis(&self) -> Option<u64> {
+        (self.taken_millis > 0).then(|| self.taken_millis + self.heaps.offset_millis())
     }
 
     fn heap_note(&self) -> Option<String> {

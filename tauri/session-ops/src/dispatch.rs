@@ -49,6 +49,11 @@ pub async fn dispatch(
         "get_references" => json(host::get_references(arg(args, "objectId")?, state).await?),
         "get_referrers" => json(host::get_referrers(arg(args, "objectId")?, state).await?),
         "query_heap" => json(host::query_heap(arg(args, "input")?, events, state).await?),
+        "list_queries" => json(host::list_queries()),
+        "run_query" => json(host::run_query(arg(args, "input")?, events, state)?),
+        "get_query_rows" => json(host::get_query_rows(arg(args, "input")?, events, state)?),
+        "get_query_selection" => json(host::get_query_selection(arg(args, "input")?, state)?),
+        "close_query_result" => json(host::close_query_result(arg(args, "resultId")?, state)?),
         "regroup_histogram" => json(host::regroup_histogram(arg(args, "groupBy")?, state).await?),
         "list_class_instances" => json(
             host::list_class_instances(

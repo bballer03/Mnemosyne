@@ -239,7 +239,7 @@ fn parse_hprof_reader<R: Read>(
     }
 
     let id_size = reader.read_u32::<BigEndian>()? as u8;
-    let _timestamp = reader.read_u64::<BigEndian>()?;
+    let timestamp = reader.read_u64::<BigEndian>()?;
     let mut completed_bytes = header_len as u64 + 1 + 4 + 8;
 
     if !matches!(id_size, 4 | 8) {
@@ -258,6 +258,7 @@ fn parse_hprof_reader<R: Read>(
         pending_instances: Vec::new(),
         scratch: Vec::new(),
     };
+    state.graph.taken_millis = timestamp;
 
     // ── Top-level record loop ──────────────────────────────────────
     let wanted = match options.heap_number {

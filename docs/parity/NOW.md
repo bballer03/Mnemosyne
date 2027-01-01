@@ -1,24 +1,115 @@
 STATE: RUN
-NEXT: SPEC phase=2
+NEXT: BUILD phase=2
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** specs for P2-17 to P2-23 and P2-25; then build P2-25, P2-01, P2-02
+**Next three rows:** P2-09, P2-10, P2-11
 **Blocked:** none
 **Waiting for:** nothing
 
+## P2-08 done (histogram screen)
+- ui/src/workbench/Histogram.tsx (toolbar); `regroup` in store.ts; ResultTable
+  takes `share`, `defaultSort`, `unfiltered`. The share column is the UI's own.
+- Browser test 16: `-t "histogram groups"`, HISTOGRAM_SCREENSHOT. All sixteen:
+  `flock ../heavy.lock bash target/p2-08/all.sh` (build ui and mnemosyne-web first).
+
+## P2-07 done (heap overview)
+- The workbench opens on the overview: `tabs[0]` in store.ts, filled by `load`;
+  its table is `biggest_objects`, so selection, the menu and the inspector work.
+  Browser tests press "Open histogram" first (`openHistogram`).
+- diff.py has a "heap overview" section. diff.py and MAT need
+  `JAVA_HOME=/usr/lib/jvm/java-21-openjdk` with its bin first on PATH.
+- Browser test 15: `-t "opens on the overview"`, OVERVIEW_SCREENSHOT. All
+  fifteen: `flock ../heavy.lock bash target/p2-07/all.sh` (build ui and
+  mnemosyne-web first).
+
+## P2-06 done (keyboard, copy, open by address)
+- ResultTable.tsx has the table keys (`onKey`) and copy; `LETTERS` maps G, D,
+  T, R to query names, so registering a query turns its key on. Palette.tsx
+  takes an address (`0x…`) and runs list_objects.
+- Browser test 14: `-t "from the keyboard"`, KEYBOARD_SCREENSHOT. All
+  fourteen: `flock ../heavy.lock bash target/p2-06/all.sh` (build ui and
+  mnemosyne-web first). A table filter is a regex: escape `$` in class names.
+- P2-27 (todo): non-adjacent selection has no key.
+
+## P2-05 done (palette and argument dialog)
+- ui/src/workbench/Palette.tsx has both; they are built from list_queries.
+  A run is now a command (the words of `run`); `open` gives a failed run's
+  message and `discard` drops its tab. P2-06 adds the `0x` address entry.
+- Arguments are only objects and on/off switches, as the registry has (see P2-17).
+- Browser test 13: `-t "palette and the argument"`, PALETTE_SCREENSHOT. All
+  thirteen: `flock ../heavy.lock bash target/p2-05/all.sh`, from the repo root
+  (build ui and mnemosyne-web first).
+- `bun run build` was broken since P2-04 (a type error in Workbench.test.tsx);
+  fixed here. Run it, as `bun run test` does not check types.
+
+## P2-04 done (history, back and forward)
+- store.ts: `history` (runs, newest first), `closed` (results kept of closed
+  tabs), `visits`; `reopen(run)` shows a result and runs only if it is gone.
+  Toolbar: History component in Workbench.tsx. Menu.tsx is the shared menu.
+- Browser test 12: `-t history`, HISTORY_SCREENSHOT. All twelve:
+  `flock ../heavy.lock bash target/p2-04/all.sh` (build ui and mnemosyne-web first).
+- For the gate: in the dominator tree at 1440 px, "Show 50 more of 9,4.."
+  is cut off by the width of the address column (P2-02).
+
+## P2-03 done (row menu)
+- ui/src/workbench/RowMenu.tsx; Workbench.tsx fetches the registry once
+  (`useQueries`) for it and for "Run a query".
+- `open(query, {resultId, rows, subject})` in store.ts: a run on rows always
+  gets a new tab, id `query n`, title `List objects String`. P2-04 adds history.
+- get_query_selection is still not called by the UI: the object count of a
+  selection comes from its cells.
+- Browser test 11: `-t "row menu"`, MENU_SCREENSHOT. All eleven:
+  `flock ../heavy.lock bash target/p2-03/all.sh` (build ui and mnemosyne-web first).
+
+## P2-02 done (virtual table and tree)
+- ui/src/workbench/table.ts holds a result's rows (chunks of 200), sort,
+  filters, open tree rows; `linesOf` gives the lines, `loadRows` fetches them.
+  ResultTable.tsx draws only the rows in view. Selection is `{key, path, cells}`
+  in the tab: P2-03 sends those paths as `from` and to get_query_selection.
+- A path is now row ids (`QueryRow.id`), not shown row numbers; SelectedRows
+  has no sort or filters.
+- The component tests' DOM throws on key events: test Enter in the browser.
+- Browser test 10: `-t table`, MAT_DUMP, TABLE_SCREENSHOT. All ten tests:
+  `flock ../heavy.lock bash target/p2-02/all.sh` (build ui and mnemosyne-web first).
+
+## P2-01 done (new workbench shell)
+- ui/src/workbench: Workbench.tsx (shell), store.ts (tabs, one query at a time,
+  selection), ResultTable.tsx, Inspector.tsx (cells of the row; P2-13 fills it),
+  query-client.ts.
+- Route /workbench, outside the old chrome, which moved from App.tsx to
+  router.tsx. P2-04 adds history; P2-05 the palette ("Run a query" is a menu of
+  the queries that need no objects).
+- New test files go in ui/run-tests-config.ts, or `bun run test` skips them.
+- Browser test 9: `-t workbench`, WORKBENCH_SCREENSHOT. All 9 ran with HUB=
+  0x00000000F08074C0, BIG=target/p1-01/big-1g.hprof (under flock), ARTIFACT=
+  target/p1-47/artifact.json, DOMINATORS="12 of 9515". Server:
+  tauri/target/release/mnemosyne-web.
+
+## P2-25 done (query operations for the UI)
+- tauri/session-ops/src/queries.rs: list_queries, run_query (`from` = selected
+  rows of an earlier result), get_query_rows (path, sort, filters, offset,
+  limit), get_query_selection, close_query_result. Rows are addressed by paths
+  of row numbers as shown. run_query and get_query_rows need a context.
+- The UI bridge calls list, run, rows and close; not get_query_selection yet.
+- New row P2-26 (todo): huge object lists are slow and use GBs. Do it before
+  P2-10. Do not run list_objects over all of big-1g without need.
+- Browser test 8 needs MNEMOSYNE_CLI. Session tests: `cargo test
+  --manifest-path tauri/session-ops/Cargo.toml --features test-fixtures`.
+- `cargo clippy` of session-ops itself has 2 old warnings in host.rs.
+
 ## Phase 2 specs
-- Done: P2-01 to P2-16 (specs/P2-*.md). Still to write: P2-17 to P2-23, P2-25.
-  P2-24 uses P1-12-multiple-heaps.md.
+- All written (specs/P2-*.md). P2-24 uses P1-12-multiple-heaps.md.
 - Sizes: P2-01 is large; if it is too much for one run, split shell and history.
-- Missing row added: P2-25 (the UI cannot run a registry query). Build it first.
-- P2-09 to P2-16: no row to split or drop, no question. P2-14 (four groupings)
-  is the large one. MAT's plain CSV export stops at 500 rows: for longer
-  results ask with a report that sets `limit`.
-- Rows not worth building: none. Questions: none.
+  P2-14 (four groupings) is the large one of the table screens.
+- P2-17 to P2-19 need query arguments with values (lists, numbers, choices);
+  the registry has only on/off flags. P2-20 needs `-f`, P2-21 is a new query.
+- MAT's plain CSV export stops at 500 rows (set `limit`) and keeps only the top
+  row of a tree (use `-format=txt`, which overflows on very deep paths).
 - MAT needs Java 21 on PATH: /usr/lib/jvm/java-21-openjdk/bin (the default is 17).
+- Rows to split or drop: none. Missing rows: none. Questions: none.
 
 ## Gate 12 (short, on c72df89, clean build, empty cache, kept MAT answers): GO
 - Verified: 25 dumps equal, default and --keep-unreachable (21 reference dumps,

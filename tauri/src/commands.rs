@@ -16,6 +16,9 @@ use mnemosyne_desktop_session::host::{
     HeapQueryInput, HeapQueryResult, ObjectReferencesResult, ObjectReferrersResult,
     PickHeapFileResult, SaveSnapshotInput,
 };
+use mnemosyne_desktop_session::queries::{
+    QueryRows, QueryRowsInput, QuerySelection, RunQueryInput, SelectedRows,
+};
 use mnemosyne_desktop_session::{
     startup_heap_path_from_args, CancelOperationResult, EventSink, HeapSession, OperationContext,
     OperationEnvelope, SnapshotWorkspaceHydrate,
@@ -168,6 +171,46 @@ pub async fn query_heap(
     state: State<'_, HeapSession>,
 ) -> Result<OperationEnvelope<HeapQueryResult>, String> {
     host::query_heap(input, &event_sink(app), &state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn list_queries() -> serde_json::Value {
+    host::list_queries()
+}
+
+// Declared async so that they run off the main thread.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn run_query(
+    input: RunQueryInput,
+    app: AppHandle,
+    state: State<'_, HeapSession>,
+) -> Result<OperationEnvelope<QueryRows>, String> {
+    host::run_query(input, &event_sink(app), &state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_query_rows(
+    input: QueryRowsInput,
+    app: AppHandle,
+    state: State<'_, HeapSession>,
+) -> Result<OperationEnvelope<QueryRows>, String> {
+    host::get_query_rows(input, &event_sink(app), &state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_query_selection(
+    input: SelectedRows,
+    state: State<'_, HeapSession>,
+) -> Result<QuerySelection, String> {
+    host::get_query_selection(input, &state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn close_query_result(
+    result_id: String,
+    state: State<'_, HeapSession>,
+) -> Result<(), String> {
+    host::close_query_result(result_id, &state)
 }
 
 #[tauri::command(rename_all = "camelCase")]

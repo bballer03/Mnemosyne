@@ -1,0 +1,314 @@
+import { create } from "zustand";
+
+import { useInvestigationStore } from "../features/investigation/investigation-store";
+import { isOperationCancelledError } from "../host/operation-protocol";
+import { sentenceCase } from "./format";
+import { queryBridge, type QueryCell, type SelectedRows } from "./query-client";
+import {
+  CHUNK,
+  message,
+  newTable,
+  rearranged,
+  rowsInput,
+  type Arrange,
+  type Selected,
+  type Table,
+} from "./table";
+
+export const OVERVIEW = "overview";
+
+export type Tab = {
+  /** For a query of the whole heap its name, which selects its open tab. */
+  id: string;
+  /** The query, and what the rows it ran on are called. */
+  title: string;
+  /** The overview waits until there is a heap to ask about. */
+  status: "waiting" | "running" | "done" | "failed" | "cancelled";
+  table?: Table;
+  error?: string;
+  /** Selected rows, the last selected one last. */
+  selected: Selected[];
+};
+
+/** The rows a query runs on, and a few words that name them. */
+export type From = SelectedRows & { subject: string };
+
+/** A query that was run, to show or run again. */
+/** `command` is the words of `run`: the query, its objects and its `-flag`s. */
+export type Run = { id: string; title: string; command: string[]; from?: From };
+
+/** The arguments of `histogram` that make it a tree, and what each groups by. */
+export const GROUPINGS = [
+  { flag: undefined, label: "Class" },
+  { flag: "-by_package", label: "Package" },
+  { flag: "-by_superclass", label: "Superclass" },
+  { flag: "-by_class_loader", label: "Class loader" },
+] as const;
+
+const groupingOf = (word: string) => GROUPINGS.find((grouping) => grouping.flag === word);
+
+/** A closed result with more rows than this is dropped, not kept for history. */
+const KEEP_ROWS = 1_000_000;
+
+/** The row of `heap_dump_overview`, by column name. */
+export type HeapFacts = Record<string, QueryCell>;
+
+/** The first tab, which is always there: its table is the biggest objects. */
+const overview = (): Tab => ({ id: OVERVIEW, title: "Overview", status: "waiting", selected: [] });
+
+type WorkbenchState = {
+  /** The open artifact. Results number the objects of one heap. */
+  heap: unknown;
+  tabs: Tab[];
+  activeId: string;
+  /** What was run on this heap, newest first. */
+  history: Run[];
+  /** The results of closed tabs, by id. */
+  closed: Record<string, Tab>;
+  /** The tabs shown, oldest first, and where Back and Forward are in it. */
+  visits: string[];
+  at: number;
+  facts?: HeapFacts;
+  /** Column widths the user set, by column name. */
+  widths: Record<string, number>;
+  reset: (heap: unknown) => void;
+  /** Ask what the overview shows, once for each heap. */
+  load: () => Promise<void>;
+  /** Every run on selected rows has a tab of its own. Gives why a run failed. */
+  open: (command: string | string[], from?: From) => Promise<string | undefined>;
+  /** Show a query of the history, running it only if its result is gone. */
+  reopen: (run: Run) => Promise<string | undefined>;
+  /** Show a tab's query grouped another way, in the tab's place. */
+  regroup: (id: string, flag: string | undefined) => void;
+  /** Drop the tab of a run that gave nothing, and go back to the tab before. */
+  discard: (id: string) => void;
+  activate: (id: string) => void;
+  /** Back (-1) or forward (1) through the tabs shown that are still open. */
+  go: (step: 1 | -1) => void;
+  close: (id: string) => void;
+  select: (id: string, selected: Selected[]) => void;
+  changeTable: (resultId: string, change: (table: Table) => Table) => void;
+  /** Sort and filter anew. `column` is the box that says why it cannot be done. */
+  arrange: (id: string, arrange: Arrange, column: string) => Promise<void>;
+  resize: (column: string, width: number) => void;
+};
+
+export function runningTab(tabs: Tab[]): Tab | undefined {
+  return tabs.find((tab) => tab.status === "running");
+}
+
+/** Where Back (-1) or Forward (1) goes: an index into `visits`. */
+export function visitAt(
+  { visits, at, tabs, activeId }: Pick<WorkbenchState, "visits" | "at" | "tabs" | "activeId">,
+  step: 1 | -1,
+): number | undefined {
+  for (let next = at + step; next >= 0 && next < visits.length; next += step) {
+    const id = visits[next]!;
+    if (id !== activeId && (id === OVERVIEW || tabs.some((tab) => tab.id === id))) return next;
+  }
+  return undefined;
+}
+
+function release(resultId: string) {
+  // The host has dropped it already when the heap is gone.
+  void queryBridge()?.closeQueryResult(resultId).catch(() => undefined);
+}
+
+/** How a run that gave no result ended. */
+function outcome(error: unknown): Pick<Tab, "status" | "error"> {
+  const cancelled =
+    isOperationCancelledError(error) ||
+    useInvestigationStore.getState().activeOperation?.status === "cancelling";
+  return cancelled ? { status: "cancelled" } : { status: "failed", error: message(error) };
+}
+
+/** Only the last sort or filter asked of a result counts. */
+const asked = new Map<string, number>();
+
+let runs = 0;
+
+const TITLE_CHARS = 48;
+
+/** The query, then what it ran on: class names without their packages. */
+function titleOf([query, ...args]: string[], from?: From): string {
+  const on = from ? [from.subject] : [];
+  const words = args.map((word) => {
+    const grouping = groupingOf(word);
+    if (grouping) return `by ${grouping.label.toLowerCase()}`;
+    return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
+  });
+  const title = [sentenceCase(query!), ...on, ...words].join(" ");
+  return title.length > TITLE_CHARS ? `${title.slice(0, TITLE_CHARS)}…` : title;
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
+  const update = (id: string, change: Partial<Tab>) =>
+    set({ tabs: get().tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) });
+
+  const show = (id: string) => {
+    const { activeId, visits, at } = get();
+    if (id === activeId) return;
+    set({ activeId: id, visits: [...visits.slice(0, at + 1), id], at: at + 1 });
+  };
+
+  const fresh = () => ({
+    tabs: [overview()],
+    activeId: OVERVIEW,
+    history: [],
+    closed: {},
+    visits: [OVERVIEW],
+    at: 0,
+  });
+
+  return {
+    heap: undefined,
+    ...fresh(),
+    widths: {},
+    reset: (heap) => {
+      if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined });
+    },
+    load: async () => {
+      const bridge = queryBridge();
+      const { heap, tabs } = get();
+      const first = tabs[0]!;
+      if (!bridge || first.status !== "waiting") return;
+      const tab: Tab = { ...first, status: "running" };
+      set({ tabs: [tab, ...tabs.slice(1)] });
+      const wanted = () => get().heap === heap && get().tabs.includes(tab);
+      try {
+        const told = await bridge.runQuery(["heap_dump_overview"]);
+        release(told.resultId);
+        if (!wanted()) return;
+        const { cells } = told.rows[0]!;
+        set({ facts: Object.fromEntries(told.columns.map((column, at) => [column.name, cells[at]!])) });
+        const biggest = await bridge.runQuery(["biggest_objects"]);
+        if (!wanted()) {
+          release(biggest.resultId);
+          return;
+        }
+        update(OVERVIEW, { status: "done", table: newTable(biggest) });
+      } catch (error) {
+        if (!wanted()) return;
+        update(OVERVIEW, outcome(error));
+      }
+    },
+    open: (command, from) => {
+      const words = typeof command === "string" ? [command] : command;
+      const line = words.join(" ");
+      const id = from ? `${line} ${(runs += 1)}` : line;
+      return get().reopen({ id, title: titleOf(words, from), command: words, from });
+    },
+    reopen: async (run) => {
+      const { id, title, command, from } = run;
+      const bridge = queryBridge();
+      const { heap, tabs, closed, history } = get();
+      const open = tabs.find((tab) => tab.id === id);
+      if (open && (open.status === "done" || open.status === "running")) {
+        show(id);
+        return;
+      }
+      const latest = [run, ...history.filter((other) => other.id !== id)];
+      const kept = closed[id];
+      if (kept) {
+        const { [id]: _, ...rest } = closed;
+        set({ tabs: [...tabs, kept], closed: rest, history: latest });
+        show(id);
+        return;
+      }
+      // One query at a time: the progress and Cancel belong to one operation.
+      if (!bridge || runningTab(tabs)) return;
+      const tab: Tab = { id, title, status: "running", selected: [] };
+      set({
+        tabs: open ? tabs.map((other) => (other.id === id ? tab : other)) : [...tabs, tab],
+        history: latest,
+      });
+      show(id);
+      // The tab may be closed, or the heap replaced, before the answer comes.
+      const wanted = () => get().heap === heap && get().tabs.includes(tab);
+      try {
+        const page = await bridge.runQuery(command, from && { resultId: from.resultId, rows: from.rows });
+        if (!wanted()) {
+          release(page.resultId);
+          return;
+        }
+        update(id, { status: "done", table: newTable(page) });
+      } catch (error) {
+        if (!wanted()) return;
+        const ended = outcome(error);
+        update(id, ended);
+        return ended.error;
+      }
+    },
+    regroup: (id, flag) => {
+      const run = get().history.find((other) => other.id === id);
+      if (!run) return;
+      const command = run.command.filter((word) => !groupingOf(word));
+      if (flag) command.push(flag);
+      // Runs on selected rows are numbered; the number stays with the tab.
+      const number = run.from ? ` ${id.slice(id.lastIndexOf(" ") + 1)}` : "";
+      const next = `${command.join(" ")}${number}`;
+      if (next === id) return;
+      const at = get().tabs.findIndex((tab) => tab.id === id);
+      void get().reopen({ id: next, title: titleOf(command, run.from), command, from: run.from });
+      const tabs = get().tabs.slice();
+      const moved = tabs.findIndex((tab) => tab.id === next);
+      if (moved < 0) return;
+      tabs.splice(at, 0, ...tabs.splice(moved, 1));
+      set({ tabs });
+      get().close(id);
+    },
+    discard: (id) => {
+      const { visits, at, tabs } = get();
+      const before = visits[at - 1];
+      get().close(id);
+      set({ history: get().history.filter((run) => run.id !== id) });
+      if (before === OVERVIEW || tabs.some((tab) => tab.id === before && tab.id !== id)) {
+        set({ activeId: before!, visits: visits.slice(0, at), at: at - 1 });
+      }
+    },
+    activate: show,
+    go: (step) => {
+      const at = visitAt(get(), step);
+      if (at !== undefined) set({ at, activeId: get().visits[at]! });
+    },
+    close: (id) => {
+      const { tabs, activeId, closed } = get();
+      const at = tabs.findIndex((tab) => tab.id === id);
+      if (at < 0 || id === OVERVIEW) return;
+      const tab = tabs[at]!;
+      const { table } = tab;
+      const keep = table !== undefined && table.allRows <= KEEP_ROWS;
+      const rest = tabs.filter((tab) => tab.id !== id);
+      set({
+        tabs: rest,
+        activeId: activeId === id ? (rest[at]?.id ?? rest[at - 1]?.id ?? OVERVIEW) : activeId,
+        closed: keep ? { ...closed, [id]: tab } : closed,
+      });
+      if (table && !keep) release(table.resultId);
+    },
+    select: (id, selected) => update(id, { selected }),
+    changeTable: (resultId, change) =>
+      set({
+        tabs: get().tabs.map((tab) =>
+          tab.table?.resultId === resultId ? { ...tab, table: change(tab.table) } : tab,
+        ),
+      }),
+    arrange: async (id, arrange, column) => {
+      const table = get().tabs.find((tab) => tab.id === id)?.table;
+      const bridge = queryBridge();
+      if (!table || !bridge) return;
+      const turn = (asked.get(table.resultId) ?? 0) + 1;
+      asked.set(table.resultId, turn);
+      const last = () => asked.get(table.resultId) === turn;
+      try {
+        const page = await bridge.getQueryRows(rowsInput(table, arrange, [], 0, CHUNK));
+        if (last()) get().changeTable(table.resultId, (now) => rearranged(now, arrange, page));
+      } catch (error) {
+        if (!last()) return;
+        const filterError = { column, message: message(error) };
+        get().changeTable(table.resultId, (now) => ({ ...now, filterError }));
+      }
+    },
+    resize: (column, width) => set({ widths: { ...get().widths, [column]: Math.max(48, width) } }),
+  };
+});

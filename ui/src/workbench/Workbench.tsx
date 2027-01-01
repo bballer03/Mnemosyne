@@ -1,0 +1,449 @@
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "./workbench.css";
+
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+
+import { getRememberedDesktopHeapSource } from "../features/artifact-loader/desktop-heap-session";
+import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
+import { DesktopOpenHeapMenuHandler } from "../features/investigation/DesktopOpenHeapMenuHandler";
+import { useInvestigationStore } from "../features/investigation/investigation-store";
+import { cancelOperation } from "../host/tauri-bridge";
+import { count, NOT_AVAILABLE, size } from "./format";
+import { Inspector, useInspector } from "./Inspector";
+import { queryBridge, type QueryInfo } from "./query-client";
+import { ResultTable } from "./ResultTable";
+import { Menu, type At } from "./Menu";
+import { ArgumentDialog, Palette, type Asked } from "./Palette";
+import { RowMenu } from "./RowMenu";
+import { HistogramBar, isHistogram } from "./Histogram";
+import { Overview } from "./Overview";
+import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
+import { TREE_FIRST } from "./table";
+
+/** Objects and shallow size of the selected rows. A row without a count is one object. */
+function selectionTotals(tab: Tab): { objects: number; shallow: number } {
+  const { columns } = tab.table!;
+  const grouped = columns.some((column) => column.name === "objects");
+  const keys = new Set(tab.selected.map((row) => row.key));
+  // A group counts the rows under it, so those are not counted again.
+  const counted = tab.selected.filter(
+    (row) => !grouped || !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
+  );
+  const sum = (name: string, without: number) => {
+    const at = columns.findIndex((column) => column.name === name);
+    return counted.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
+  };
+  return { objects: sum("objects", 1), shallow: sum("shallow_size", 0) };
+}
+
+function selectionSummary(tab: Tab): string {
+  const { objects, shallow } = selectionTotals(tab);
+  return `${count(tab.selected.length)} selected · ${count(objects)} objects · ${size(shallow)} shallow`;
+}
+
+/** What the selected rows are called in the title of a result. */
+function subject(tab: Tab): string {
+  if (tab.selected.length > 1) return `${count(tab.selected.length)} rows`;
+  const at = Math.max(0, tab.table!.columns.findIndex((column) => column.name === "class"));
+  const name = String(tab.selected[0]!.cells[at]);
+  const array = name.indexOf("[");
+  return name.slice(name.lastIndexOf(".", array < 0 ? name.length : array) + 1);
+}
+
+/** The selected rows of a result, as a query takes them. */
+function selectedRows(tab: Tab | undefined) {
+  if (!tab?.table || tab.selected.length === 0) return undefined;
+  const from: From = {
+    resultId: tab.table.resultId,
+    rows: tab.selected.map((row) => row.path),
+    subject: subject(tab),
+  };
+  // One row is named in full where the field of a dialog has the room.
+  const column = tab.table.columns.findIndex((other) => other.name === "class");
+  const named = tab.selected.length === 1 && column >= 0 ? String(tab.selected[0]!.cells[column]) : from.subject;
+  return { from, named, rows: tab.selected.length, objects: selectionTotals(tab).objects };
+}
+
+async function cancelRunning() {
+  const store = useInvestigationStore.getState();
+  const active = store.activeOperation;
+  if (!active || !store.requestOperationCancellation(active)) return;
+  try {
+    const result = await cancelOperation(active.operationId);
+    if (!result.accepted) useInvestigationStore.getState().rejectOperationCancellation(active);
+  } catch {
+    useInvestigationStore.getState().rejectOperationCancellation(active);
+  }
+}
+
+function RunningStatus() {
+  const operation = useInvestigationStore((state) => state.activeOperation);
+  const tab = useWorkbenchStore((state) => runningTab(state.tabs));
+  if (!tab) return null;
+
+  const percent =
+    operation && !operation.indeterminate && operation.total
+      ? ` ${Math.round(((operation.completed ?? 0) * 100) / operation.total)}%`
+      : "";
+  return (
+    <span className="wb-running">
+      {operation?.status === "cancelling" ? "Cancelling" : "Running"} {tab.title}
+      {percent}
+      <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancelRunning()}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
+/** The registry, from which the menu, the palette and the dialog are built. */
+function useQueries(ready: boolean) {
+  const [queries, setQueries] = useState<QueryInfo[]>([]);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!ready) return;
+    queryBridge()
+      ?.listQueries()
+      .then(setQueries)
+      .catch((reason) => setError(String(reason)));
+  }, [ready]);
+  return { queries, error };
+}
+
+/** Back, forward, and the list of what was run. */
+function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => void }) {
+  const history = useWorkbenchStore((state) => state.history);
+  const tabs = useWorkbenchStore((state) => state.tabs);
+  const closed = useWorkbenchStore((state) => state.closed);
+  const back = useWorkbenchStore((state) => visitAt(state, -1) !== undefined);
+  const forward = useWorkbenchStore((state) => visitAt(state, 1) !== undefined);
+  const { go, reopen } = useWorkbenchStore.getState();
+  const busy = runningTab(tabs) !== undefined;
+
+  return (
+    <div className="wb-history">
+      <button type="button" aria-label="Back" title="Back (Alt Left)" disabled={!back} onClick={() => go(-1)}>
+        ←
+      </button>
+      <button type="button" aria-label="Forward" title="Forward (Alt Right)" disabled={!forward} onClick={() => go(1)}>
+        →
+      </button>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={at !== undefined}
+        disabled={history.length === 0}
+        // The menu closes on a press outside it, which this button is not.
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          const { left, bottom } = event.currentTarget.getBoundingClientRect();
+          onOpenChange(at ? undefined : { x: left, y: bottom + 2 });
+        }}
+      >
+        History
+      </button>
+      {at ? (
+        <Menu at={at} label="History" onClose={() => onOpenChange(undefined)}>
+          {history.map((run) => {
+            const open = tabs.some((tab) => tab.id === run.id);
+            const kept = open || run.id in closed;
+            return (
+              <button
+                key={run.id}
+                type="button"
+                role="menuitem"
+                // A result that is gone is computed again, one query at a time.
+                disabled={!kept && busy}
+                onClick={() => {
+                  onOpenChange(undefined);
+                  void reopen(run);
+                }}
+              >
+                {run.title}
+                {open ? null : <span className="wb-muted">{kept ? "closed" : "runs again"}</span>}
+              </button>
+            );
+          })}
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
+type ResultProps = {
+  tab: Tab;
+  /** Set for a histogram: the used heap its rows are parts of. */
+  histogram?: { heap: number | undefined };
+  onMenu: (at: At) => void;
+  onQuery: (query: string) => void;
+};
+
+function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
+  if (tab.status === "running") return <p className="wb-message">Running…</p>;
+  if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
+  if (tab.status === "failed") {
+    return (
+      <p className="wb-message wb-bad" role="alert">
+        {tab.error}
+      </p>
+    );
+  }
+  return (
+    <ResultTable
+      key={tab.table!.resultId}
+      tab={tab}
+      onMenu={onMenu}
+      onQuery={onQuery}
+      share={histogram && { of: "shallow_size", whole: histogram.heap }}
+      defaultSort={histogram && { column: "shallow_size", descending: true }}
+      unfiltered={histogram && ["class"]}
+    />
+  );
+}
+
+export function Workbench() {
+  const artifact = useArtifactStore((state) => state.artifact);
+  const artifactName = useArtifactStore((state) => state.artifactName);
+  const tabs = useWorkbenchStore((state) => state.tabs);
+  const activeId = useWorkbenchStore((state) => state.activeId);
+  const heap = useWorkbenchStore((state) => state.facts);
+  const { activate, close, open, reset, load } = useWorkbenchStore.getState();
+  const inspector = useInspector();
+  // Open, with what was typed and why it failed where an address led nowhere.
+  const [palette, setPalette] = useState<boolean | { text: string; error: string }>(false);
+  const [asked, setAsked] = useState<Asked>();
+  const closed = useWorkbenchStore((state) => state.closed);
+  const recent = useWorkbenchStore((state) => state.history);
+  const [history, setHistory] = useState<At>();
+  const ready = Boolean(artifact) && queryBridge() !== undefined;
+  const tab = tabs.find((other) => other.id === activeId);
+  const { queries, error } = useQueries(ready);
+  // The row menu belongs to the tab it was opened on.
+  const [rowMenu, setRowMenu] = useState<At & { id: string }>();
+  const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
+  const busy = runningTab(tabs) !== undefined;
+  const histogram = isHistogram(recent.find((run) => run.id === activeId));
+
+  useEffect(() => {
+    reset(artifact);
+    if (ready) void load();
+  }, [artifact, ready, reset, load]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const key = event.key.toLowerCase();
+      // A browser keeps Ctrl W for itself, so Alt W closes a tab there.
+      if ((event.ctrlKey || event.altKey) && key === "w") {
+        event.preventDefault();
+        const id = useWorkbenchStore.getState().activeId;
+        close(id);
+      } else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();
+        useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
+      } else if (event.ctrlKey && key === "f") {
+        const filter = document.querySelector<HTMLInputElement>(".wb-class-filter input, .wb-table thead input");
+        if (!filter) return;
+        event.preventDefault();
+        filter.focus();
+        filter.select();
+      } else if (event.ctrlKey && key === "k") {
+        event.preventDefault();
+        setAsked(undefined);
+        setPalette((value) => !value);
+      } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        const { tabs, activeId } = useWorkbenchStore.getState();
+        if (!tabs.find((other) => other.id === activeId)?.selected.length) return;
+        event.preventDefault();
+        const row = document.querySelector('.wb-table tr[aria-selected="true"]') ?? document.querySelector(".wb-result")!;
+        const { left, bottom } = row.getBoundingClientRect();
+        setRowMenu({ x: left + 48, y: bottom, id: activeId });
+      } else if (event.key === "Escape") {
+        // With nothing open over the page, it stops the running query.
+        if (!document.querySelector(".wb-over, .wb-menu")) void cancelRunning();
+        setPalette(false);
+        setAsked(undefined);
+        setRowMenu(undefined);
+        setHistory(undefined);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+
+  function runOnSelection(name: string) {
+    const { tabs, activeId } = useWorkbenchStore.getState();
+    const from = selectedRows(tabs.find((other) => other.id === activeId));
+    const query = queries.find((other) => other.name === name);
+    if (from && from.objects > 0 && query && query.objects !== "none") void open(name, from.from);
+  }
+
+  /** Run `command`; one that fails leaves no tab. Gives why it failed. */
+  async function tried(command: string[], from?: From) {
+    const before = new Set(useWorkbenchStore.getState().tabs.map((tab) => tab.id));
+    const error = await open(command, from);
+    if (error === undefined) return;
+    const failed = useWorkbenchStore.getState().tabs.find((tab) => tab.status === "failed" && !before.has(tab.id));
+    if (failed) useWorkbenchStore.getState().discard(failed.id);
+    return error;
+  }
+
+  async function openAddress(address: string) {
+    const error = await tried(["list_objects", address]);
+    if (error !== undefined) setPalette({ text: address, error });
+  }
+
+  /** A run from the dialog that fails leaves no tab, and asks again. */
+  async function runAsked(command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) {
+    const request = asked!;
+    setAsked(undefined);
+    const error = await tried(command, from);
+    if (error !== undefined) setAsked({ ...request, values, error });
+  }
+
+  if (!ready) {
+    return (
+      <div className="wb">
+        <DesktopOpenHeapMenuHandler />
+        <p className="wb-message">
+          No heap is open. <Link to="/">Open a heap dump</Link>
+        </p>
+      </div>
+    );
+  }
+
+  // The overview draws its table its own way.
+  const table = tab?.id === OVERVIEW ? undefined : tab?.table;
+  const top = table?.levels[""];
+  // A tree lists only some of its rows until asked for more.
+  const listed = table?.tree ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
+  return (
+    <div className="wb">
+      <DesktopOpenHeapMenuHandler />
+      <header>
+        <strong>Mnemosyne</strong>
+        <span className="wb-mono">{getRememberedDesktopHeapSource()?.displayName ?? artifactName}</span>
+        <span className="wb-muted">
+          {heap
+            ? `${size(Number(heap.used_heap))} heap · ${count(Number(heap.objects))} objects · ${count(Number(heap.classes))} classes`
+            : `Heap size and counts ${NOT_AVAILABLE}`}
+        </span>
+        <button type="button" className="wb-search" aria-haspopup="dialog" onClick={() => setPalette(true)}>
+          <span>Run a query</span>
+          <span className="wb-mono">Ctrl K</span>
+        </button>
+        <Link to="/assistant" className="wb-button">
+          Ask AI
+        </Link>
+        <Link to="/dashboard" className="wb-muted">
+          Old views
+        </Link>
+      </header>
+      <nav className="wb-tabs" role="tablist" aria-label="Results">
+        {tabs.map(({ id, title }) => (
+          <div key={id} className="wb-tab" data-active={id === activeId || undefined}>
+            <button type="button" role="tab" aria-selected={id === activeId} onClick={() => activate(id)}>
+              {title}
+            </button>
+            {id === OVERVIEW ? null : (
+              <button type="button" className="wb-close" aria-label={`Close ${title}`} onClick={() => close(id)}>
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+        <button type="button" className="wb-new" aria-label="New query tab" onClick={() => setPalette(true)}>
+          +
+        </button>
+      </nav>
+      <div className="wb-body">
+        <main>
+          <div className="wb-toolbar">
+            <History at={history} onOpenChange={setHistory} />
+            {tab && histogram ? (
+              <HistogramBar tab={tab} command={histogram} busy={busy} />
+            ) : (
+              <span className="wb-muted">{tab?.title}</span>
+            )}
+            {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
+            <button
+              type="button"
+              className={table ? undefined : "wb-end"}
+              aria-pressed={inspector.open}
+              onClick={inspector.toggle}
+            >
+              Inspector
+            </button>
+          </div>
+          <div className="wb-result">
+            {tab?.id === OVERVIEW ? (
+              <Overview tab={tab} heap={heap} busy={busy} onMenu={openRowMenu} onQuery={runOnSelection} />
+            ) : tab ? (
+              <Result
+                tab={tab}
+                histogram={histogram && { heap: heap && Number(heap.used_heap) }}
+                onMenu={openRowMenu}
+                onQuery={runOnSelection}
+              />
+            ) : null}
+          </div>
+        </main>
+        {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
+      </div>
+      <footer>
+        {table ? (
+          <span>
+            {count(listed!)} of {count(table.allRows)} rows
+          </span>
+        ) : null}
+        {tab?.table && tab.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab)}</span> : null}
+        {table?.note ? <span>{table.note}</span> : null}
+        <RunningStatus />
+      </footer>
+      {rowMenu && tab && rowMenu.id === tab.id && tab.table && tab.selected.length > 0 ? (
+        <RowMenu
+          at={rowMenu}
+          // A query that needs objects is offered only when the rows stand for one.
+          queries={queries.filter(
+            (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
+          )}
+          busy={busy}
+          onRun={(query) => void open(query, selectedRows(tab)!.from)}
+          onClose={() => setRowMenu(undefined)}
+        />
+      ) : null}
+      {palette ? (
+        <Palette
+          queries={queries}
+          error={error}
+          initial={typeof palette === "object" ? palette : undefined}
+          busy={busy}
+          selection={selectedRows(tab)}
+          histogram={(tabs.find((other) => other.id === "histogram") ?? closed["histogram"])?.table?.resultId}
+          recent={recent.slice(0, 3)}
+          onRun={(command, from) => void open(command, from)}
+          onArguments={(query, from) => {
+            const { named, objects } = (from && selectedRows(tab)) || {};
+            setAsked({ query, from, named, objects });
+          }}
+          onAddress={(address) => void openAddress(address)}
+          onReopen={(run) => void useWorkbenchStore.getState().reopen(run)}
+          onClose={() => setPalette(false)}
+        />
+      ) : null}
+      {asked ? (
+        <ArgumentDialog
+          key={asked.query.name}
+          asked={asked}
+          busy={busy}
+          onRun={(command, from, values) => void runAsked(command, from, values)}
+          onClose={() => setAsked(undefined)}
+        />
+      ) : null}
+    </div>
+  );
+}
