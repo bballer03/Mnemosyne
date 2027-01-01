@@ -9,8 +9,8 @@ export type QueryInfo = {
   category: string;
   help: string;
   objects: "none" | "optional" | "required" | "one";
-  /** The on/off arguments. */
-  flags: { name: string; help: string }[];
+  /** The arguments. One with a `default` takes a value; the others are on or off. */
+  flags: { name: string; help: string; default?: string | null }[];
 };
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];
@@ -47,16 +47,24 @@ export type QueryPage = {
   tree: boolean;
   /** The rows are objects that open to their references. */
   objects?: boolean;
+  /** What a second set of a row is called, where rows have two. */
+  otherSet?: string | null;
   /** The rows of the level that pass the filters. */
   totalRows: number;
   /** Sums over those rows, of the columns that can be summed. */
   totals: Record<string, number>;
   rows: QueryRow[];
   note: string | null;
+  /** What a result of `path2gc` holds. */
+  paths?: PathsFound;
 };
 
+/** `more`: there is at least one path more. */
+export type PathsFound = { count: number; more: boolean; excluding: boolean };
+
 /** Rows of an earlier result, each by its path of row ids. */
-export type SelectedRows = { resultId: string; rows: number[][] };
+/** `dominated`: the rows' second sets, called `otherSet`. */
+export type SelectedRows = { resultId: string; rows: number[][]; dominated?: boolean };
 
 export type RowsInput = {
   resultId: string;

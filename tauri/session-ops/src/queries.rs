@@ -13,8 +13,8 @@ use std::{
 
 use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::query::{
-    run_query_on, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, QueryTable,
-    Retained, Row, QUERIES,
+    run_query_on, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, PathsFound,
+    QueryTable, Retained, Row, QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -155,6 +155,9 @@ pub struct SelectedRows {
     pub result_id: String,
     /// The path of each row.
     pub rows: Vec<Vec<usize>>,
+    /// The rows' second sets: see [`QueryRows::other_set`].
+    #[serde(default)]
+    pub dominated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,6 +197,8 @@ pub struct QueryRows {
     pub tree: bool,
     /// The rows are objects that open to their references.
     pub objects: bool,
+    /// What a second set of a row is called, where rows have two.
+    pub other_set: Option<&'static str>,
     /// The rows of the level, of which `rows` are some.
     pub total_rows: usize,
     pub totals: Map<String, Value>,
@@ -202,6 +207,9 @@ pub struct QueryRows {
     pub more: Option<Value>,
     /// What the dump holds that the answer leaves out.
     pub note: Option<String>,
+    /// How many paths to GC roots a `path2gc` result holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paths: Option<PathsFound>,
 }
 
 #[derive(Debug, Serialize)]
@@ -250,8 +258,15 @@ pub fn list_queries() -> Value {
                 "flags": query
                     .flags
                     .iter()
-                    .filter(|flag| flag.value == FlagValue::Switch)
-                    .map(|flag| json!({ "name": flag.name, "help": flag.help }))
+                    .filter_map(|flag| {
+                        let default = match flag.value {
+                            FlagValue::Switch => None,
+                            FlagValue::Text(default) => Some(default),
+                            // The page has no input for `-name=value`.
+                            FlagValue::Number | FlagValue::Pattern => return None,
+                        };
+                        Some(json!({ "name": flag.name, "help": flag.help, "default": default }))
+                    })
                     .collect::<Vec<_>>(),
                 "columns": query.columns,
                 "tree": query.has_levels(),
@@ -303,7 +318,7 @@ impl QueryResult {
             Some(from) => {
                 let source = store.get(&from.result_id)?;
                 let mut source = source.lock().map_err(|_| STORE_ERROR)?;
-                Some(source.objects(&from.rows, graph, dominator)?)
+                Some(source.objects(&from.rows, from.dominated, graph, dominator)?)
             }
             None => None,
         };
@@ -417,12 +432,13 @@ impl QueryResult {
             .map(|&id| (id, table.row(id as usize, graph, dominator)))
             .collect();
         let rows: Vec<&Row> = shown.iter().map(|(_, row)| row.as_ref()).collect();
-        let mut about = table.about(&rows, graph).into_iter();
+        let mut about = table.about(&rows, graph, dominator).into_iter();
         Ok(QueryRows {
             result_id: id.to_string(),
             columns: table.columns,
             tree: table.tree,
             objects: table.walks_references(),
+            other_set: table.other_set(),
             total_rows: order.len(),
             totals: total(order),
             rows: shown
@@ -442,6 +458,7 @@ impl QueryResult {
                 .collect(),
             more,
             note: graph.heap_note(),
+            paths: table.paths,
         })
     }
 
@@ -547,6 +564,7 @@ impl QueryResult {
     fn objects(
         &mut self,
         paths: &[Vec<usize>],
+        dominated: bool,
         graph: &ObjectGraph,
         dominator: &DominatorTree,
     ) -> Result<ObjectSet, String> {
@@ -558,7 +576,8 @@ impl QueryResult {
                 self.level(above).row(path[above.len()], graph, dominator)
             })
             .collect();
-        Ok(self.base.objects_of(graph, rows.iter().map(Cow::as_ref)))
+        self.base
+            .set_of(graph, rows.iter().map(Cow::as_ref), dominated)
     }
 
     pub(crate) fn selection(
@@ -572,14 +591,14 @@ impl QueryResult {
             let above = &path[..path.len() - 1];
             let one = self
                 .level(above)
-                .selection(graph, dominator, path[above.len()] + 1)?;
+                .selection(graph, dominator, path[above.len()] + 1, false)?;
             return Ok(QuerySelection {
                 objects: one.objects,
                 description: one.description,
                 oql: one.oql,
             });
         }
-        let objects = self.objects(paths, graph, dominator)?;
+        let objects = self.objects(paths, false, graph, dominator)?;
         Ok(QuerySelection {
             objects: objects.numbers().len(),
             description: format!("{} selected rows", paths.len()),
@@ -785,7 +804,7 @@ mod tests {
         )
         .unwrap();
         let histogram_table = run_query(&words(&["histogram"]), &graph, &dominator).unwrap();
-        let opened = open_row(&histogram_table, 1, &graph, &dominator).unwrap();
+        let opened = open_row(&histogram_table, 1, false, &graph, &dominator).unwrap();
         assert_eq!(cells(&listed), expected(&opened, &graph, &dominator));
 
         let one = call(
@@ -794,7 +813,7 @@ mod tests {
             json!({ "input": { "resultId": histogram["resultId"], "rows": [[0]] } }),
         )
         .unwrap();
-        let selection = histogram_table.selection(&graph, &dominator, 1).unwrap();
+        let selection = histogram_table.selection(&graph, &dominator, 1, false).unwrap();
         assert_eq!(one["objects"], selection.objects);
         assert_eq!(one["description"], selection.description);
 

@@ -25,6 +25,7 @@ use super::inspect;
 use super::links::{self, About};
 use super::loaders::{self, Explorer};
 use super::overview;
+use super::paths::{self, Exclude, PathTree};
 use super::reference_leak::{self, Merged};
 use super::threads;
 
@@ -86,7 +87,7 @@ pub(super) const fn column(name: &'static str, kind: ColumnKind, total: bool) ->
     Column { name, kind, total }
 }
 
-/// An on/off argument.
+/// An argument of a query.
 pub struct FlagSpec {
     pub name: &'static str,
     pub help: &'static str,
@@ -103,6 +104,9 @@ pub enum FlagValue {
     Number,
     /// A pattern, as `-name=TEXT`.
     Pattern,
+    /// The next argument, as `-name value`, and it may be given again. Holds
+    /// what it is when left out.
+    Text(&'static str),
 }
 
 /// An argument that is on or off.
@@ -140,13 +144,18 @@ const INCLUDE_LOADED_INSTANCES: &str = "include_loaded_instances";
 const RETAINED: &str = "retained";
 const INBOUND: &str = "inbound";
 const MIN_RETAINED_SIZE: &str = "min_retained_size";
+const BY_CLASS: &str = "by_class";
 const BY_SUPERCLASS: &str = "by_superclass";
 const BY_CLASS_LOADER: &str = "by_class_loader";
 const BY_PACKAGE: &str = "by_package";
-const BY_CLASS: &str = "by_class";
 
-/// The flags that say what rows are grouped by.
-const GROUPINGS: [&str; 4] = [BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE, BY_CLASS];
+const EXCLUDES: &str = "excludes";
+const NUMBER_OF_PATHS: &str = "numberOfPaths";
+const PATH2GC: &str = "path2gc";
+/// The dominators `immediate_dominators` looks past unless told otherwise.
+const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
+/// The flags that make a histogram or a dominator tree a tree of groups.
+const GROUPINGS: [&str; 4] = [BY_CLASS, BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
 
 /// What the bootstrap loader, which is no object, is called.
 const BOOTSTRAP: &str = "<bootstrap>";
@@ -483,12 +492,42 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: histogram,
     },
     QuerySpec {
-        name: "dominator_tree",
+        name: IMMEDIATE_DOMINATORS,
+        category: "Dominators",
+        help: "Count by class the objects that directly keep a set of objects",
+        flags: IMMEDIATE_FLAGS,
+        objects: Objects::Required,
+        columns: IMMEDIATE_COLUMNS,
+        tree: false,
+        rows: dominator_tree,
+    },
+    QuerySpec {
+        name: DOMINATOR_TREE,
         category: "Dominators",
         help: "List the objects no other object dominates, largest retained first",
-        flags: &[],
+        flags: DOMINATOR_FLAGS,
         objects: Objects::None,
         columns: TREE_COLUMNS,
+        tree: true,
+        rows: dominator_tree,
+    },
+    QuerySpec {
+        name: SHOW_DOMINATOR_TREE,
+        category: "Dominators",
+        help: "Show the dominator tree under the objects of a set that none of the set dominates",
+        flags: DOMINATOR_FLAGS,
+        objects: Objects::Required,
+        columns: TREE_COLUMNS,
+        tree: true,
+        rows: dominator_tree,
+    },
+    QuerySpec {
+        name: PATH2GC,
+        category: "Paths",
+        help: "Show why an object is alive: the shortest paths from it to GC roots",
+        flags: PATH_FLAGS,
+        objects: Objects::One,
+        columns: PATH_COLUMNS,
         tree: true,
         rows: dominator_tree,
     },
@@ -627,17 +666,85 @@ const LEAK_COLUMNS: &[Column] = &[
     column("accumulation_share", ColumnKind::Share, false),
 ];
 
+const DOMINATOR_TREE: &str = "dominator_tree";
+const SHOW_DOMINATOR_TREE: &str = "show_dominator_tree";
+
 const UNKNOWN: &str = "<unknown>";
+
+const IMMEDIATE_DOMINATORS: &str = "immediate_dominators";
+
+/// The row of the objects that no other object dominates.
+const ROOT: &str = "<ROOT>";
+
+const IMMEDIATE_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: SKIP,
+    value: FlagValue::Text(SKIPPED_BY_DEFAULT),
+    help: "look past dominators whose class matches this pattern; empty skips none",
+}];
+
+const PATH_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: EXCLUDES,
+        value: FlagValue::Text(paths::DEFAULT_EXCLUDES),
+        help: "references not to follow, as class:field,field; a class stands for its \
+               subclasses too, and without fields for all of its references; empty \
+               leaves out none",
+    },
+    FlagSpec {
+        name: NUMBER_OF_PATHS,
+        value: FlagValue::Text("30"),
+        help: "how many paths to find at most, shortest first",
+    },
+];
+
+/// A path's rows are not parts of one whole, so they have no totals.
+const PATH_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, false),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
+const IMMEDIATE_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("dominated_objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("dominated_shallow_size", ColumnKind::Bytes, true),
+];
+
+const DOMINATOR_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: BY_CLASS,
+        value: FlagValue::Switch,
+        help: "group the objects by class, and what they dominate likewise",
+    },
+    FlagSpec {
+        name: BY_CLASS_LOADER,
+        value: FlagValue::Switch,
+        help: "class loaders, then their classes, then the objects",
+    },
+    FlagSpec {
+        name: BY_PACKAGE,
+        value: FlagValue::Switch,
+        help: "packages, then their classes, then the objects",
+    },
+];
+
+/// A grouped dominator tree: a group has no address and counts its objects.
+const GROUPED_TREE_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+];
 
 /// The `class` cell of the row of a class object.
 fn class_object_name(class: &ClassInfo) -> String {
     format!("class {}", class.name.as_deref().unwrap_or(UNKNOWN))
 }
-
-/// The places of [`LIST_COLUMNS`].
-const ADDRESS: usize = 0;
-const CLASS: usize = 1;
-const SHALLOW: usize = 2;
 
 /// The retained sizes of any set of objects overlap, so they have no total.
 const LIST_COLUMNS: &[Column] = &[
@@ -693,8 +800,57 @@ pub(super) enum RowOf {
     /// when asked for, so a long path is no deep structure.
     Paths(Arc<Merged>, Arc<Vec<u32>>),
     Members(Arc<Members>),
+    Dominators(Arc<Dominators>),
+    Keepers(Arc<Keepers>),
+    /// A place in the paths to GC roots.
+    Path(Arc<PathTree>, usize),
     /// A class loader, by its place among them all.
     Loader(Arc<Explorer>, usize),
+}
+
+/// A row of `immediate_dominators`: dominators of one class and the members of
+/// the set they dominate.
+#[derive(Debug)]
+pub(super) struct Keepers {
+    /// `None` for the row of the objects nothing dominates.
+    class: Option<ClassId>,
+    /// Numbers, ascending.
+    dominators: Vec<u32>,
+    dominated: Vec<u32>,
+}
+
+/// A group of a dominator tree.
+#[derive(Debug)]
+pub(super) struct Dominators {
+    what: String,
+    under: Under,
+}
+
+/// What is under a group of a dominator tree.
+#[derive(Debug)]
+enum Under {
+    /// These are the group's objects. The rows group by class what they
+    /// dominate.
+    ByClass(Vec<u32>),
+    /// The rows are the group's objects, these, largest retained first.
+    Objects(Vec<u32>),
+    /// The groups it holds.
+    Groups(Vec<Row>),
+}
+
+impl Dominators {
+    fn add_to(&self, numbers: &mut Vec<u32>) {
+        match &self.under {
+            Under::ByClass(own) | Under::Objects(own) => numbers.extend(own),
+            Under::Groups(rows) => {
+                for row in rows {
+                    if let RowOf::Dominators(group) = &row.of {
+                        group.add_to(numbers);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A row of `object_info` that opens to more of them.
@@ -758,7 +914,10 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Paths(..)
             | RowOf::Members(_)
             | RowOf::Loader(..)
-            | RowOf::Local(_) => {}
+            | RowOf::Local(_)
+            | RowOf::Dominators(_)
+            | RowOf::Keepers(_)
+            | RowOf::Path(..) => {}
         }
     }
     classes
@@ -854,6 +1013,12 @@ impl Row {
             RowOf::Section(section) => only(&section.set.0),
             RowOf::Paths(_, nodes) => only(nodes),
             RowOf::Loader(explorer, at) => explorer.object(*at).map(address),
+            RowOf::Dominators(group) => match &group.under {
+                Under::ByClass(own) | Under::Objects(own) => only(own),
+                Under::Groups(_) => None,
+            },
+            RowOf::Keepers(row) => row.class.filter(|&id| snapshot.number_of(id).is_some()),
+            RowOf::Path(tree, at) => Some(address(tree.nodes[*at].number)),
             RowOf::Group(_) | RowOf::Heading(_) | RowOf::Value(None) => None,
         }
     }
@@ -884,6 +1049,14 @@ pub struct QueryTable {
     input: Option<ObjectSet>,
     /// Set for an object list: its rows open to the objects they reference.
     walk: Option<Walk>,
+    /// Set for a level of objects of a dominator tree: the number of the
+    /// object that dominates them, where one object does.
+    dominated: Option<Option<u32>>,
+    /// Set for a level of paths to GC roots: the number of the object it is
+    /// under, `None` at the top.
+    referrers_of: Option<Option<u32>>,
+    /// How many paths to GC roots the result holds.
+    pub paths: Option<paths::PathsFound>,
 }
 
 /// How the rows of an object list open.
@@ -1108,6 +1281,7 @@ impl Ordered {
     /// Whether the filters keep the row of the object with a number.
     fn object_filter<'a, S: Snapshot>(
         &'a self,
+        columns: &'static [Column],
         source: &Source<'a, S>,
     ) -> impl Fn(u32) -> bool + 'a {
         let snapshot = source.snapshot;
@@ -1115,7 +1289,7 @@ impl Ordered {
         let classes = self
             .filters
             .iter()
-            .find(|&&(at, _)| at == CLASS)
+            .find(|&&(at, _)| columns[at].name == "class")
             .map(|(_, filter)| {
                 let names = source.class_names();
                 let matches = |name: &String| filter.keeps(&CellValue::Str(name.clone()));
@@ -1124,16 +1298,23 @@ impl Ordered {
             });
         let ids = snapshot.object_ids();
         let retained = source.dominator.retained_sizes_by_number();
+        let heap = source.dominator.retained_size(VIRTUAL_ROOT_ID);
         move |number| {
             let whole = |value: u64| CellValue::Int(value as i64);
-            self.filters.iter().all(|(at, filter)| match *at {
-                ADDRESS => filter.keeps(&CellValue::Id(ids.0[number as usize])),
-                CLASS => classes
-                    .as_ref()
-                    .is_some_and(|(names, kept)| kept[names.of(snapshot, number)]),
-                SHALLOW => filter.keeps(&whole(snapshot.shallow_size(number))),
-                _ => filter.keeps(&whole(retained[number as usize])),
-            })
+            self.filters
+                .iter()
+                .all(|(at, filter)| match columns[*at].name {
+                    "address" => filter.keeps(&CellValue::Id(ids.0[number as usize])),
+                    "class" => classes
+                        .as_ref()
+                        .is_some_and(|(names, kept)| kept[names.of(snapshot, number)]),
+                    "objects" => filter.keeps(&CellValue::Int(1)),
+                    "shallow_size" => filter.keeps(&whole(snapshot.shallow_size(number))),
+                    "retained_share" => {
+                        filter.keeps(&CellValue::Share(retained[number as usize], heap))
+                    }
+                    _ => filter.keeps(&whole(retained[number as usize])),
+                })
         }
     }
 
@@ -1141,6 +1322,7 @@ impl Ordered {
     /// sorts their rows.
     fn sort_objects<S: Snapshot>(
         &self,
+        columns: &'static [Column],
         source: &Source<S>,
         items: &mut [u32],
         number: impl Fn(u32) -> u32,
@@ -1150,13 +1332,15 @@ impl Ordered {
         };
         let snapshot = source.snapshot;
         let down = |value: u64| if descending { !value } else { value };
-        match at {
-            ADDRESS => {
+        match columns[at].name {
+            // Every object is one object.
+            "objects" => {}
+            "address" => {
                 let ids = snapshot.object_ids();
                 // As text, so it is reversed below; the numbers sort the same.
                 sort_by_key(items, |item| ids.0[number(item) as usize]);
             }
-            CLASS => {
+            "class" => {
                 let names = source.class_names();
                 let mut sorted: Vec<(String, usize)> = names
                     .names
@@ -1175,7 +1359,7 @@ impl Ordered {
                 }
                 sort_by_key(items, |item| ranks[names.of(snapshot, number(item))]);
             }
-            SHALLOW => sort_by_key(items, |item| down(snapshot.shallow_size(number(item)))),
+            "shallow_size" => sort_by_key(items, |item| down(snapshot.shallow_size(number(item)))),
             _ => {
                 let retained = source.dominator.retained_sizes_by_number();
                 sort_by_key(items, |item| down(retained[number(item) as usize]));
@@ -1289,6 +1473,9 @@ impl QueryTable {
             body,
             input,
             walk: None,
+            dominated: None,
+            referrers_of: None,
+            paths: None,
         }
     }
 
@@ -1299,18 +1486,47 @@ impl QueryTable {
 
     /// What is said of each of `rows`, rows of this object list, besides its
     /// cells. Empty for any other table.
-    pub fn about(&self, rows: &[&Row], snapshot: &impl Snapshot) -> Vec<About> {
-        let Some(walk) = self.walk else {
-            return Vec::new();
+    pub fn about(
+        &self,
+        rows: &[&Row],
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Vec<About> {
+        let (parent, inbound) = match (self.walk, self.dominated, self.referrers_of) {
+            (Some(walk), ..) => (walk.parent, walk.inbound),
+            (None, Some(parent), _) => (parent, false),
+            (None, None, Some(under)) => (under, true),
+            (None, None, None) => return Vec::new(),
         };
         let numbers: Vec<u32> = rows
             .iter()
             .filter_map(|row| match row.of {
                 RowOf::Object(number) => Some(number),
+                RowOf::Path(ref tree, at) => Some(tree.nodes[at].number),
                 _ => None,
             })
             .collect();
-        links::about(snapshot, walk.parent, walk.inbound, &numbers)
+        let mut about = links::about(snapshot, parent, inbound, &numbers);
+        // A row of a dominator tree opens to what it dominates, and a group's
+        // row is no object.
+        if self.dominated.is_some() {
+            let ids = snapshot.object_ids().0;
+            for (about, &number) in about.iter_mut().zip(&numbers) {
+                about.children = dominator.dominated_by(ids[number as usize]).len();
+            }
+        }
+        // A row of a path opens to the next steps of the paths through it.
+        for (about, row) in about.iter_mut().zip(rows) {
+            if let RowOf::Path(tree, at) = &row.of {
+                about.children = tree.nodes[*at].next.len();
+            }
+        }
+        about
+    }
+
+    /// Whether this is a result of `path2gc` or a level of one.
+    pub fn is_paths(&self) -> bool {
+        self.paths.is_some()
     }
 
     /// How many rows the table has.
@@ -1338,8 +1554,7 @@ impl QueryTable {
             Body::Objects(objects) => {
                 let number = objects[at];
                 let source = Source::new(snapshot, dominator);
-                let id = snapshot.object_ids().0[number as usize];
-                Cow::Owned(source.object_row(number, id))
+                Cow::Owned(source.row_under(self.columns, number))
             }
             &Body::Elements(number, _) => Cow::Owned(inspect::element_row(snapshot, number, at)),
         }
@@ -1409,14 +1624,16 @@ impl QueryTable {
                             _ => None,
                         })
                         .sum(),
+                    // Each row is one object.
+                    Body::Objects(_) if column.name == "objects" => places.clone().count() as i64,
                     Body::Objects(objects) => {
                         let retained = dominator.retained_sizes_by_number();
                         places
                             .clone()
                             .map(|place| {
                                 let number = objects[place];
-                                (match at {
-                                    SHALLOW => snapshot.shallow_size(number),
+                                (match column.name {
+                                    "shallow_size" => snapshot.shallow_size(number),
                                     _ => retained[number as usize],
                                 }) as i64
                             })
@@ -1452,10 +1669,10 @@ impl QueryTable {
             }
             Body::Objects(objects) => {
                 if !ordering.filters.is_empty() {
-                    let keeps = ordering.object_filter(&source);
+                    let keeps = ordering.object_filter(self.columns, &source);
                     objects.retain(|&number| !stop_asked() && keeps(number));
                 }
-                ordering.sort_objects(&source, objects, |number| number);
+                ordering.sort_objects(self.columns, &source, objects, |number| number);
             }
         }
         Ok(())
@@ -1490,10 +1707,10 @@ impl QueryTable {
                 let mut order: Vec<u32> = if ordering.filters.is_empty() {
                     places.collect()
                 } else {
-                    let keeps = ordering.object_filter(&source);
+                    let keeps = ordering.object_filter(self.columns, &source);
                     places.filter(|&at| keeps(objects[at as usize])).collect()
                 };
-                ordering.sort_objects(&source, &mut order, |at| objects[at as usize]);
+                ordering.sort_objects(self.columns, &source, &mut order, |at| objects[at as usize]);
                 order
             }
         })
@@ -1649,12 +1866,48 @@ impl QueryTable {
                 self.input.clone(),
             ));
         }
+        let objects = |numbers: Vec<u32>, parent: Option<u32>| {
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Objects(numbers),
+                self.input.clone(),
+            );
+            level.dominated = Some(parent);
+            level
+        };
+        if let RowOf::Path(tree, at) = &row.of {
+            let rows = tree.nodes[*at]
+                .next
+                .iter()
+                .map(|&next| source.path_row(tree, next))
+                .collect();
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Made(rows),
+                self.input.clone(),
+            );
+            level.referrers_of = Some(Some(tree.nodes[*at].number));
+            level.paths = self.paths;
+            return Ok(level);
+        }
         let rows = match &row.of {
             RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
             RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
-                source.dominator_level(snapshot.object_ids().0[parent as usize])
+                return Ok(objects(source.dominated(parent).collect(), Some(parent)));
             }
+            RowOf::Dominators(group) => match &group.under {
+                Under::Objects(own) => return Ok(objects(own.clone(), None)),
+                Under::Groups(rows) => rows.clone(),
+                Under::ByClass(own) => {
+                    let under = own.iter().flat_map(|&number| source.dominated(number));
+                    source.dominators_by_class(under)
+                }
+            },
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Node(_, rows) => rows.to_vec(),
             RowOf::Section(section) => section.rows.clone(),
@@ -1671,7 +1924,7 @@ impl QueryTable {
                 let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
                 source.by_class(&set, above.inbound, Some(above))
             }
-            RowOf::Class(_) => Vec::new(),
+            RowOf::Class(_) | RowOf::Keepers(_) | RowOf::Path(..) => Vec::new(),
             RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
@@ -1696,12 +1949,17 @@ impl QueryTable {
                 let inbound = self.walk.is_some_and(|walk| walk.inbound);
                 links::any(snapshot, number, inbound)
             }
-            RowOf::Object(number) if self.tree => {
-                let id = snapshot.object_ids().0[*number as usize];
-                dominator.dominated_by(id).len() > 0
-            }
-            &RowOf::Local(number) => links::any(snapshot, number, false),
+            RowOf::Object(number) if self.tree => source_dominates(snapshot, dominator, *number),
             RowOf::Group(group) => !group.rows.is_empty(),
+            RowOf::Path(tree, at) => !tree.nodes[*at].next.is_empty(),
+            RowOf::Dominators(group) => match &group.under {
+                Under::ByClass(own) => own
+                    .iter()
+                    .any(|&number| source_dominates(snapshot, dominator, number)),
+                Under::Objects(own) => !own.is_empty(),
+                Under::Groups(rows) => !rows.is_empty(),
+            },
+            &RowOf::Local(number) => links::any(snapshot, number, false),
             RowOf::Node(_, rows) => !rows.is_empty(),
             RowOf::Section(section) => !section.rows.is_empty(),
             RowOf::Paths(merged, nodes) => merged.has_rows_under(nodes),
@@ -1725,12 +1983,34 @@ impl QueryTable {
         snapshot: &impl Snapshot,
         dominator: &DominatorTree,
         number: usize,
+        dominated: bool,
     ) -> Result<Selection, String> {
         let row = row_at(self, number, snapshot, dominator)?;
         let row = row.as_ref();
-        let objects = self.objects(snapshot, row).0.len();
+        let objects = self.set_of(snapshot, [row], dominated)?.0.len();
         let (description, oql) = match &row.of {
+            RowOf::Keepers(keepers) => {
+                let name = |id| snapshot.class_name(id).unwrap_or(UNKNOWN);
+                let what = match (keepers.class, dominated) {
+                    (Some(class), false) => {
+                        format!(
+                            "instances of {} that directly dominate the query's objects",
+                            name(class)
+                        )
+                    }
+                    (Some(class), true) => {
+                        format!(
+                            "the query's objects dominated by instances of {}",
+                            name(class)
+                        )
+                    }
+                    (None, false) => "no object".to_string(),
+                    (None, true) => "the query's objects that nothing dominates".to_string(),
+                };
+                (what, None)
+            }
             RowOf::Group(group) => (group.what.clone(), None),
+            RowOf::Dominators(group) => (group.what.clone(), None),
             RowOf::Section(section) => (section.what.clone(), None),
             RowOf::Paths(..) => (
                 "objects on the paths to the leaking referents".to_string(),
@@ -1751,10 +2031,19 @@ impl QueryTable {
             }
             RowOf::Value(None) | RowOf::Heading(_) => ("no object".to_string(), None),
             RowOf::Loader(explorer, at) => (explorer.label(*at).to_string(), None),
-            &RowOf::Object(at)
-            | &RowOf::Node(at, _)
-            | &RowOf::Local(at)
-            | &RowOf::Value(Some(at)) => {
+            RowOf::Object(_)
+            | RowOf::Node(..)
+            | RowOf::Local(_)
+            | RowOf::Value(Some(_))
+            | RowOf::Path(..) => {
+                let at = match &row.of {
+                    &RowOf::Object(at)
+                    | &RowOf::Node(at, _)
+                    | &RowOf::Local(at)
+                    | &RowOf::Value(Some(at)) => at,
+                    RowOf::Path(tree, node) => tree.nodes[*node].number,
+                    _ => unreachable!("matched above"),
+                };
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -1803,6 +2092,33 @@ impl QueryTable {
         })
     }
 
+    /// What the second set of a row is called, where rows have two.
+    pub fn other_set(&self) -> Option<&'static str> {
+        (self.query == IMMEDIATE_DOMINATORS).then_some("Dominated objects")
+    }
+
+    /// [`Self::objects_of`] `rows`, or with `dominated` their second sets.
+    pub fn set_of<'a>(
+        &self,
+        snapshot: &impl Snapshot,
+        rows: impl IntoIterator<Item = &'a Row>,
+        dominated: bool,
+    ) -> Result<ObjectSet, String> {
+        if !dominated {
+            return Ok(self.objects_of(snapshot, rows));
+        }
+        let mut numbers = Vec::new();
+        for row in rows {
+            let RowOf::Keepers(keepers) = &row.of else {
+                return Err(format!(
+                    "only a row of {IMMEDIATE_DOMINATORS} has dominated objects"
+                ));
+            };
+            numbers.extend(&keepers.dominated);
+        }
+        Ok(ObjectSet::new(numbers))
+    }
+
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
         self.objects_of(snapshot, [row])
@@ -1826,6 +2142,9 @@ impl QueryTable {
                 RowOf::Section(section) => numbers.extend(&section.set.0),
                 RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
                 RowOf::Loader(explorer, at) => numbers.extend(explorer.object(*at)),
+                RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
+                RowOf::Dominators(group) => group.add_to(&mut numbers),
+                RowOf::Keepers(keepers) => numbers.extend(&keepers.dominators),
                 _ => classes.extend(classes_under(row)),
             }
         }
@@ -1838,6 +2157,11 @@ impl QueryTable {
         }
         ObjectSet::new(numbers)
     }
+}
+
+fn source_dominates(snapshot: &impl Snapshot, dominator: &DominatorTree, number: u32) -> bool {
+    let id = snapshot.object_ids().0[number as usize];
+    dominator.dominated_by(id).len() > 0
 }
 
 fn all_elements(snapshot: &impl Snapshot, number: u32, length: usize) -> Vec<Row> {
@@ -1900,15 +2224,18 @@ pub fn expand(
     Ok(table)
 }
 
-/// `list_objects` of what row `number` (from 1) of `table` stands for.
+/// `list_objects` of what row `number` (from 1) of `table` stands for, or with
+/// `dominated` of its second set.
 pub fn open_row(
     table: &QueryTable,
     number: usize,
+    dominated: bool,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
     let row = row_at(table, number, snapshot, dominator)?;
-    Ok(list_set(table.objects(snapshot, &row), snapshot, dominator))
+    let set = table.set_of(snapshot, [row.as_ref()], dominated)?;
+    Ok(list_set(set, snapshot, dominator))
 }
 
 /// Run `command`: a query name, then values and `-flag`s in any order. A value
@@ -1948,9 +2275,13 @@ pub fn run_query_on(
 
     let mut flags = HashSet::new();
     let mut values = Vec::new();
+    let mut skipped = SKIPPED_BY_DEFAULT;
+    let mut excludes = Vec::new();
+    let mut wanted = None;
     let mut threshold = None;
     let mut skip = None;
-    for argument in arguments {
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.strip_prefix('-') {
             Some(flag) => {
                 let (flag, number) = match flag.split_once('=') {
@@ -1981,6 +2312,19 @@ pub fn run_query_on(
                     }
                     (FlagValue::Pattern, None) => {
                         return Err(format!("-{flag} takes a pattern: -{flag}=TEXT"));
+                    }
+                    (FlagValue::Text(_), None) => {
+                        let value = arguments
+                            .next()
+                            .ok_or_else(|| format!("-{flag} needs a value"))?;
+                        match spec.name {
+                            SKIP => skipped = value,
+                            EXCLUDES => excludes.push(value.as_str()),
+                            _ => wanted = Some(value.as_str()),
+                        }
+                    }
+                    (FlagValue::Text(_), Some(_)) => {
+                        return Err(format!("-{flag} takes its value as the next argument"));
                     }
                 }
             }
@@ -2021,6 +2365,12 @@ pub fn run_query_on(
     if query.objects == Objects::One && input.as_ref().is_some_and(|set| set.0.len() != 1) {
         return Err(format!("query '{name}' needs exactly one object"));
     }
+    let keeper_skip = (query.name == IMMEDIATE_DOMINATORS)
+        .then(|| class_name_regex(skipped))
+        .transpose()?;
+    let path_options = (query.name == PATH2GC)
+        .then(|| path_options(&excludes, wanted))
+        .transpose()?;
     let source = Source {
         snapshot,
         dominator,
@@ -2028,6 +2378,7 @@ pub fn run_query_on(
         skip,
         part: groupings.first().copied(),
     };
+    let shows_tree = matches!(query.name, DOMINATOR_TREE | SHOW_DOMINATOR_TREE);
     let mut columns = query.columns;
     if query.name == TOP_CONSUMERS {
         columns = match source.part {
@@ -2072,19 +2423,52 @@ pub fn run_query_on(
             source.add_min_retained_sizes(rows, input.as_ref());
         }
     }
+    let mut dominated = None;
+    if shows_tree {
+        let top = match &input {
+            Some(set) => source.top_of(set),
+            None => source.top_dominators().collect(),
+        };
+        match groupings.first() {
+            None => {
+                body = Body::Objects(top);
+                dominated = Some(None);
+            }
+            Some(&grouping) => {
+                columns = GROUPED_TREE_COLUMNS;
+                body = Body::Made(source.group_dominators(top.into_iter(), grouping));
+            }
+        }
+    }
     if let (CLASS_REFERENCES, Some(set)) = (query.name, &input) {
         body = Body::Made(source.by_class(set, flags.contains(INBOUND), None));
     }
+    if let (Some(skip), Some(set)) = (&keeper_skip, &input) {
+        body = Body::Made(source.keepers(set, skip));
+    }
+    let mut found = None;
+    if let (Some((excludes, wanted)), Some(set)) = (&path_options, &input) {
+        let excluded = excluded_classes(snapshot, excludes);
+        let tree = paths::search(snapshot, set.0[0], &excluded, *wanted);
+        body = Body::Made(vec![source.path_row(&tree, 0)]);
+        found = Some(tree.found);
+    }
     // `top_consumers` makes its groups itself; only its packages are a tree.
+    // A dominator tree is grouped above.
     let tree = if query.name == TOP_CONSUMERS {
         source.part == Some(BY_PACKAGE)
-    } else if let (Some(&grouping), Body::Made(rows)) = (groupings.first(), &mut body) {
+    } else if let (Some(&grouping), false, Body::Made(rows)) =
+        (groupings.first(), shows_tree, &mut body)
+    {
         *rows = source.group(std::mem::take(rows), grouping);
         true
     } else {
-        query.tree
+        query.tree || !groupings.is_empty()
     };
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
+    table.dominated = dominated;
+    table.paths = found;
+    table.referrers_of = found.map(|_| None);
     if query.name == LIST_OBJECTS {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
@@ -2092,6 +2476,72 @@ pub fn run_query_on(
         });
     }
     Ok(table)
+}
+
+/// `-excludes` and `-numberOfPaths` as given, or what they are when left out.
+fn path_options(excludes: &[&str], wanted: Option<&str>) -> Result<(Vec<Exclude>, usize), String> {
+    let given = if excludes.is_empty() {
+        vec![paths::DEFAULT_EXCLUDES]
+    } else {
+        excludes.to_vec()
+    };
+    let excludes = given
+        .iter()
+        .flat_map(|value| value.split_whitespace())
+        .map(|entry| {
+            let (class, fields) = match entry.split_once(':') {
+                Some((class, fields)) => (class, Some(fields)),
+                None => (entry, None),
+            };
+            Ok(Exclude {
+                class: class_name_regex(class)?,
+                fields: fields.map(|fields| fields.split(',').map(str::to_string).collect()),
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let wanted = wanted.unwrap_or("30");
+    let wanted = wanted
+        .parse()
+        .ok()
+        .filter(|&paths| paths > 0)
+        .ok_or_else(|| format!("-{NUMBER_OF_PATHS} needs a number from 1, not '{wanted}'"))?;
+    Ok((excludes, wanted))
+}
+
+/// The fields left out for each class an entry names, or one of its
+/// superclasses; `None` leaves out all.
+fn excluded_classes<'a>(
+    snapshot: &impl Snapshot,
+    excludes: &'a [Exclude],
+) -> HashMap<u64, Option<HashSet<&'a str>>> {
+    let mut excluded: HashMap<u64, Option<HashSet<&str>>> = HashMap::new();
+    for exclude in excludes {
+        let named: HashSet<ClassId> = snapshot
+            .classes()
+            .filter(|class| {
+                let name = class.name.as_deref();
+                name.is_some_and(|name| exclude.class.is_match(name))
+            })
+            .map(|class| class.class_obj_id)
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        for class in snapshot.classes() {
+            if !named.contains(&class.class_obj_id) && !extends(snapshot, class, &named) {
+                continue;
+            }
+            let fields = excluded
+                .entry(class.class_obj_id)
+                .or_insert_with(|| Some(HashSet::new()));
+            match (&exclude.fields, fields) {
+                (Some(more), Some(fields)) => fields.extend(more.iter().map(String::as_str)),
+                (None, fields) => *fields = None,
+                (Some(_), None) => {}
+            }
+        }
+    }
+    excluded
 }
 
 fn object_set(
@@ -2222,7 +2672,6 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
 trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn list_objects(&self, input: &ObjectSet) -> Body;
-    fn dominator_tree(&self) -> Vec<Row>;
     fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn find_leaks(&self) -> Vec<Row>;
     fn big_drops(&self) -> Vec<Row>;
@@ -2267,8 +2716,9 @@ fn class_references(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(Vec::new())
 }
 
-fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
-    Body::Made(source.dominator_tree())
+/// The rows are made by [`run_query_on`], which knows the grouping.
+fn dominator_tree(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(Vec::new())
 }
 
 fn top_consumers(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
@@ -2427,7 +2877,104 @@ impl<'a, S: Snapshot> Source<'a, S> {
         rows
     }
 
+    /// The rows of `immediate_dominators`: for each member of `set` the nearest
+    /// dominator whose class `skip` does not match, grouped by that class.
+    fn keepers(&self, set: &ObjectSet, skip: &Regex) -> Vec<Row> {
+        const UNSEEN: u32 = u32::MAX;
+        let snapshot = self.snapshot;
+        let count = snapshot.object_ids().0.len();
+        // By node of the tree: node 0 is the root, node `i + 1` object `i`.
+        let mut parent = vec![UNSEEN; count + 1];
+        for node in 0..=count as u32 {
+            for &child in self.dominator.children(node) {
+                parent[child as usize] = node;
+            }
+        }
+        // By node: the nearest node from it upwards that is not skipped. Kept
+        // so that a long chain is walked once.
+        let mut kept = vec![UNSEEN; count + 1];
+        kept[0] = 0;
+        let mut skipped: HashMap<ClassId, bool> = HashMap::new();
+        let mut counted = vec![false; count];
+        let mut rows: HashMap<Option<ClassId>, (Vec<u32>, Vec<u32>)> = HashMap::new();
+        let mut chain = Vec::new();
+        let members = walk(OperationPhase::Analyzing, "objects", set.0.iter().copied());
+        for number in members {
+            let mut node = parent[number as usize + 1];
+            // No GC root leads to it.
+            if node == UNSEEN {
+                continue;
+            }
+            while kept[node as usize] == UNSEEN {
+                let class = snapshot.class_of(node - 1);
+                let skips = *skipped.entry(class).or_insert_with(|| {
+                    skip.is_match(snapshot.class_name(class).unwrap_or(UNKNOWN))
+                });
+                if !skips {
+                    break;
+                }
+                chain.push(node);
+                node = parent[node as usize];
+            }
+            let keeper = match kept[node as usize] {
+                UNSEEN => node,
+                keeper => keeper,
+            };
+            kept[node as usize] = keeper;
+            for node in chain.drain(..) {
+                kept[node as usize] = keeper;
+            }
+            let dominator = keeper.checked_sub(1);
+            let class = dominator.map(|number| snapshot.class_of(number));
+            let (dominators, dominated) = rows.entry(class).or_default();
+            dominated.push(number);
+            if let Some(number) = dominator {
+                if !std::mem::replace(&mut counted[number as usize], true) {
+                    dominators.push(number);
+                }
+            }
+        }
+
+        let shallow = |numbers: &[u32]| {
+            numbers
+                .iter()
+                .map(|&number| snapshot.shallow_size(number) as i64)
+                .sum::<i64>()
+        };
+        let mut rows: Vec<(i64, &str, Option<ClassId>, Row)> = rows
+            .into_iter()
+            .map(|(class, (mut dominators, dominated))| {
+                dominators.sort_unstable();
+                let name = class.map_or(ROOT, |id| snapshot.class_name(id).unwrap_or(UNKNOWN));
+                let size = shallow(&dominated);
+                let cells = vec![
+                    CellValue::Str(name.to_string()),
+                    // The root is counted as one dominator.
+                    CellValue::Int(class.map_or(1, |_| dominators.len() as i64)),
+                    CellValue::Int(dominated.len() as i64),
+                    CellValue::Int(shallow(&dominators)),
+                    CellValue::Int(size),
+                ];
+                let of = RowOf::Keepers(Arc::new(Keepers {
+                    class,
+                    dominators,
+                    dominated,
+                }));
+                (size, name, class, Row { cells, of })
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+        rows.into_iter().map(|row| row.3).collect()
+    }
+
     /// What the `class` cells of [`Self::object_row`] can say.
+    fn path_row(&self, tree: &Arc<PathTree>, at: usize) -> Row {
+        let number = tree.nodes[at].number;
+        let mut row = self.row_under(PATH_COLUMNS, number);
+        row.of = RowOf::Path(Arc::clone(tree), at);
+        row
+    }
+
     fn class_names(&self) -> ClassNames {
         let snapshot = self.snapshot;
         let mut names = vec![UNKNOWN.to_string()];
@@ -2618,25 +3165,242 @@ impl<S: Snapshot> Source<'_, S> {
         top
     }
 
-    /// The objects `parent` immediately dominates, as tree rows.
-    fn dominator_level(&self, parent: u64) -> Vec<Row> {
-        // The top level's retained sizes add up to the whole heap.
-        let heap: u64 = self
-            .dominator
-            .dominated_by(VIRTUAL_ROOT_ID)
-            .map(|id| self.dominator.retained_size(id))
-            .sum();
-        self.dominator
-            .dominated_by(parent)
-            .take_while(|_| !stop_asked())
-            .filter_map(|id| {
-                let mut row = self.object_row(self.snapshot.number_of(id)?, id);
-                let retained = self.dominator.retained_size(id);
-                row.cells.push(CellValue::Share(retained, heap));
-                Some(row)
-            })
-            .collect()
+    /// The row of one object under `columns`: a list's, or a dominator tree's.
+    fn row_under(&self, columns: &[Column], number: u32) -> Row {
+        let id = self.snapshot.object_ids().0[number as usize];
+        let mut row = self.object_row(number, id);
+        if columns
+            .iter()
+            .any(|column| column.kind == ColumnKind::Share)
+        {
+            let heap = self.dominator.retained_size(VIRTUAL_ROOT_ID);
+            let retained = self.dominator.retained_size(id);
+            row.cells.push(CellValue::Share(retained, heap));
+        }
+        if columns == GROUPED_TREE_COLUMNS {
+            row.cells.insert(2, CellValue::Int(1));
+        }
+        row
     }
+
+    /// The numbers of the objects no other object dominates, largest retained
+    /// first.
+    fn top_dominators(&self) -> impl Iterator<Item = u32> + '_ {
+        self.nodes(0)
+    }
+
+    /// The objects of `set` that no other object of it dominates, largest
+    /// retained first.
+    fn top_of(&self, set: &ObjectSet) -> Vec<u32> {
+        let mut member = vec![false; self.snapshot.object_ids().0.len()];
+        for &number in &set.0 {
+            member[number as usize] = true;
+        }
+        // Down the tree from its top, never below a member. Each object is
+        // seen once, however long the chains are.
+        let mut waiting: Vec<u32> = self.top_dominators().collect();
+        let mut top = Vec::new();
+        while let Some(number) = waiting.pop() {
+            if stop_asked() {
+                break;
+            }
+            if member[number as usize] {
+                top.push(number);
+            } else {
+                waiting.extend(self.dominated(number));
+            }
+        }
+        let sizes = self.dominator.retained_sizes_by_number();
+        top.sort_unstable_by_key(|&number| (std::cmp::Reverse(sizes[number as usize]), number));
+        top
+    }
+
+    /// The same of the objects the object `number` immediately dominates.
+    fn dominated(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        self.nodes(number + 1)
+    }
+
+    fn nodes(&self, node: u32) -> impl Iterator<Item = u32> + '_ {
+        let children = self.dominator.children(node).iter();
+        children
+            .take_while(|_| !stop_asked())
+            .map(|&child| child - 1)
+    }
+
+    /// The row over a group of a dominator tree.
+    fn dominators_row(&self, name: String, what: String, under: Under) -> Row {
+        let (mut objects, mut shallow, mut retained) = (0, 0, 0);
+        let mut add = |number: u32| {
+            objects += 1;
+            shallow += self.snapshot.shallow_size(number);
+            retained += self.dominator.retained_sizes_by_number()[number as usize];
+        };
+        match &under {
+            Under::ByClass(own) | Under::Objects(own) => own.iter().copied().for_each(add),
+            Under::Groups(rows) => {
+                let mut numbers = Vec::new();
+                for row in rows {
+                    if let RowOf::Dominators(group) = &row.of {
+                        group.add_to(&mut numbers);
+                    }
+                }
+                numbers.into_iter().for_each(&mut add);
+            }
+        }
+        let heap = self.dominator.retained_size(VIRTUAL_ROOT_ID);
+        Row {
+            cells: vec![
+                CellValue::Null,
+                CellValue::Str(name),
+                CellValue::Int(objects),
+                CellValue::Int(shallow as i64),
+                CellValue::Int(retained as i64),
+                CellValue::Share(retained, heap),
+            ],
+            of: RowOf::Dominators(Arc::new(Dominators { what, under })),
+        }
+    }
+
+    /// The top level of a dominator tree of `objects` grouped as `grouping`
+    /// names. `objects` are largest retained first.
+    fn group_dominators(&self, objects: impl Iterator<Item = u32>, grouping: &str) -> Vec<Row> {
+        match grouping {
+            BY_PACKAGE => {
+                let mut names: HashMap<&str, Vec<u32>> = HashMap::new();
+                for number in objects {
+                    // A class object is filed under the class it describes.
+                    let id = self.snapshot.object_ids().0[number as usize];
+                    let name = match self.snapshot.class(id) {
+                        Some(class) => class.name.as_deref(),
+                        None => self.snapshot.class_name(self.snapshot.class_of(number)),
+                    };
+                    names
+                        .entry(name.unwrap_or(UNKNOWN))
+                        .or_default()
+                        .push(number);
+                }
+                let classes = names.into_iter().map(|(name, own)| {
+                    let what = format!("objects and class objects of {name}");
+                    (
+                        name,
+                        self.dominators_row(name.to_string(), what, Under::Objects(own)),
+                    )
+                });
+                self.dominators_by_package(classes.collect(), 0)
+            }
+            BY_CLASS_LOADER => self.dominators_by_loader(objects),
+            _ => self.dominators_by_class(objects),
+        }
+    }
+
+    fn dominators_by_class(&self, objects: impl Iterator<Item = u32>) -> Vec<Row> {
+        let mut rows: Vec<Row> = self
+            .of_each_class(objects)
+            .into_iter()
+            .map(|(class, own)| {
+                let name = self.snapshot.class_name(class).unwrap_or(UNKNOWN);
+                let what = format!("instances of {name} in the dominator tree");
+                self.dominators_row(name.to_string(), what, Under::ByClass(own))
+            })
+            .collect();
+        largest_retained_first(&mut rows);
+        rows
+    }
+
+    fn of_each_class(&self, objects: impl Iterator<Item = u32>) -> HashMap<ClassId, Vec<u32>> {
+        let mut classes: HashMap<ClassId, Vec<u32>> = HashMap::new();
+        for number in objects {
+            let class = self.snapshot.class_of(number);
+            classes.entry(class).or_default().push(number);
+        }
+        classes
+    }
+
+    /// Loaders, their classes, and the objects. A class object counts for its
+    /// class's loader, a loader for itself, anything else for its class's.
+    fn dominators_by_loader(&self, objects: impl Iterator<Item = u32>) -> Vec<Row> {
+        let snapshot = self.snapshot;
+        let loader_classes: HashSet<ClassId> = snapshot
+            .classes()
+            .filter(|class| class.name.as_deref() == Some("java.lang.ClassLoader"))
+            .map(|class| class.class_obj_id)
+            .collect();
+        let mut is_loader: HashMap<ClassId, bool> = HashMap::new();
+        let mut loaders: HashMap<u64, Vec<u32>> = HashMap::new();
+        for number in objects {
+            let id = snapshot.object_ids().0[number as usize];
+            let loader = match snapshot.class(id) {
+                Some(class) => class.class_loader_id,
+                None => {
+                    let of = snapshot.class_of(number);
+                    let own = *is_loader.entry(of).or_insert_with(|| {
+                        loader_classes.contains(&of)
+                            || snapshot
+                                .class(of)
+                                .is_some_and(|class| extends(snapshot, class, &loader_classes))
+                    });
+                    match snapshot.class(of) {
+                        _ if own => id,
+                        Some(class) => class.class_loader_id,
+                        None => 0,
+                    }
+                }
+            };
+            loaders.entry(loader).or_default().push(number);
+        }
+        let mut rows: Vec<Row> = loaders
+            .into_iter()
+            .map(|(id, own)| {
+                let loader = loader_name(self.snapshot, id);
+                let mut classes: Vec<Row> = self
+                    .of_each_class(own.into_iter())
+                    .into_iter()
+                    .map(|(class, own)| {
+                        let name = snapshot.class_name(class).unwrap_or(UNKNOWN);
+                        let what = format!("instances of {name} under {loader}");
+                        self.dominators_row(name.to_string(), what, Under::Objects(own))
+                    })
+                    .collect();
+                largest_retained_first(&mut classes);
+                let what = format!("objects of the class loader {loader}");
+                self.dominators_row(loader, what, Under::Groups(classes))
+            })
+            .collect();
+        largest_retained_first(&mut rows);
+        rows
+    }
+
+    /// `classes`, by name, under the packages their names give from byte `from`.
+    fn dominators_by_package(&self, classes: Vec<(&str, Row)>, from: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut packages: HashMap<&str, Vec<(&str, Row)>> = HashMap::new();
+        for (name, row) in classes {
+            match name[from..].find('.') {
+                Some(dot) => packages
+                    .entry(&name[..from + dot])
+                    .or_default()
+                    .push((name, row)),
+                None => rows.push(row),
+            }
+        }
+        for (package, classes) in packages {
+            let below = self.dominators_by_package(classes, package.len() + 1);
+            let what = format!("objects of the classes in package {package}");
+            rows.push(self.dominators_row(package.to_string(), what, Under::Groups(below)));
+        }
+        largest_retained_first(&mut rows);
+        rows
+    }
+}
+
+/// Dominator tree groups in their order: largest retained first, then by name.
+fn largest_retained_first(rows: &mut [Row]) {
+    rows.sort_by(|a, b| {
+        number(&b.cells[4])
+            .partial_cmp(&number(&a.cells[4]))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| text(&a.cells[1]).cmp(&text(&b.cells[1])))
+    });
 }
 
 impl<S: Snapshot> Rows for Source<'_, S> {
@@ -2698,10 +3462,6 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 
     fn list_objects(&self, set: &ObjectSet) -> Body {
         Body::Objects(set.0.clone())
-    }
-
-    fn dominator_tree(&self) -> Vec<Row> {
-        self.dominator_level(VIRTUAL_ROOT_ID)
     }
 
     fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row> {

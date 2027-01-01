@@ -397,6 +397,10 @@ struct RunArgs {
     /// List the objects that row N (from 1) of the result stands for.
     #[arg(long, value_name = "N")]
     row: Option<usize>,
+    /// With --row on `immediate_dominators`: list the row's dominated objects,
+    /// not its dominators.
+    #[arg(long, requires = "row")]
+    dominated: bool,
     /// Show the level under a row of a tree: one row number (from 1) per
     /// level, such as `2,1`.
     #[arg(long, value_name = "N,N", value_delimiter = ',')]
@@ -1822,9 +1826,10 @@ fn run_help() -> String {
         ));
         for flag in query.flags {
             let value = match flag.value {
-                FlagValue::Switch => "",
-                FlagValue::Number => "=N",
-                FlagValue::Pattern => "=TEXT",
+                FlagValue::Switch => String::new(),
+                FlagValue::Number => "=N".to_string(),
+                FlagValue::Pattern => "=TEXT".to_string(),
+                FlagValue::Text(default) => format!(" <value> (default {default})"),
             };
             help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
         }
@@ -1869,10 +1874,11 @@ fn handle_run(args: RunArgs) -> Result<()> {
     if let Some(number) = args.row {
         selection = Some(
             table
-                .selection(&graph, &dominator, number)
+                .selection(&graph, &dominator, number, args.dominated)
                 .map_err(|err| anyhow::anyhow!(err))?,
         );
-        table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+        table = open_row(&table, number, args.dominated, &graph, &dominator)
+            .map_err(|err| anyhow::anyhow!(err))?;
     }
     finish_spinner(&pb, "Query complete.");
 
@@ -1891,13 +1897,32 @@ fn handle_run(args: RunArgs) -> Result<()> {
             escape_controls(selection.oql.as_deref().unwrap_or("not available"))
         );
     }
-    let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    let mut names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    if let Some(found) = table.paths {
+        println!("{} {}", bold_label("Paths:"), found.note());
+        names.extend(["field", "gc_roots"]);
+    }
     println!("{} {}", bold_label("Columns:"), names.join(", "));
     println!("{} {}", bold_label("Matched:"), table.len());
     let limit = args.limit.unwrap_or(usize::MAX);
     let page = table.page(args.offset, limit, &graph, &dominator);
-    for row in table.rows(page.rows, &graph, &dominator) {
-        println!("{}", format_query_row(&row.cells));
+    let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
+    // A row of a path also says how it is linked and whether it is a root.
+    let mut about = table.paths.map(|_| {
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        table.about(&rows, &graph, &dominator).into_iter()
+    });
+    for row in &shown {
+        let mut line = format_query_row(&row.cells);
+        if let Some(about) = about.as_mut().and_then(Iterator::next) {
+            let field = about.field.unwrap_or_default();
+            line = format!(
+                "{line} | {} | {}",
+                escape_controls(&field),
+                about.roots.join(", ")
+            );
+        }
+        println!("{line}");
     }
     if page.more > 0 {
         let totals: String = page

@@ -275,7 +275,9 @@ export function Inspector({
   const [link, setLink] = useState<string>();
   const links: Links = { selected: link, onSelect: setLink, onMenu, onOpen };
   // A row that stands for several objects says how many.
-  const objects = row && tab?.table ? row.cells[tab.table.columns.findIndex((c) => c.name === "objects")] : undefined;
+  const named = row && tab?.table ? row.cells[tab.table.columns.findIndex((c) => c.name === "objects")] : undefined;
+  // The row of what nothing dominates counts the root, which is no object.
+  const objects = tab?.table?.otherSet && row?.cells[0] === "<ROOT>" ? 0 : named;
 
   function byKey(event: KeyboardEvent) {
     if (event.key === "ArrowLeft") onResize(width + 20);

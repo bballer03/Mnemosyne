@@ -858,7 +858,9 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       await runQuery(page, "dominator_tree");
       await status.getByText(/^25 of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
       const top = cliRows(["--limit", "25", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
-      expect((await texts(page)).map((row) => row[0]!.replace(/^[▸▾]/, ""))).toEqual(top);
+      // The address is part of the "Object" column.
+      const objects = await data(page).locator("td:first-child").allTextContents();
+      expect(objects.map((object) => /@ (0x[0-9A-F]+)/.exec(object)?.[1])).toEqual(top);
       await page.getByRole("button", { name: "Open row" }).first().click();
       const below = cliRows(["--expand", "1", "--limit", "3", "dominator_tree"]).map((row) => row.split(" | ")[0]!);
       await page.locator('tbody tr[aria-level="2"]').first().waitFor();
@@ -1122,7 +1124,9 @@ test("the palette and the argument dialog run any query of the registry", async 
     await palette.waitFor();
     const listed = (await palette.getByRole("option").allInnerTexts()).map((text) => text.toLowerCase());
     for (const query of registry) {
-      expect(listed.some((line) => line.startsWith(query.name.replace(/_/g, " ")))).toBe(true);
+      // One query is listed by another name than its command's.
+      const label = query.name === "path2gc" ? "paths to gc roots" : query.name.replace(/_/g, " ");
+      expect(listed.some((line) => line.startsWith(label))).toBe(true);
     }
     await shot("");
     await page.keyboard.press("Escape");
@@ -1261,12 +1265,6 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     expect(copied[0]!.startsWith("Class")).toBe(true);
     expect(copied.slice(1).map((line) => line.split("\t")[0])).toEqual(classes.slice(1, 3));
     await shot("");
-
-    // A key whose query is not registered does nothing.
-    await press("g");
-    await press("d");
-    await press("t");
-    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
 
     // The row menu takes the keys and gives them back.
     await press("Shift+F10");
@@ -2120,6 +2118,461 @@ test("the inspector says what the selected object is, and its references take th
     await group.click();
     const counted = (await group.locator("td").nth(1).innerText()).trim();
     await inspector.getByText(`${counted} objects`, { exact: true }).waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the dominator tree shows what keeps objects alive, as objects or grouped", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open dominator tree" }).click({ timeout: 60_000 });
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    /** Name, address, objects and retained size of each row of a level, as the page writes them. */
+    const shown = (level: number) =>
+      page.locator(`tbody tr[aria-selected][aria-level="${level}"]`).evaluateAll((all) =>
+        all.map((row) => {
+          const object = row.querySelector(".wb-object")!;
+          const grouped = row.closest("table")!.querySelector('th[data-column="objects"]') !== null;
+          const cells = [...row.querySelectorAll("td")].map((cell) => cell.textContent!.trim());
+          return [
+            object.querySelector(".wb-class")!.getAttribute("title")!,
+            object.querySelector("i:not(.wb-class i):not(.wb-roots)")?.textContent?.slice(2) ?? "",
+            ...(grouped ? [cells[1]!] : []),
+            cells[grouped ? 3 : 2]!,
+          ];
+        }),
+      );
+    /** The same of the rows `run` prints. */
+    const told = (args: string[]) =>
+      cliRows(args).map((line) => {
+        const cells = line.split(" | ");
+        const grouped = cells.length === 6;
+        return [
+          cells[1]!,
+          cells[0] === "null" ? "" : cells[0]!,
+          ...(grouped ? [count(Number(cells[2]))] : []),
+          sizeCell(Number(cells[grouped ? 4 : 3])),
+        ];
+      });
+    const shows = async (level: number, expected: string[][]) => {
+      await page.waitForFunction(
+        ([level, name]) =>
+          document.querySelector(`tbody tr[aria-level="${level}"] .wb-class`)?.getAttribute("title") === name,
+        [level, expected[0]![0]!] as const,
+        { timeout: 30_000 },
+      );
+      expect((await shown(level)).slice(0, expected.length)).toEqual(expected);
+    };
+    const groups = page.getByRole("group", { name: "Show as" });
+    const group = (label: string) => groups.getByRole("button", { name: label, exact: true }).click();
+    const pressed = () => groups.locator('[aria-pressed="true"]').innerText();
+    const open = (row: number) => rows.nth(row).getByRole("button", { name: "Open row" }).click();
+
+    // Objects: what nothing else dominates, largest retained first.
+    await shows(1, told(["--limit", "8", "dominator_tree"]));
+    expect(await pressed()).toBe("Objects");
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("retained_size");
+    expect(await page.locator("th", { hasText: "Object" }).count()).toBe(1);
+
+    // A row under another starts with the field that holds it.
+    await open(0);
+    await shows(2, told(["--expand", "1", "--limit", "8", "dominator_tree"]));
+    const held = page.locator('tbody tr[aria-level="2"]').first();
+    const holder = await held.locator(".wb-field").innerText();
+    const child = (await shown(2))[0]![1]!;
+    const [top] = cliRows(["--limit", "1", "dominator_tree"]);
+    const referenced = cliRows(["--expand", "10", "object_info", top!.split(" | ")[0]!]);
+    expect(referenced.some((line) => line.startsWith(`${holder} |`) && line.includes(child))).toBe(true);
+    // Every row is one line high, whatever a string holds.
+    const heights = await rows.evaluateAll((all) => all.map((row) => row.getBoundingClientRect().height));
+    expect(new Set(heights).size).toBe(1);
+    await shot("");
+
+    // By class: the numbers of the spec, and what a class dominates by class.
+    await group("Class");
+    await shows(1, told(["--limit", "8", "dominator_tree", "-by_class"]));
+    expect((await shown(1))[0]).toEqual(["java.lang.Class", "", "825", sizeCell(3_825_808)]);
+    await open(0);
+    await shows(2, told(["--expand", "1", "--limit", "5", "dominator_tree", "-by_class"]));
+    await shot("-class");
+
+    // A group stands for its objects.
+    await rows.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^List objects$|outgoing/ }).first().click();
+    await page.waitForFunction(() => document.querySelector("footer")!.textContent!.includes("825"));
+    await page.getByRole("tab", { name: "Dominator tree by class" }).click();
+
+    // By class loader: loaders, then classes, then objects.
+    await group("Class loader");
+    await shows(1, told(["dominator_tree", "-by_class_loader"]));
+    expect(await rows.count()).toBe(4);
+    await open(1);
+    await shows(2, told(["--expand", "2", "--limit", "5", "dominator_tree", "-by_class_loader"]));
+    await open(2);
+    await shows(3, told(["--expand", "2,1", "--limit", "5", "dominator_tree", "-by_class_loader"]));
+    await shot("-loader");
+
+    // By package, with the filter of the toolbar.
+    await group("Package");
+    await shows(1, told(["--limit", "8", "dominator_tree", "-by_package"]));
+    await shot("-package");
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    await filter.fill("^java");
+    await filter.press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 2);
+    expect((await shown(1)).map((row) => row[0])).toEqual(["java", "javax"]);
+    await filter.fill("");
+    await filter.press("Enter");
+
+    // A grouping seen before is shown again without a new run.
+    const runs: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/run_query") && runs.push(sent.url()));
+    await group("Objects");
+    await shows(1, told(["--limit", "3", "dominator_tree"]));
+    expect(runs).toEqual([]);
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("selected objects open in the dominator tree, as objects or grouped", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    /** The retained size of each row in view, as the page writes it. */
+    const retained = (expected: string[]) =>
+      page.waitForFunction(
+        (expected) =>
+          expected.every((size, at) => {
+            const row = document.querySelectorAll('tbody tr[aria-selected][aria-level="1"]')[at];
+            return row && [...row.querySelectorAll("td")].some((cell) => cell.textContent!.trim() === size);
+          }),
+        expected,
+        { timeout: 30_000 },
+      );
+    const sizes = (args: string[], cell: number) =>
+      cliRows(args).map((line) => sizeCell(Number(line.split(" | ")[cell])));
+
+    // The key of the menu entry, on the row of a class.
+    await rows.filter({ has: page.locator('.wb-class[title="java.lang.String"]') }).click();
+    await page.keyboard.press("t");
+    const flat = sizes(["--limit", "5", "show_dominator_tree", "java.lang.String"], 3);
+    expect(flat.slice(0, 2)).toEqual([sizeCell(1_650_040), sizeCell(1_400_040)]);
+    await retained(flat);
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("retained_size");
+    // Rows open to what they dominate.
+    await rows.first().getByRole("button", { name: "Open row" }).click();
+    await page.locator('tbody tr[aria-level="2"]').first().waitFor({ timeout: 30_000 });
+    if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT) });
+
+    // Grouping keeps the same objects.
+    const groups = page.getByRole("group", { name: "Show as" });
+    await groups.getByRole("button", { name: "Class", exact: true }).click();
+    await retained(sizes(["show_dominator_tree", "-by_class", "java.lang.String"], 4));
+    expect(await rows.count()).toBe(1);
+    expect(await rows.first().innerText()).toContain(count(8238));
+    if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, "-class.png")) });
+    await groups.getByRole("button", { name: "Objects", exact: true }).click();
+    await retained(flat);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("immediate dominators count what directly keeps a set, and each row gives both of its sets", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const group = (name: string) => menu.getByRole("group", { name, exact: true });
+    const shot = async (name: string) => {
+      if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // D asks it of the selected row.
+    await row("java.lang.String").click();
+    await page.keyboard.press("d");
+    await status.getByText("2 of 2 rows").waitFor({ timeout: 30_000 });
+    expect(await tabs.last().innerText()).toBe("Immediate dominators String");
+    for (const line of cliRows(["immediate_dominators", "java.lang.String"])) {
+      const [name, ...numbers] = line.split(" | ");
+      const text = await row(name!).innerText();
+      expect(text).toContain(Number(numbers[1]).toLocaleString("en-US"));
+    }
+    await shot("-immediate");
+
+    // A row offers its dominators and what they dominate.
+    await row("DumpSet$OwnLoader").click({ button: "right" });
+    await menu.waitFor();
+    await shot("-immediate-menu");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-immediate-menu-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await group("Dominated objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+    await row("java.lang.String").waitFor();
+    await tabs.filter({ hasText: /^Immediate dominators/ }).click();
+    await row("DumpSet$OwnLoader").click({ button: "right" });
+    await group("Dominating objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await row("DumpSet$OwnLoader").and(page.locator("tr")).waitFor();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+
+    // What nothing dominates has no dominator to offer.
+    await tabs.filter({ hasText: /^Immediate dominators/ }).click();
+    await row("<ROOT>").click({ button: "right" });
+    await menu.waitFor();
+    await shot("-immediate-root");
+    expect(await group("Dominating objects").count()).toBe(0);
+    await group("Dominated objects").getByRole("menuitem", { name: "Histogram" }).click();
+    await status.getByText("1 of 1 rows").waitFor({ timeout: 30_000 });
+    await row("java.lang.String").getByText("8,237").waitFor();
+
+    // The dialog has the pattern, and an empty one skips nothing.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("immediate_dominators");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Immediate dominators" });
+    const skip = dialog.getByLabel("Skip");
+    expect(await skip.inputValue()).toBe("java\\..*|javax\\..*|com\\.sun\\..*|sun\\..*|jdk\\..*");
+    await dialog.getByLabel(/^Objects/).fill("byte[]");
+    await skip.fill("");
+    await shot("-immediate-arguments");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    const expected = cliRows(["immediate_dominators", "byte[]", "-skip", ""]).length;
+    await status.getByText(`${expected} of ${expected} rows`).waitFor({ timeout: 30_000 });
+    await row("java.lang.String").getByText("8,222").first().waitFor();
+    await shot("-immediate-all");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("paths to GC roots open from a row, and one more is found on request", async () => {
+  const { MNEMOSYNE_CLI, PATHS_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    // One object, by its address, and G on its row.
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("0xf0b8c598");
+    await page.keyboard.press("Enter");
+    await rows.filter({ hasText: "0xF0B8C598" }).waitFor({ timeout: 30_000 });
+    await rows.first().click();
+    await page.keyboard.press("g");
+    const bar = page.locator(".wb-paths");
+    await bar.getByText("1 path found · weak, soft and phantom references excluded").waitFor({ timeout: 30_000 });
+
+    /** Each row as the page has it: its level, link, address and kinds of root. */
+    const shown = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll("tbody tr[aria-selected]")].map((row) => [
+          Number(row.getAttribute("aria-level")) - 1,
+          row.querySelector(".wb-field")?.textContent?.replace(/ of$/, "") ?? "",
+          row.textContent!.match(/0x[0-9A-F]{8}/)![0],
+          row.querySelector(".wb-roots")?.textContent ?? "",
+        ]),
+      );
+    /** The same from `run`, opening every row that has rows under it. */
+    const expected = (paths: number) => {
+      const under = (path: number[]): (string | number)[][] => {
+        const opened = path.length ? ["--expand", path.join(",")] : [];
+        return cliRows([...opened, "path2gc", "0xf0b8c598", "-numberOfPaths", String(paths)]).flatMap((line, at) => {
+          const cells = line.split("|").map((cell) => cell.trim());
+          const row = [path.length, cells.at(-2)!.replace(/ of$/, ""), cells[0]!, cells.at(-1)!];
+          return [row, ...under([...path, at + 1])];
+        });
+      };
+      return under([]);
+    };
+    const one = expected(1);
+    expect(one.map((row) => row[1])).toEqual(["", "[220]", "elementData", "ROOTS", "appClass"]);
+    expect(await shown()).toEqual(one);
+    // The end of the path is selected.
+    const selected = page.locator('tbody tr[aria-selected="true"]');
+    expect(await selected.innerText()).toContain("0xFFEBBE70");
+    expect(await page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true }).innerText()).toStartWith("Paths to GC roots");
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT) });
+
+    await bar.getByRole("button", { name: "Find next path" }).click();
+    await bar.getByText(/^2 paths found · /).waitFor({ timeout: 30_000 });
+    const two = expected(2);
+    expect(two.map((row) => row[1]).slice(0, 6)).toEqual(["", "[220]", "elementData", "ROOTS", "appClass", "[0]"]);
+    await rows.nth(two.length - 1).waitFor();
+    // Nothing closed, and the end of the new path is selected.
+    expect(await shown()).toEqual(two);
+    expect(await selected.innerText()).toContain(String(two.at(-1)![2]));
+    expect(String(two.at(-1)![3])).not.toBe("");
+    // Every row is an object: its menu offers the queries.
+    await selected.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Paths to GC roots" }).waitFor();
+    await page.getByRole("menuitem", { name: /^List objects: outgoing/ }).waitFor();
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-menu.png")) });
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ colorScheme: "light" });
+    if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("paths to GC roots leave out the references that are chosen, and are searched again in place", async () => {
+  const { PATHS_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB) throw new Error("set DUMP and MNEMOSYNE_WEB");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("0xf0b8c598");
+    await page.keyboard.press("Enter");
+    await rows.filter({ hasText: "0xF0B8C598" }).waitFor({ timeout: 30_000 });
+    const shoot = async (name: string) => {
+      if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, `-${name}.png`)) });
+    };
+
+    // From the row's menu, by the keyboard: the submenu, then a choice.
+    await rows.first().click({ button: "right" });
+    const entry = page.getByRole("menuitem", { name: "Paths to GC roots" });
+    await entry.focus();
+    await page.keyboard.press("ArrowRight");
+    const choices = page.getByRole("menu", { name: "Paths to GC roots" });
+    await choices.waitFor();
+    expect(await choices.getByRole("menuitem").count()).toBe(10);
+    await shoot("choices");
+    await page.keyboard.press("ArrowLeft");
+    await choices.waitFor({ state: "hidden" });
+    await entry.click();
+    await choices.getByRole("menuitem", { name: "Exclude weak references", exact: true }).click();
+    const bar = page.locator(".wb-paths");
+    await bar.getByText("1 path found · weak references excluded").waitFor({ timeout: 30_000 });
+    const current = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
+    expect(await current.innerText()).toContain("(no weak)");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const open = await tabs.count();
+
+    // Changed in place: fields of one's own, which leave no path.
+    await bar.getByRole("button", { name: "change" }).click();
+    await page.getByRole("menuitem", { name: "Exclude custom fields…" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Excludes").fill("java.util.ArrayList:elementData");
+    await dialog.getByRole("button", { name: /^Run/ }).click();
+    const custom = page.locator(".wb-paths").last();
+    await custom.getByText("No path with these exclusions · excluding java.util.ArrayList:elementData").waitFor({ timeout: 30_000 });
+    expect(await tabs.count()).toBe(open);
+    expect(await current.innerText()).toContain("(custom excludes)");
+    // The object itself is the one row left.
+    expect(await rows.count()).toBe(1);
+    expect(await rows.first().innerText()).toContain("0xF0B8C598");
+    expect(await custom.getByRole("button", { name: "Find next path" }).isDisabled()).toBe(true);
+    await shoot("none");
+
+    // A choice of the footer takes the tab's place.
+    await custom.getByRole("button", { name: "change" }).click();
+    await page.getByRole("menuitem", { name: "With all references" }).click();
+    await custom.getByText("1 path found · all references followed").waitFor({ timeout: 30_000 });
+    expect(await tabs.count()).toBe(open);
+    expect(await current.innerText()).toContain("(all references)");
+    await shoot("all");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

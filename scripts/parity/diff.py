@@ -20,6 +20,7 @@ Exit status: 0 everything equal, 1 differences, 2 a tool failed.
 
 import argparse
 import csv
+from collections import Counter
 import fcntl
 import functools
 import gzip
@@ -550,6 +551,103 @@ def diff_paths(dump, classes):
     return rows + diff_flame_roots(dump, kinds)
 
 
+# The targets of `path2gc`: samples of these selects.
+PATH_TARGETS = ["java.lang.Thread", "java.lang.String", "byte[]", "char[]", "java.lang.Object",
+                "java.util.HashMap$Node", "INSTANCEOF java.lang.ClassLoader"]
+# MAT replaces its default exclusions with these; ours takes the same words.
+PATH_EXCLUDES = ["none.None:none",
+                 "java.util.HashMap$Node:value java.util.ArrayList:elementData",
+                 "java.util.HashMap java.lang.Thread:contextClassLoader,threadLocals"]
+# Our names for the kinds of GC root, as MAT shows them after an object.
+ROOT_SUFFIXES = {"system class": "System Class", "thread": "Thread", "JNI global": "JNI Global",
+                 "JNI local": "JNI Local", "Java frame": "Java Local", "unknown root": "Unknown",
+                 "busy monitor": "Busy Monitor", "thread block": "Thread Block",
+                 "native stack": "Native Stack", "unreachable": "Unreachable"}
+# Longer first paths are not opened level by level: each level is a run.
+PATH_LEVELS = 60
+
+
+def mat_path_rows(text):
+    """[(depth, address, field, root kinds)] of MAT's tree of paths."""
+    rows = []
+    for line in text.splitlines():
+        found = re.match(r"((?:[| ]  )*)([|']- )?(.*?)\s*\|\s*[\d,]+\s*\|", line)
+        if not found or not (at := re.search(r"^(.*?) @ (0x[0-9a-f]+)(.*)$", found[3])):
+            continue
+        words = at[1].split(" ")[:-1]
+        if words and words[-1] == "class":
+            words.pop()
+        kinds = {name for name in ROOT_SUFFIXES.values()
+                 if re.search(rf"(?:^|\s){name}(?:,|$)", at[3])}
+        rows.append((len(found[1]) // 3 + bool(found[2]), int(at[2], 16), " ".join(words), kinds))
+    return rows
+
+
+def our_path_rows(dump, target, options):
+    """The same of `run path2gc`: the object, and the rows under every row of
+    the first path. `None` if that path is too long to open."""
+    def level(path):
+        out = dump.parent / "query.txt"
+        opened = ["--expand", ",".join(["1"] * path)] if path else []
+        run([str(BIN), "run", str(dump), *KEEP_OURS, *opened, "path2gc", f"{target:#x}", *options],
+            out)
+        rows = []
+        for line in out.read_text().partition("Matched:")[2].splitlines()[1:]:
+            if line.startswith("0x"):
+                cells = [cell.strip() for cell in line.split("|")]
+                kinds = {ROOT_SUFFIXES[k] for k in cells[-1].split(", ") if k}
+                rows.append((path, int(cells[0], 16), cells[-2].removesuffix(" of"), kinds))
+        return rows
+
+    def under(path):
+        rows = level(path)
+        if not rows:
+            return []
+        if path == PATH_LEVELS:
+            raise OverflowError
+        return rows[:1] + under(path + 1) + rows[1:]
+
+    try:
+        return under(0)
+    except OverflowError:
+        return None
+
+
+def diff_path2gc(dump, classes):
+    """[(command, MAT, ours)]: `run path2gc` has the tree MAT shows: every object,
+    field name and kind of root along the first path, and what branches off it."""
+    targets = []
+    for name in PATH_TARGETS:
+        if name.split()[-1] in classes:
+            targets += [int(row[0]) for row in mat_sample(
+                dump, f'oql "SELECT s.@objectAddress FROM {name} s"', PATH_SAMPLE)]
+    cases = [(target, paths, None) for target in targets for paths in (1, 30)]
+    cases += [(target, 30, excludes) for target in targets[1::3] for excludes in PATH_EXCLUDES]
+    rows = []
+    for target, paths, excludes in cases:
+        # MAT reads `$` in a pattern as the end of the name; ours takes it as it is.
+        theirs = "" if excludes is None else " -excludes " + excludes.replace("$", "\\$")
+        command = f"path2gc {target:#x} -numberOfPaths {paths}{theirs}"
+        options = ["-numberOfPaths", str(paths)]
+        if excludes is not None:
+            options += ["-excludes", excludes]
+        actual = our_path_rows(dump, target, options)
+        if actual is None:
+            continue
+        expected = mat_path_rows(mat_page(dump, command))
+        # MAT names no kind of root for the object asked about, and ours does.
+        # What looks like one there can be the object's text, as in a thread
+        # named "Notification Thread".
+        expected, actual = ([(*row[:3], row[3] if row[0] else set()) for row in rows_of]
+                            for rows_of in (expected, actual))
+        if expected != actual:
+            differ = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
+                          min(len(expected), len(actual)))
+            rows.append((f"{command} (row {differ} of {len(expected)}/{len(actual)})",
+                         expected[differ:differ + 2], actual[differ:differ + 2]))
+    return rows
+
+
 def without_graph(report):
     """(report, missing): without a histogram Mnemosyne built no object graph,
     and what it lists as dominators are file records, not objects."""
@@ -1052,10 +1150,16 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         params["sort"] = sort
     if filters:
         params["filter"] = list(filters)
-    objects = [v for v in values if not v.startswith("-")]
+    objects, words = [], iter(values)
+    for v in words:
+        if v == "-skip":  # the one flag with a value
+            params["skip"] = next(words)
+        elif v.startswith("-"):
+            params[v[1:]] = True
+        else:
+            objects.append(v)
     if objects:
         params["objects"] = objects
-    params.update({v[1:]: True for v in values if v.startswith("-")})
     if KEEP_OURS:
         params["keep_unreachable"] = True
     if row:
@@ -1209,6 +1313,8 @@ HISTOGRAM_OPS = [
     ([(1, "7")], None),
     ([(0, "no.such.Class")], None),
 ]
+DOMINATOR_GROUPINGS = {"by_class": "BY_CLASS", "by_class_loader": "BY_CLASSLOADER",
+                       "by_package": "BY_PACKAGE"}
 TREE_OPS = [
     ([(1, ">100")], 2),
     ([(2, "100..10000")], 1),
@@ -1216,6 +1322,250 @@ TREE_OPS = [
     ([(3, ">1%")], 1),
     ([(3, "!..0.01")], 2),
 ]
+
+
+def diff_grouped_top(dump, query, values, grouping):
+    """[(command, MAT, ours)]: the top level of a grouped dominator tree, whole
+    and filtered and sorted. `values` give the objects, to both."""
+    def key(name):
+        if grouping != "by_class_loader":
+            return java_name(name)
+        address = re.search(r"@ (0x[0-9a-fA-F]+)", name)
+        return int(address[1], 16) if address else 0
+
+    def ours(**arranged):
+        arguments = [query, "-" + grouping, *values]
+        return [line.split(" | ") for line in our_rows(dump, arguments, **arranged)]
+
+    rows = []
+    command = " ".join([query, *values, grouping])
+    asked = " ".join([query, *values, "-groupBy", DOMINATOR_GROUPINGS[grouping]])
+    # MAT's rows of a class loader are each one byte short of their objects'
+    # sizes: its rows add up to less than its own heap size.
+    short = 1 if grouping == "by_class_loader" else 0
+    first = ours()
+    actual = sorted((key(n), int(o), int(s), int(r)) for _, n, o, s, r, _ in first)
+    # Where a loader's objects have no shallow size at all (class objects
+    # without statics), MAT writes the loader's own size instead.
+    empty = {k for k, _, shallow, _ in actual if shallow == 0} if short else set()
+
+    def shallow_of(loader, written):
+        if loader not in empty:
+            return written + short
+        own = csv_rows(mat_query(
+            dump, f'oql "SELECT x.@usedHeapSize FROM OBJECTS {hex(loader)} x"'))
+        return 0 if int(own[0][0]) == written else written + short
+
+    expected = sorted((key(n), int(o), shallow_of(key(n), int(s)), int(r) + short)
+                      for n, o, s, r, *_ in csv_rows(mat_query(dump, asked)))
+    if expected != actual:
+        rows.append((f"{command} rows", sorted(set(expected) - set(actual))[:5],
+                     sorted(set(actual) - set(expected))[:5]))
+    sizes = [int(line[4]) for line in first]
+    if sizes != sorted(sizes, reverse=True):
+        rows.append((f"{command} order", "largest retained first", sizes[:5]))
+    mat = csv_rows(mat_query(dump, asked, options=["-filter=#1=>1", "-sort_column=#1"]))
+    kept = ours(filters=["objects=>1"], sort="objects")
+    if [int(r[1]) for r in mat] != [int(r[2]) for r in kept]:
+        rows.append((f"{command} filtered and sorted", mat[:5], kept[:5]))
+    return rows
+
+
+def diff_shown_dominators(dump, top_level):
+    """[(command, MAT, ours)]: `run show_dominator_tree` of a set has MAT's top
+    rows: the set without the members that another member dominates."""
+    threads = "SELECT * FROM java.lang.Thread;"
+    # The largest objects and the strings: arrays that a string of the set
+    # dominates drop out.
+    sets = [
+        ["java.lang.String"],
+        ["java.lang.String", "byte[]", "char[]"],
+        [hex(a) for a, _ in top_level[:3]] + ["java.lang.Integer"],
+        ["java.util.*Map"],
+        ["no.such.Class"],
+    ]
+    rows = []
+    for values in sets + [[threads]]:
+        oql = values == [threads]
+        command = " ".join(["show_dominator_tree", *values])
+        # MAT takes the OQL bare; our language wants the class name quoted.
+        our_values = ['SELECT * FROM "java.lang.Thread";'] if oql else values
+        ours = [line.split(" | ") for line in
+                our_rows(dump, ["show_dominator_tree", *our_values])]
+        text = mat_query(dump, command)
+        expected = {}
+        # A label holds the object's text, which can hold line breaks, so a
+        # record is taken to end at its sizes and share.
+        for name, address, shallow, retained in re.findall(
+                r'^"?([^\n@]+?) @ (0x[0-9a-f]+)[\s\S]*?,(\d+),(\d+),[\d.E-]+,$', text, re.M):
+            expected[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(shallow), int(retained))
+        if len(expected) == 0 and csv_rows(text):
+            raise ToolError(f"no object read from MAT's answer for {command!r}")
+        actual = {int(a, 16): (name, int(shallow), int(retained))
+                  for a, name, shallow, retained, _ in ours}
+        if expected != actual:
+            differ = sorted(k for k in expected.keys() | actual.keys()
+                            if expected.get(k) != actual.get(k))
+            rows += [(f"{command}: {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
+        sizes = [int(line[3]) for line in ours]
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{command} order", "largest retained first", sizes[:5]))
+        if not oql and expected:
+            for grouping in DOMINATOR_GROUPINGS:
+                rows += diff_grouped_top(dump, "show_dominator_tree", values, grouping)
+    return rows
+
+
+def diff_immediate_dominators(dump):
+    """[(command, MAT, ours)]: `run immediate_dominators` has MAT's rows, largest
+    dominated shallow size first, and a row's two sets are what MAT's OQL says."""
+    default = None  # the query's own skip pattern
+    cases = [("java.lang.String", default), ("byte[]", default), ("byte[]", ""),
+             ("java.util.*Map", default), ("java.lang.Integer", r"java\.util\..*"),
+             (".*", default), (".*", "")]
+    rows = []
+    for values, skip in cases:
+        # MAT's headless mode takes no empty argument; this matches no class.
+        theirs = "" if skip is None else f' -skip "{skip or "no.such.Class"}"'
+        command = f"immediate_dominators {values}{theirs}"
+        # Rows of classes with one name stay apart, so the rows are a list.
+        expected = sorted(
+            (java_name(r[0]) if r[0] != "<ROOT>" else r[0], *(int(v) for v in r[1:5]))
+            for r in csv_rows(mat_query(dump, command)))
+        ours = [line.split(" | ") for line in our_rows(
+            dump, ["immediate_dominators", values, *([] if skip is None else ["-skip", skip])])]
+        actual = sorted((r[0], *(int(v) for v in r[1:5])) for r in ours)
+        if expected != actual:
+            only_mat = list((Counter(expected) - Counter(actual)).elements())
+            only_ours = list((Counter(actual) - Counter(expected)).elements())
+            rows.append((command, only_mat[:5], only_ours[:5]))
+        sizes = [int(r[4]) for r in ours]
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{command} order", "largest dominated shallow first", sizes[:5]))
+    rows += diff_keeper_sets(dump)
+    return rows
+
+
+def diff_keeper_sets(dump):
+    """The two sets of one row of `immediate_dominators java.lang.String`, with
+    nothing skipped: its dominators and what they dominate."""
+    asked = ["immediate_dominators", "java.lang.String", "-skip", ""]
+    ours = [line.split(" | ")[0] for line in our_rows(dump, asked)]
+    # A row whose class no other row shares, so that its name says which it is.
+    at = next((i for i, name in enumerate(ours)
+               if name != "<ROOT>" and ours.count(name) == 1), None)
+    if at is None:
+        return []
+    name = ours[at]
+    # Each string, its immediate dominator and that one's class, as MAT has them.
+    table = mat_table(dump, "SELECT s.@objectAddress, dominatorof(s).@objectAddress, "
+                            "classof(dominatorof(s)).getName() FROM java.lang.String s "
+                            "WHERE dominatorof(s) != null")
+    kept = [(int(r[0]), int(r[1])) for r in table if r[1] and java_name(r[2]) == name]
+    rows = []
+    for which, options, expected in (
+        ("dominators", [], {keeper for _, keeper in kept}),
+        ("dominated", ["--dominated"], {member for member, _ in kept}),
+    ):
+        out = dump.parent / "query.txt"
+        run([str(BIN), "run", str(dump), *KEEP_OURS, "--row", str(at + 1), *options, *asked], out)
+        actual = {int(line.split(" | ")[0], 16) for line in
+                  out.read_text().partition("Matched:")[2].splitlines() if " | " in line}
+        if expected != actual or not expected:
+            rows.append((f"{name} row, {which}", len(expected), len(actual)))
+    return rows
+
+
+def diff_dominator_groups(dump):
+    """[(command, MAT, ours)]: `run dominator_tree` grouped by class, class
+    loader and package has MAT's top level. MAT's headless mode writes only that
+    level. Under a class are, by class, what MAT says its objects dominate;
+    under loaders and packages every top dominator is found once, and every
+    group counts what is under it."""
+    rows = []
+    top = {}
+    for row in csv_rows(mat_query(dump, "dominator_tree")):
+        name, address = re.match(r"([\s\S]+?) @ (0x[0-9a-f]+)", row[0]).groups()
+        top[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(row[1]), int(row[2]))
+    by_name = {}
+    for address, (name, _, _) in top.items():
+        kind = "java.lang.Class" if name.startswith("class ") else name
+        by_name.setdefault(kind, []).append(address)
+
+    def ours(grouping, path=()):
+        lines = our_rows(dump, ["dominator_tree", "-" + grouping], expand=path)
+        return [line.split(" | ") for line in lines]
+
+    def sums(lines):
+        return tuple(sum(int(line[i]) for line in lines) for i in (2, 3, 4))
+
+    for grouping in DOMINATOR_GROUPINGS:
+        rows += diff_grouped_top(dump, "dominator_tree", [], grouping)
+
+    # Loaders and packages: walk the whole tree of groups while it is small,
+    # and else the largest groups.
+    for grouping in ("by_class_loader", "by_package"):
+        waiting = [((), "", ours(grouping))]
+        opened, found, whole = 0, {}, True
+        while waiting and opened < GROUPS_OPENED:
+            path, above, lines = waiting.pop(0)
+            for number, line in enumerate(lines[:GROUPS_OPENED], 1):
+                address, name = line[0], line[1]
+                if address != "null":
+                    at = int(address, 16)
+                    found[at] = found.get(at, 0) + 1
+                    described = top.get(at, ("",))[0].removeprefix("class ")
+                    got = (int(line[3]), int(line[4]))
+                    if top.get(at, (None, None, None))[1:] != got or (
+                            grouping == "by_package" and java_name(described) != java_name(name)) or (
+                            grouping == "by_class_loader" and java_name(name) != above):
+                        rows.append((f"{grouping} object under {path}", top.get(at), line))
+                    continue
+                if len(path) > 12 or opened >= GROUPS_OPENED:
+                    whole = False
+                    continue
+                opened += 1
+                below = ours(grouping, path + (number,))
+                if sums(below) != tuple(int(v) for v in line[2:5]):
+                    rows.append((f"{grouping} sums of {name}", line[2:5], sums(below)))
+                sizes = [int(r[4]) for r in below]
+                if sizes != sorted(sizes, reverse=True):
+                    rows.append((f"{grouping} order under {name}", "largest retained first", sizes[:5]))
+                waiting.append((path + (number,), java_name(name), below))
+            whole &= len(lines) <= GROUPS_OPENED
+        whole &= not waiting
+        if whole and (sorted(found) != sorted(top) or set(found.values()) - {1}):
+            rows.append((f"{grouping} objects", len(top), (len(found), sum(found.values()))))
+
+    # By class: the levels under the largest classes that MAT can be asked of.
+    level = ours("by_class")
+    asked = 0
+    for number, line in enumerate(level[:40], 1):
+        members = by_name.get(line[1]) or by_name.get(java_name(line[1]))
+        if not members or len(members) > 2000 or int(line[4]) == int(line[3]):
+            continue
+        asked += 1
+        if asked > 4:
+            break
+        addresses = ", ".join(hex(a) for a in members)
+        select = f"SELECT OBJECTS dominators(s) FROM OBJECTS {addresses} s"
+        found = {int(r[0]): (int(r[1]), int(r[2])) for r in csv_rows(mat_query(
+            dump, "oql \"SELECT x.@objectAddress, x.@usedHeapSize, x.@retainedHeapSize "
+            f"FROM OBJECTS ( {select} ) x\""))}
+        below = ours("by_class", (number,))
+        want = (len(found), sum(v[0] for v in found.values()), sum(v[1] for v in found.values()))
+        if sums(below) != want:
+            rows.append((f"by_class under {line[1]}", want, sums(below)))
+        theirs = parse_histogram(mat_query(dump, f"histogram {select}"))
+        # MAT's histogram counts a class object under java.lang.Class too.
+        expected = sorted((java_name(n), v[0], v[1]) for n, v in theirs.items() if v[0])
+        actual = {}
+        for _, name, objects, shallow, _, _ in below:
+            before = actual.get(java_name(name), (0, 0))
+            actual[java_name(name)] = (before[0] + int(objects), before[1] + int(shallow))
+        if expected != sorted((n, *v) for n, v in actual.items()):
+            rows.append((f"by_class classes under {line[1]}", expected[:5], sorted(actual.items())[:5]))
+    return rows
 
 
 def diff_overview(dump):
@@ -1992,6 +2342,9 @@ def compare_dump(source, dump, show):
         ("most referenced objects", None if no_graph else diff_referrers(dump, report)),
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
+        ("grouped dominator tree", None if no_graph else diff_dominator_groups(dump)),
+        ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
+        ("immediate dominators", None if no_graph else diff_immediate_dominators(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
@@ -2021,6 +2374,7 @@ def compare_dump(source, dump, show):
         *((f"{name} text", None if no_graph else diff_strings(dump, mat, name))
           for name in ("java.lang.StringBuilder", "java.lang.StringBuffer", "char[]")),
         ("paths to GC roots", None if no_graph else diff_paths(dump, mat)),
+        ("path2gc query", None if no_graph else diff_path2gc(dump, mat)),
         ("star patterns", None if no_graph else diff_star_patterns(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),

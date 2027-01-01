@@ -1,13 +1,61 @@
 STATE: RUN
-NEXT: BUILD phase=2
+NEXT: BUILD phase=2 HARD
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-14, P2-15, P2-16
+**Next three rows:** P2-19, P2-20, P2-21
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-17, P2-18 done (paths to GC roots)
+- core/src/query/paths.rs: the search, -excludes, -numberOfPaths. A result's
+  rows are `RowOf::Path`; `QueryTable.paths` says how many. links.rs
+  `each_reference` names every reference (also "<Java Local>" of a thread).
+- P2-19 (merged paths): design/Paths.png lower panel; -excludes parsing is
+  `path_options` and `excluded_classes` in registry.rs, presets in
+  ui/src/workbench/paths.ts (`PRESETS`, `PathChoices` in RowMenu.tsx).
+- MAT's tree text opens the first branch only (diff.py `mat_path_rows`).
+- Checks: target/p2-17/diff.sh, all.sh (25 browser tests, heavy.lock), cmp.py
+  (single targets against MAT), time.py.
+
+## P2-16 done (immediate dominators)
+- `FlagSpec.value`: an argument with a value (`-skip`); the dialog draws a text
+  field. A row with two sets: `RowOf::Keepers`, `QueryTable::set_of`,
+  `SelectedRows.dominated`, `otherSet` on a page, two groups in RowMenu.
+  P2-18's `-excludes` can take a value the same way (run_query_on reads only
+  `-skip` so far).
+- `D` is a live key; `G` still does nothing (P2-17).
+- MAT OQL: `classof(dominatorof(s))` fails on null; filter with `!= null`, and
+  compare names in Python, as `'...'` is not a string there.
+- Checks: target/p2-16/diff.sh, diffk.sh, all.sh (23 browser tests), time.py.
+- The 1 GB cancel browser test is timing dependent: run it with nothing else.
+
+## P2-15 done (show in dominator tree)
+- `show_dominator_tree` shares `dominator_tree`'s body in `run_query_on`;
+  `Source::top_of` gives its top rows. diff.py's `diff_grouped_top` compares the
+  grouped top level of either query.
+- `T` is now a live key; `G` and `D` still do nothing (P2-16, P2-17 add them,
+  and the keyboard browser test must drop each from "does nothing").
+- A new query whose name holds another's is found by the palette too.
+- Checks: target/p2-15/diff.sh, diffk.sh (about 10 minutes each), all.sh (all 22
+  browser tests, under heavy.lock).
+
+## P2-14 done (dominator tree, grouped)
+- registry.rs: `dominator_tree` rows are `Body::Objects` (made when read), groups
+  are `RowOf::Dominators`; grouped columns are `GROUPED_TREE_COLUMNS`. Code that
+  orders or sums object rows goes by column name.
+- P2-15 (`show_dominator_tree`): same query body with another top set in
+  `run_query_on` (drop members dominated by a member, largest retained first);
+  the UI's T key and menu come from the registry, `isDominators` in
+  Histogram.tsx must take the name too.
+- UI: a tree with address and class columns draws one "Object" column.
+- Checks: target/p2-14/diff.sh, diffk.sh (10 minutes each),
+  `flock ../heavy.lock bash target/p2-14/all.sh` (all 21 browser tests; build
+  ui, mnemosyne-cli and mnemosyne-web first: `cargo build --release
+  --manifest-path tauri/session-ops/Cargo.toml --target-dir tauri/target --bin
+  mnemosyne-web`), target/p2-14/time.py (1 GB dump).
 
 ## P2-13 done (inspector)
 - core/src/query/inspect.rs: `object_info`, rows named object, class, ... value;

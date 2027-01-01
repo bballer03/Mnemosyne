@@ -2002,6 +2002,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
                 FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
                 FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
                 FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
             }
         }));
         params.extend([
@@ -2013,6 +2014,9 @@ fn query_tools() -> impl Iterator<Item = Value> {
             snapshot_param(),
             keep_unreachable_param(),
         ]);
+        if query.name == "immediate_dominators" {
+            params.push(json!({ "name": "dominated", "type": "boolean", "required": false, "default": false, "description": "With row: list the row's dominated objects, not its dominators." }));
+        }
         if query.has_levels() {
             params.push(json!({ "name": "expand", "type": "array<number>", "required": false, "description": "Show the level under a row of the tree: one row number (from 1) per level." }));
         }
@@ -2036,6 +2040,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     let mut snapshot = None;
     let mut keep_unreachable = false;
     let mut row = None;
+    let mut dominated = false;
     let mut limit = QUERY_ROW_LIMIT;
     let mut offset = 0u64;
     let mut path: Vec<usize> = Vec::new();
@@ -2047,6 +2052,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
             "snapshot" => snapshot = serde_json::from_value::<Option<String>>(value)?,
             "keep_unreachable" => keep_unreachable = serde_json::from_value(value)?,
             "row" => row = serde_json::from_value::<Option<usize>>(value)?,
+            "dominated" if query.name == "immediate_dominators" => {
+                dominated = serde_json::from_value(value)?
+            }
             "limit" => limit = serde_json::from_value(value)?,
             "offset" => offset = serde_json::from_value(value)?,
             "sort" => arrange.sort = serde_json::from_value(value)?,
@@ -2071,6 +2079,20 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                     Some(FlagValue::Pattern) => {
                         let text: String = serde_json::from_value(value)?;
                         command.push(format!("-{flag}={text}"));
+                    }
+                    Some(FlagValue::Text(_)) => {
+                        // A number is its text; a list gives the argument again.
+                        let values = match value {
+                            Value::Array(values) => values,
+                            value => vec![value],
+                        };
+                        for value in values {
+                            command.push(format!("-{flag}"));
+                            command.push(match value {
+                                Value::Number(number) => number.to_string(),
+                                value => serde_json::from_value(value)?,
+                            });
+                        }
                     }
                     _ => {
                         if serde_json::from_value(value)? {
@@ -2098,10 +2120,10 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     if let Some(number) = row {
         selection = Some(
             table
-                .selection(&graph, &dominator, number)
+                .selection(&graph, &dominator, number, dominated)
                 .map_err(invalid)?,
         );
-        table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
+        table = open_row(&table, number, dominated, &graph, &dominator).map_err(invalid)?;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
     let limit = count(limit.min(QUERY_ROW_CEILING));
@@ -2126,6 +2148,12 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     result["totals"] = summary(&table.totals(&graph, &dominator), table.len());
     if page.more > 0 {
         result["more"] = summary(&page.more_totals, page.more);
+    }
+    if let Some(found) = table.paths {
+        result["paths"] = serde_json::to_value(found)?;
+        result["note"] = found.note().into();
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        result["about"] = serde_json::to_value(table.about(&rows, &graph, &dominator))?;
     }
     if table.tree {
         result["has_children"] = shown

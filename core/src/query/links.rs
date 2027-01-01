@@ -69,15 +69,16 @@ pub(super) fn about(
 ) -> Vec<About> {
     let ids = snapshot.object_ids();
     let mut fields: HashMap<u32, String> = HashMap::new();
+    let locals = thread_locals(snapshot);
     match parent {
         Some(parent) if !inbound => {
             // One pass over the parent serves every row.
-            fields = links(snapshot, parent, rows);
+            fields = links(snapshot, parent, rows, &locals);
         }
         Some(parent) => {
             for &row in rows {
                 fields.extend(
-                    links(snapshot, row, &[parent])
+                    links(snapshot, row, &[parent], &locals)
                         .into_values()
                         .map(|label| (row, format!("{label} of"))),
                 );
@@ -122,56 +123,122 @@ pub(super) fn about(
         .collect()
 }
 
+/// For each thread object, the locals it keeps alive and what kind each is.
+pub(super) type ThreadLocals = HashMap<u64, Vec<(u64, &'static str)>>;
+
+pub(super) fn thread_locals(snapshot: &impl Snapshot) -> ThreadLocals {
+    let threads: HashMap<u32, u64> = snapshot
+        .gc_roots()
+        .iter()
+        .filter_map(|root| match root.root_type {
+            GcRootType::ThreadObject { thread_serial, .. } if root.object_id != 0 => {
+                Some((thread_serial, root.object_id))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut locals = ThreadLocals::new();
+    for root in snapshot.gc_roots() {
+        let thread = root.root_type.thread_context();
+        let Some(&thread) = thread.and_then(|serial| threads.get(&serial)) else {
+            continue;
+        };
+        let name = match root.root_type {
+            GcRootType::JavaFrame { .. } => "<Java Local>",
+            GcRootType::JniLocal { .. } => "<JNI Local>",
+            GcRootType::NativeStack { .. } => "<Native Stack>",
+            _ => "<Thread Block>",
+        };
+        let of_thread = locals.entry(thread).or_default();
+        // A thread can hold one object in several frames.
+        if !of_thread.contains(&(root.object_id, name)) {
+            of_thread.push((root.object_id, name));
+        }
+    }
+    locals
+}
+
+/// Every reference `holder` has, as the address referenced and the name of the
+/// reference. Array places are named only up to [`ARRAY_PLACES`], and only those
+/// that hold an address `wanted` says yes to.
+pub(super) fn each_reference(
+    snapshot: &impl Snapshot,
+    holder: u32,
+    wanted: impl Fn(u64) -> bool,
+    locals: &ThreadLocals,
+    mut name: impl FnMut(u64, &str),
+) {
+    let id = snapshot.object_ids().0[holder as usize];
+    // The class of an object is its first reference.
+    let class_of = snapshot.class_of(holder);
+    if snapshot.number_of(class_of).is_some() {
+        name(class_of, "<class>");
+    }
+    // A thread's locals are named before its fields.
+    for &(target, kind) in locals.get(&id).into_iter().flatten() {
+        name(target, kind);
+    }
+    if let Some(class) = snapshot.class(id) {
+        // No superclass is written as 0, which is also the bootstrap loader.
+        if class.super_class_id != 0 {
+            name(class.super_class_id, "<super>");
+        }
+        name(class.class_loader_id, "<classloader>");
+        for (field, value) in snapshot.statics(class.class_obj_id) {
+            if let &FieldValue::ObjectRef(Some(target)) = value {
+                name(target, field);
+            }
+        }
+    } else if let Some(object) = snapshot.object(id) {
+        for (field, value) in snapshot.fields(object) {
+            if let FieldValue::ObjectRef(Some(target)) = value {
+                name(target, &field);
+            }
+        }
+        for (place, target) in snapshot.elements(holder).take(ARRAY_PLACES).enumerate() {
+            if let Some(target) = target.filter(|&id| wanted(id)) {
+                name(target, &format!("[{place}]"));
+            }
+        }
+    }
+}
+
 /// The names under which `holder` references each of `targets`.
-fn links(snapshot: &impl Snapshot, holder: u32, targets: &[u32]) -> HashMap<u32, String> {
+fn links(
+    snapshot: &impl Snapshot,
+    holder: u32,
+    targets: &[u32],
+    locals: &ThreadLocals,
+) -> HashMap<u32, String> {
     let ids = snapshot.object_ids();
     let wanted: HashMap<u64, u32> = targets
         .iter()
         .map(|&number| (ids.0[number as usize], number))
         .collect();
     let mut labels: HashMap<u32, String> = HashMap::new();
-    let mut name = |target: Option<u64>, name: &str| {
-        let Some(&number) = target.and_then(|id| wanted.get(&id)) else {
-            return;
-        };
-        let label = labels.entry(number).or_default();
-        if label.ends_with("...") {
-            return;
-        }
-        if !label.is_empty() {
-            label.push_str(", ");
-        }
-        label.push_str(if label.len() > LABEL_CHARS {
-            "..."
-        } else {
-            name
-        });
-    };
-
-    let id = ids.0[holder as usize];
-    // The class of an object is its first reference.
-    let class_of = snapshot.class_of(holder);
-    name(snapshot.number_of(class_of).map(|_| class_of), "<class>");
-    if let Some(class) = snapshot.class(id) {
-        name(Some(class.super_class_id), "<super>");
-        name(Some(class.class_loader_id), "<classloader>");
-        for (field, value) in snapshot.statics(class.class_obj_id) {
-            if let &FieldValue::ObjectRef(target) = value {
-                name(target, field);
+    each_reference(
+        snapshot,
+        holder,
+        |id| wanted.contains_key(&id),
+        locals,
+        |target, name| {
+            let Some(&number) = wanted.get(&target) else {
+                return;
+            };
+            let label = labels.entry(number).or_default();
+            if label.ends_with("...") {
+                return;
             }
-        }
-    } else if let Some(object) = snapshot.object(id) {
-        for (field, value) in snapshot.fields(object) {
-            if let FieldValue::ObjectRef(target) = value {
-                name(target, &field);
+            if !label.is_empty() {
+                label.push_str(", ");
             }
-        }
-        for (place, target) in snapshot.elements(holder).take(ARRAY_PLACES).enumerate() {
-            if target.is_some_and(|id| wanted.contains_key(&id)) {
-                name(target, &format!("[{place}]"));
-            }
-        }
-    }
+            label.push_str(if label.len() > LABEL_CHARS {
+                "..."
+            } else {
+                name
+            });
+        },
+    );
     labels
 }
 

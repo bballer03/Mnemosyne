@@ -19,14 +19,15 @@ import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
-import { RowMenu } from "./RowMenu";
-import { HistogramBar, isHistogram } from "./Histogram";
+import { PathChoices, RowMenu } from "./RowMenu";
+import { excludedWords } from "./paths";
+import { DominatorBar, HistogramBar, isDominators, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
-function selectionTotals(tab: Tab): { objects: number; shallow: number } {
+function selectionTotals(tab: Tab): { objects: number; shallow: number; dominated: number } {
   const { columns } = tab.table!;
   const grouped = columns.some((column) => column.name === "objects");
   const keys = new Set(tab.selected.map((row) => row.key));
@@ -34,11 +35,13 @@ function selectionTotals(tab: Tab): { objects: number; shallow: number } {
   const counted = tab.selected.filter(
     (row) => !grouped || !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
   );
-  const sum = (name: string, without: number) => {
+  const sum = (name: string, without: number, rows = counted) => {
     const at = columns.findIndex((column) => column.name === name);
-    return counted.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
+    return rows.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
   };
-  return { objects: sum("objects", 1), shallow: sum("shallow_size", 0) };
+  // The row of what nothing dominates counts the root, which is no object.
+  const real = tab.table!.otherSet ? counted.filter((row) => row.cells[0] !== "<ROOT>") : counted;
+  return { objects: sum("objects", 1, real), shallow: sum("shallow_size", 0), dominated: sum("dominated_objects", 0) };
 }
 
 function selectionSummary(tab: Tab): string {
@@ -181,12 +184,68 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
 type ResultProps = {
   tab: Tab;
   /** Set for a histogram: the used heap its rows are parts of. */
+  dominators?: boolean;
   histogram?: { heap: number | undefined };
   onMenu: (at: At) => void;
   onQuery: (query: string) => void;
+  /** Ask for the fields a tab of paths is not to follow. */
+  onCustom?: (tab: Tab) => void;
 };
 
-function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
+/** How many paths a result of `path2gc` holds, and the way to one more. */
+function PathsBar({ tab, onCustom }: { tab: Tab; onCustom: () => void }) {
+  const [menu, setMenu] = useState<At>();
+  const run = useWorkbenchStore((state) => state.history.find((other) => other.id === tab.id));
+  const busy = useWorkbenchStore(isBusy);
+  const { count: found, more, excluding } = tab.table!.paths!;
+  const said =
+    found === 0
+      ? excluding
+        ? "No path with these exclusions"
+        : "No path to a GC root"
+      : `${count(found)} path${found === 1 ? "" : "s"} found${more ? "" : ", no more"}`;
+  return (
+    <div className="wb-paths">
+      <button type="button" disabled={busy || !more} onClick={() => void useWorkbenchStore.getState().nextPath(tab.id)}>
+        Find next path
+      </button>
+      <span>
+        {said} · {excludedWords(run?.command ?? [])} ·
+      </span>
+      <button
+        type="button"
+        className="wb-link"
+        aria-haspopup="menu"
+        aria-expanded={menu !== undefined}
+        disabled={busy}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          const { left, top } = event.currentTarget.getBoundingClientRect();
+          setMenu(menu ? undefined : { x: left, y: top });
+        }}
+      >
+        change
+      </button>
+      {menu ? (
+        <Menu at={menu} label="References to follow" onClose={() => setMenu(undefined)}>
+          <PathChoices
+            busy={busy}
+            onPick={(flags) => {
+              setMenu(undefined);
+              void useWorkbenchStore.getState().exclude(tab.id, flags);
+            }}
+            onCustom={() => {
+              setMenu(undefined);
+              onCustom();
+            }}
+          />
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
+function Result({ tab, histogram, dominators, onMenu, onQuery, onCustom }: ResultProps) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -197,16 +256,30 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
     );
   }
   if (tab.other) return <References tab={tab} onMenu={onMenu} onQuery={onQuery} />;
-  return (
+  const result = (
     <ResultTable
       key={tab.table!.resultId}
       tab={tab}
       onMenu={onMenu}
       onQuery={onQuery}
       share={histogram && { of: "shallow_size", whole: histogram.heap }}
-      defaultSort={histogram && { column: "shallow_size", descending: true }}
-      unfiltered={histogram && ["class"]}
+      defaultSort={
+        histogram
+          ? { column: "shallow_size", descending: true }
+          : dominators
+            ? { column: "retained_size", descending: true }
+            : undefined
+      }
+      // The class filter of both is in the toolbar.
+      unfiltered={histogram || dominators ? ["class"] : undefined}
     />
+  );
+  if (!tab.table!.paths) return result;
+  return (
+    <div className="wb-with-paths">
+      {result}
+      <PathsBar tab={tab} onCustom={() => onCustom?.(tab)} />
+    </div>
   );
 }
 
@@ -262,6 +335,7 @@ export function Workbench() {
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
   const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
+  const dominators = isDominators(recent.find((run) => run.id === activeId));
 
   useEffect(() => {
     reset(artifact);
@@ -335,7 +409,13 @@ export function Workbench() {
   async function runAsked(command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) {
     const request = asked!;
     setAsked(undefined);
-    const error = await tried(command, from);
+    const { replaces } = request;
+    // Asked from a tab of paths, its exclusions change where they are.
+    const error = replaces
+      ? await useWorkbenchStore
+          .getState()
+          .exclude(replaces, command.flatMap((word, at) => (word === "-excludes" ? [word, command[at + 1]!] : [])))
+      : await tried(command, from);
     if (error !== undefined) setAsked({ ...request, values, error });
   }
 
@@ -400,6 +480,8 @@ export function Workbench() {
             <History at={history} onOpenChange={setHistory} />
             {tab && histogram ? (
               <HistogramBar tab={tab} command={histogram} busy={busy} />
+            ) : tab && dominators ? (
+              <DominatorBar tab={tab} command={dominators} busy={busy} />
             ) : (
               <span className="wb-muted">{tab?.title}</span>
             )}
@@ -420,8 +502,15 @@ export function Workbench() {
               <Result
                 tab={tab}
                 histogram={histogram && { heap: heap && Number(heap.used_heap) }}
+                dominators={dominators !== undefined}
                 onMenu={openRowMenu}
                 onQuery={runOnSelection}
+                onCustom={(tab) => {
+                  // The object of the paths, by its address.
+                  const address = tab.table!.levels[""]?.chunks[0]?.[0]?.subject;
+                  const query = queries.find((other) => other.name === "path2gc");
+                  if (query && address) setAsked({ query, from: undefined, named: address, replaces: tab.id });
+                }}
               />
             ) : null}
           </div>
@@ -450,15 +539,30 @@ export function Workbench() {
         <RowMenu
           at={rowMenu}
           // A query is offered only when the rows stand for as much as it needs.
-          queries={queries.filter((query) => {
-            const objects = rowMenu.address ? 1 : selectionTotals(tab).objects;
-            if (query.objects === "one") return objects === 1;
-            return query.objects === "optional" || (query.objects === "required" && objects > 0);
-          })}
+          groups={(() => {
+            const taking = (objects: number) =>
+              queries.filter((query) => {
+                if (query.objects === "one") return objects === 1;
+                return query.objects === "optional" || (query.objects === "required" && objects > 0);
+              });
+            if (rowMenu.address) return [{ queries: taking(1), dominated: false }];
+            const { objects, dominated } = selectionTotals(tab);
+            const other = tab.table!.otherSet;
+            if (!other) return [{ queries: taking(objects), dominated: false }];
+            // Rows with two sets are offered each by its name.
+            return [
+              { label: "Dominating objects", queries: objects > 0 ? taking(objects) : [], dominated: false },
+              { label: other, queries: taking(dominated), dominated: true },
+            ].filter((group) => group.queries.length > 0);
+          })()}
           busy={busy}
-          onRun={(query, flags) => {
+          onRun={(query, flags, dominated) => {
             const { address } = rowMenu;
             const selection = address === undefined ? selectedRows(tab)! : undefined;
+            if (selection && dominated) {
+              selection.from = { ...selection.from, dominated, subject: `dominated by ${selection.from.subject}` };
+              selection.objects = selectionTotals(tab).dominated;
+            }
             const of = selection?.from ?? address!;
             const store = useWorkbenchStore.getState();
             // Of one object, both directions are shown, as the design has them.
@@ -466,6 +570,13 @@ export function Workbench() {
               void store.references(of, flags.length > 0);
             } else if (typeof of === "string") void open([query, of, ...flags]);
             else void open([query, ...flags], of);
+          }}
+          onCustom={(dominated) => {
+            const { address } = rowMenu;
+            const query = queries.find((other) => other.name === "path2gc")!;
+            const selection = address === undefined ? selectedRows(tab)! : undefined;
+            if (selection && dominated) selection.from = { ...selection.from, dominated };
+            setAsked({ query, from: selection?.from, named: selection?.named ?? address, objects: 1 });
           }}
           onClose={() => setRowMenu(undefined)}
         />

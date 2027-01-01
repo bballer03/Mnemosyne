@@ -2,6 +2,70 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q96 (2027-01-02) merge of parity/b: two ways to write an argument's value
+Both branches added arguments that take a value, written differently:
+`immediate_dominators -skip X` and `path2gc -excludes X -numberOfPaths 5` (the
+next argument), and `big_drops_in_dominator_tree -skip=X` and
+`find_leaks -threshold=5` (joined by `=`).
+Choice: the merge keeps both, each query as it was; the other form is refused
+with a message that says how to write it.
+Reason: scripts, tests and MCP already use both, and one form for all can still
+be chosen later.
+Answer:
+
+## Q95 (2027-01-01) P2-17: the look of the paths view, and four differences from MAT
+Choices: (a) paths are the shared tree with a bar below it (Find next path, how
+many were found, what was left out), not the chain of dots in design/Paths.png:
+the tree shows branching paths, and its rows select, copy and take the menu.
+(b) In `-excludes`, `$` in a class name stands for itself, as everywhere else in
+Mnemosyne; MAT reads it as a regex anchor, so there it needs `\$`. (c) The kind
+of GC root is also said of the object asked about; MAT says it of path ends
+only. (d) A run from a row or the palette starts with one path; `run` and MCP
+default to 30, as MAT does. (e) Object lists and paths now name a thread's
+stack references ("<Java Local>"), as MAT does.
+(f) The G key runs MAT's default (weak, soft and phantom references excluded)
+and the menu shows "G" beside that entry; design/Menu.png shows it beside
+"With all references". The menu also has the spec's other presets (pairs, all
+Reference subclasses), more than the picture.
+Reason: (a) the spec asks for a tree; a chain view can be added over the same
+rows if you want the picture exactly. (b) to (e): nothing shown is wrong or less.
+Answer:
+
+## Q94 (2027-01-01) P2-16: how a row's two sets are chosen
+Choices: (a) a row of `immediate_dominators` stands for its dominators; its
+dominated objects are the second set: `run --row N --dominated` (new option),
+`"dominated": true` with `row` in the MCP tool, and in the UI a second menu
+group. The groups are "Dominating objects" and "Dominated objects", as
+"Dominators" is already the name of a menu category. (b) `-skip <regex>` is the
+registry's first argument with a value; MCP takes it as a string `skip`.
+Reason: additions only, nothing that worked before changes.
+Answer:
+
+## Q93 (2027-01-01) P2-15: one object given twice, and a typed query name
+Choices: (a) where two values give the same object (an address and its class),
+MAT's grouped dominator tree counts it twice, its ungrouped one once;
+Mnemosyne counts it once in both, as its other object sets do. (b) In the
+palette a query typed by its whole name now comes first: else "dominator_tree"
+with a row selected ran `show_dominator_tree`.
+Reason: (a) a doubled count is a wrong number; (b) smallest fix.
+Answer:
+
+## Q92 (2027-01-01) P2-14: what the grouped dominator tree does differently
+Choices: (a) `dominator_tree` takes the flags `-by_class`, `-by_class_loader`
+and `-by_package` (CLI and MCP); grouped rows have columns address, class (the
+group's name), objects, shallow, retained, share. (b) MAT's class loader rows
+are each one byte short (its four rows add up to less than its own heap size);
+Mnemosyne shows the true sums. (c) The bootstrap loader is "<bootstrap>", as in
+the histogram, not MAT's "<system class loader>". (d) A class under a package
+opens to its objects, as one under a loader does. (e) A row under an array is
+named `[i]` whatever the array's size (the spec says MAT stops at 512 bytes),
+as the design shows. (f) The page shows the share with one decimal, as the
+design and the other screens do; `run` has two, as the spec says. (g) The
+design's "Hide below 0.1%" and "Export" are not built (no spec; export is
+P2-23 or later).
+Reason: spec and design with the smallest change; each is easy to change.
+Answer:
+
 ## QB5 (2027-01-02) P4-06: collection layouts of IBM JVMs and of MAT's own classes
 **Question:** MAT's table also reads IBM J9 class layouts and MAT's internal
 collections. Do we need them?

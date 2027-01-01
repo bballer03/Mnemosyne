@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { count, sentenceCase } from "./format";
 import { queryBridge, type QueryInfo } from "./query-client";
@@ -121,7 +121,10 @@ export function Palette(props: PaletteProps) {
     help: query.help,
     run: () => start(query, onRows ? selection!.from : undefined),
   });
-  const matching = queries.filter((query) => plain(query.name).includes(typed));
+  // By the command's name, or by the one shown where that differs.
+  const matching = queries.filter((query) =>
+    [query.name, sentenceCase(query.name)].some((name) => plain(name).includes(typed)),
+  );
 
   // What starts with 0x is an address, and nothing else is looked for.
   const address = /^0x/i.test(text.trim()) ? text.trim().toLowerCase() : undefined;
@@ -166,6 +169,9 @@ export function Palette(props: PaletteProps) {
       run: () => props.onRun(["list_objects", found.name]),
     });
   }
+  // A query typed by its whole name comes first, before any that only holds it.
+  const named = entries.findIndex((found) => found.query && plain(found.query.name) === typed);
+  if (named > 0) entries.unshift(...entries.splice(named, 1));
   const chosen = entries[Math.min(at, entries.length - 1)];
 
   function run(picked: Entry, ask: boolean) {
@@ -255,13 +261,15 @@ export function Palette(props: PaletteProps) {
 }
 
 export type Asked = {
+  /** The tab of paths to GC roots that the run takes the place of. */
+  replaces?: string;
   query: QueryInfo;
   from?: From;
   /** Objects the selected rows stand for, and what the field calls them. */
   objects?: number;
   named?: string;
   /** As the user left them, after a run that failed. */
-  values?: { text: string; flags: string[] };
+  values?: { text: string; flags: string[]; written?: Record<string, string> };
   error?: string;
 };
 
@@ -277,6 +285,8 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
   const { query, from, error } = asked;
   const [text, setText] = useState(asked.values?.text ?? asked.named ?? "");
   const [flags, setFlags] = useState(asked.values?.flags ?? []);
+  // The arguments with a value that were written over.
+  const [written, setWritten] = useState(asked.values?.written ?? {});
   const form = useRef<HTMLFormElement>(null);
   useReturnFocus();
   // The first field, or Run where there is none.
@@ -289,8 +299,13 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
   function submit() {
     if (busy) return;
     const values = query.objects === "none" || selected ? [] : text.split("\n").map((line) => line.trim());
-    const command = [query.name, ...values.filter(Boolean), ...flags.map((flag) => `-${flag}`)];
-    onRun(command, selected ? from : undefined, { text, flags });
+    const command = [
+      query.name,
+      ...values.filter(Boolean),
+      ...flags.map((flag) => `-${flag}`),
+      ...Object.entries(written).flatMap(([name, value]) => [`-${name}`, value]),
+    ];
+    onRun(command, selected ? from : undefined, { text, flags, written });
   }
 
   return (
@@ -341,7 +356,21 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
               </div>
             </>
           )}
-          {query.flags.map((flag) => (
+          {query.flags.map((flag) => typeof flag.default === "string" ? (
+            <Fragment key={flag.name}>
+              <label htmlFor={`wb-${flag.name}`}>{sentenceCase(flag.name)}</label>
+              <div>
+                <input
+                  id={`wb-${flag.name}`}
+                  className="wb-mono"
+                  spellCheck={false}
+                  value={written[flag.name] ?? flag.default}
+                  onChange={(event) => setWritten({ ...written, [flag.name]: event.target.value })}
+                />
+                <p className="wb-muted">{sentenceCase(flag.help)}</p>
+              </div>
+            </Fragment>
+          ) : (
             <label key={flag.name} className="wb-flag">
               <input
                 type="checkbox"

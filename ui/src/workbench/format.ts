@@ -18,7 +18,11 @@ function oneDecimal(value: number): string {
   return value.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
+/** Names that do not read as words. */
+const NAMES: Record<string, string> = { path2gc: "Paths to GC roots", numberOfPaths: "Number of paths" };
+
 export function sentenceCase(name: string): string {
+  if (name in NAMES) return NAMES[name]!;
   const words = name.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

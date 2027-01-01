@@ -5,6 +5,7 @@
  */
 import {
   queryBridge,
+  type PathsFound,
   type QueryCell,
   type QueryPage,
   type QueryRow,
@@ -33,7 +34,10 @@ export type Table = Arrange & {
   tree: boolean;
   /** An object list: all its top rows are lines, and rows open to references. */
   objects?: boolean;
+  /** What a second set of a row is called, where rows have two. */
+  otherSet?: string | null;
   note: string | null;
+  paths?: PathsFound;
   /** Top level rows before any filter. */
   allRows: number;
   /** Changes with the arrangement: rows fetched for another one are dropped. */
@@ -61,7 +65,7 @@ function chunked(rows: QueryRow[], total: number): Level["chunks"] {
   return chunks;
 }
 
-function levelOf(page: QueryPage): Level {
+export function levelOf(page: QueryPage): Level {
   return { chunks: chunked(page.rows, page.totalRows), total: page.totalRows, totals: page.totals };
 }
 
@@ -71,7 +75,9 @@ export function newTable(page: QueryPage): Table {
     columns: page.columns,
     tree: page.tree,
     objects: page.objects,
+    otherSet: page.otherSet,
     note: page.note,
+    paths: page.paths,
     allRows: page.totalRows,
     arrangement: 0,
     filters: {},

@@ -145,6 +145,7 @@
 .wb-fields > label { padding-top: 8px; }
 .wb-fields p { margin: 6px 0 0; font-size: 12px; }
 .wb-fields > p { grid-column: 1 / -1; margin: 0; }
+.wb .wb-fields input.wb-mono,
 .wb .wb-fields textarea {
   box-sizing: border-box;
   width: 100%;
@@ -185,6 +186,7 @@
 .wb .wb-menu [role="menuitem"] > span { float: right; margin-left: 12px; }
 .wb-history { display: flex; align-items: center; gap: 4px; }
 .wb .wb-history > button { height: 26px; min-width: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; }
+.wb-menu-heading { flex: none; padding: 4px 8px; font-weight: 600; }
 .wb-menu [role="separator"] { flex: none; margin: 4px 0; border-top: 1px solid var(--line); }
 .wb-button { height: 28px; line-height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; }
 
@@ -277,6 +279,10 @@
 .wb-table [data-number] { text-align: right; }
 .wb-table col[data-column="class"] { width: 48%; }
 .wb-table[data-tree] col[data-column="class"] { width: 36%; }
+/* `immediate_dominators`: its long headings need the room of the class names. */
+.wb-table:has(col[data-column="dominated_objects"]) col[data-column="class"] { width: 22%; }
+.wb-table col[data-column="dominated_objects"],
+.wb-table col[data-column="dominated_shallow_size"] { width: 280px; }
 .wb-table col[data-column="address"] { width: 160px; }
 .wb-table col[data-column="retained_share"],
 .wb-table col[data-column="heap_share"] { width: 210px; }
@@ -407,7 +413,8 @@
 .wb-object { display: flex; align-items: center; gap: 1ch; min-width: 0; white-space: pre; }
 .wb-object > * { flex: none; }
 .wb-object > .wb-class { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.wb-object > .wb-value { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Line breaks in a text do not make its row taller. */
+.wb-object > .wb-value { flex: 0 1000 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .wb-object > .wb-field { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
 .wb-object > i { color: var(--dim); }
 .wb-references { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -418,3 +425,12 @@
 .wb-table[data-objects] col[data-column="shallow_size"], .wb-table[data-objects] col[data-column="retained_size"] { width: 190px; }
 .wb-references tfoot { display: none; }
 .wb-table[data-objects] col[data-column="class"] { width: auto; }
+/* A grouped dominator tree has a count too, and its names need the room. */
+.wb-table[data-objects]:has(col[data-column="objects"]) col:is([data-column="objects"], [data-column="shallow_size"], [data-column="retained_size"]) { width: 130px; }
+.wb-with-paths { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.wb-with-paths tfoot { display: none; }
+.wb-paths { display: flex; align-items: center; gap: 18px; padding: 12px; border-top: 1px solid var(--line); color: var(--mut); }
+.wb .wb-paths button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--tx); }
+.wb .wb-paths button:disabled { opacity: 0.5; }
+.wb .wb-submenu { width: 290px; }
+.wb .wb-paths button.wb-link { margin-left: -14px; padding: 0; border: 0; color: var(--acc); }
