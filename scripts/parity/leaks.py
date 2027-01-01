@@ -169,10 +169,30 @@ NO_LEAK = re.compile(r"No strong paths to referents found from ([\d,]+) referenc
 # A line of the merged tree: its indent, then class and the three numbers.
 MERGED = re.compile(r"^([ |'-]*)([^ |'-].*?)\s*\|\s*([\d,]+) \|\s*([\d,]+) \|\s*([\d,]+)$")
 
+# A line of the tree MAT gives for one leaking referent: its indent, then the
+# object, referents, its own shallow size, that of the referents, and retained.
+SINGLE = re.compile(r"^([ |'-]*)([^ |'-].*?)\s*\|\s*([\d,]+) \|\s*([\d,]+) \|\s*([\d,]+) \|[\s\d,]*$")
 
-def merged_ours(d, dump, command, top, of_mat):
+
+def merged_of_mat(pages):
+    """(column of our rows that names a place, MAT's merged tree as (depth, place,
+    objects, referents, shallow)). The places are classes, but objects when only
+    one referent leaks."""
+    def lines(title, pattern):
+        return [m for _, name, page in pages if name.startswith(title)
+                for m in filter(None, map(pattern.match, page.splitlines()))
+                if not m[2].startswith("Total:")]
+
+    classes = [(len(m[1]) // 3, m[2], number(m[3]), number(m[4]), number(m[5]))
+               for m in lines("Common_paths", MERGED)]
+    objects = [(len(m[1]) // 3, f"0x{address(m[2]):08X}", 1, number(m[3]), number(m[5]))
+               for m in lines("Path_to_referent", SINGLE)]
+    return (1, objects) if objects else (0, classes)
+
+
+def merged_ours(d, dump, command, top, column, of_mat):
     """The merged tree under our row `top`, opened where MAT's report opens it,
-    as (depth, class, objects, referents, shallow). Rows are found by name, as
+    as `merged_of_mat` gives it. Rows are found by their place, in `column`, as
     rows with equal numbers have no order in MAT."""
     out, places, seen = [], [], {}
     for depth, name, *_ in of_mat:
@@ -180,9 +200,9 @@ def merged_ours(d, dump, command, top, of_mat):
         path = (top, *places)
         if path not in seen:
             seen[path] = [line.split(" | ") for line in d.our_rows(dump, command, expand=path)]
-        found = [at for at, row in enumerate(seen[path], 1) if row[0] == name]
+        found = [at for at, row in enumerate(seen[path], 1) if row[column] == name]
         if len(found) != 1:
-            out.append((depth, name, "rows of this name", len(found)))
+            out.append((depth, name, "rows of this place", len(found)))
             break
         places.append(found[0])
         _, _, objects, referents, shallow = seen[path][found[0] - 1]
@@ -200,10 +220,8 @@ def diff_reference_leak(d, dump):
         command = ["reference_leak", name]
         cells = [line.split(" | ") for line in d.our_rows(dump, command)]
         pages = mat_pages(d, dump, " ".join(command))
-        merged = [m for _, title, page in pages if title.startswith("Common_paths")
-                  for m in filter(None, map(MERGED.match, page.splitlines()))
-                  if not m[2].startswith("Total:")]
-        if not merged:
+        column, mat = merged_of_mat(pages)
+        if not mat:
             none = NO_LEAK.search("\n".join(page for _, _, page in pages))
             # MAT gives no message where the dump has no such class.
             mat = (number(none[1]) if none else 0, 1)
@@ -211,8 +229,7 @@ def diff_reference_leak(d, dump):
             if mat != have:
                 faults.append((name, mat, have))
             continue
-        mat = [(len(m[1]) // 3, m[2], number(m[3]), number(m[4]), number(m[5])) for m in merged]
-        have = merged_ours(d, dump, command, len(cells), mat)
+        have = merged_ours(d, dump, command, len(cells), column, mat)
         if mat != have:
             faults.append((name, mat, have))
         examples = [sorted({int(a, 16) for a in ADDRESS.findall(page)})

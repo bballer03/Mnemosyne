@@ -244,14 +244,7 @@ pub(super) fn table<S: Snapshot>(
 
     let mut leaking = Vec::new();
     let mut examples = Vec::new();
-    let t = std::time::Instant::now();
     let candidates = reaching(snapshot, &roots, &references, &mut skipped);
-    eprintln!(
-        "DBG {} of {} reach, {:?}",
-        candidates.len(),
-        references.len(),
-        t.elapsed()
-    );
     for &(reference, referent) in walk(OperationPhase::Analyzing, "references", candidates.iter()) {
         if let Some(path) = path_through(&heap, &roots, referent, reference, &mut skipped) {
             leaking.push(referent);
