@@ -7,7 +7,7 @@ import {
   type PointerEvent,
 } from "react";
 
-import { cellText, columnLabel, count, sizeCell, sharePercent } from "./format";
+import { cellText, columnLabel, count, NOT_AVAILABLE, sizeCell, sharePercent } from "./format";
 import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
 import type { At } from "./Menu";
 import { useWorkbenchStore, type Tab } from "./store";
@@ -22,6 +22,7 @@ import {
   TREE_MORE,
   type Item,
   type Selected,
+  type Sort,
   type Table,
 } from "./table";
 
@@ -128,11 +129,21 @@ function useView(table: Table, count: number) {
   return { box, measure, reveal, first, start, end, above, below };
 }
 
-function Header({ tab, column, label }: { tab: Tab; column: QueryColumn; label: string }) {
+function ShareValue({ value, whole }: { value: QueryCell; whole: number | undefined }) {
+  if (whole === undefined || typeof value !== "number") return <i>{NOT_AVAILABLE}</i>;
+  return <ResultValue column={SHARE_COLUMN} value={[value, whole]} />;
+}
+
+const SHARE_COLUMN: QueryColumn = { name: "heap_share", type: "share" };
+
+type HeaderProps = { tab: Tab; column: QueryColumn; label: string; defaultSort?: Sort; filter: boolean };
+
+function Header({ tab, column, label, defaultSort, filter }: HeaderProps) {
   const table = tab.table!;
   const width = useWorkbenchStore((state) => state.widths[column.name]);
   const { arrange, resize } = useWorkbenchStore.getState();
-  const sorted = table.sort?.column === column.name ? table.sort : undefined;
+  const order = table.sort ?? defaultSort;
+  const sorted = order?.column === column.name ? order : undefined;
   const drag = useRef<{ x: number; width: number }>(undefined);
   const cell = useRef<HTMLTableCellElement>(null);
   const current = () => cell.current?.offsetWidth || width || 160;
@@ -172,7 +183,7 @@ function Header({ tab, column, label }: { tab: Tab; column: QueryColumn; label: 
           {label}
           {sorted ? <span aria-hidden="true">{sorted.descending ? " ↓" : " ↑"}</span> : null}
         </button>
-        <FilterBox tab={tab} column={column} />
+        {filter ? <FilterBox tab={tab} column={column} /> : null}
       </div>
       <span
         className="wb-grip"
@@ -229,14 +240,22 @@ export const LETTERS: Record<string, string> = {
   r: "show_retained_set",
 };
 
+/** A last column the host does not send: each row's part of the used heap. */
+export type Share = { of: string; whole: number | undefined };
+
 type Props = {
   tab: Tab;
+  share?: Share;
+  /** The order the host gives the rows in when none is asked for. */
+  defaultSort?: Sort;
+  /** Columns whose filter box is elsewhere. */
+  unfiltered?: string[];
   onMenu: (at: At) => void;
   /** Run a query on the selected rows, if it is registered and takes them. */
   onQuery: (query: string) => void;
 };
 
-export function ResultTable({ tab, onMenu, onQuery }: Props) {
+export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfiltered }: Props) {
   const table = tab.table!;
   const widths = useWorkbenchStore((state) => state.widths);
   const { select, changeTable } = useWorkbenchStore.getState();
@@ -426,7 +445,7 @@ export function ResultTable({ tab, onMenu, onQuery }: Props) {
     if (item.kind === "loading") {
       return (
         <tr key={`loading ${at}`} className="wb-loading">
-          <td colSpan={columns.length}>
+          <td colSpan={columns.length + (share ? 1 : 0)}>
             <i style={{ paddingLeft: item.depth * 18 }}>Loading…</i>
           </td>
         </tr>
@@ -459,6 +478,7 @@ export function ResultTable({ tab, onMenu, onQuery }: Props) {
               ) : null}
             </td>
           ))}
+          {share ? <td /> : null}
         </tr>
       );
     }
@@ -503,6 +523,11 @@ export function ResultTable({ tab, onMenu, onQuery }: Props) {
             )}
           </td>
         ))}
+        {share ? (
+          <td data-column="heap_share">
+            <ShareValue value={item.row.cells[columns.findIndex((column) => column.name === share.of)]!} whole={share.whole} />
+          </td>
+        ) : null}
       </tr>
     );
   }
@@ -534,12 +559,25 @@ export function ResultTable({ tab, onMenu, onQuery }: Props) {
             {columns.map((column) => (
               <col key={column.name} data-column={column.name} style={{ width: widths[column.name] }} />
             ))}
+            {share ? <col data-column="heap_share" /> : null}
           </colgroup>
           <thead>
             <tr>
               {columns.map((column) => (
-                <Header key={column.name} tab={tab} column={column} label={columnLabel(column)} />
+                <Header
+                  key={column.name}
+                  tab={tab}
+                  column={column}
+                  label={columnLabel(column)}
+                  defaultSort={defaultSort}
+                  filter={!unfiltered?.includes(column.name)}
+                />
               ))}
+              {share ? (
+                <th scope="col" data-column="heap_share">
+                  Share of heap
+                </th>
+              ) : null}
             </tr>
           </thead>
           <tbody>
@@ -558,6 +596,7 @@ export function ResultTable({ tab, onMenu, onQuery }: Props) {
                     ) : null}
                   </td>
                 ))}
+                {share ? <td /> : null}
               </tr>
             </tfoot>
           ) : null}

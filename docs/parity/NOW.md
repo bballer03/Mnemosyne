@@ -5,9 +5,15 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-08, P2-09, P2-10
+**Next three rows:** P2-09, P2-10, P2-11
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-08 done (histogram screen)
+- ui/src/workbench/Histogram.tsx (toolbar); `regroup` in store.ts; ResultTable
+  takes `share`, `defaultSort`, `unfiltered`. The share column is the UI's own.
+- Browser test 16: `-t "histogram groups"`, HISTOGRAM_SCREENSHOT. All sixteen:
+  `flock ../heavy.lock bash target/p2-08/all.sh` (build ui and mnemosyne-web first).
 
 ## P2-07 done (heap overview)
 - The workbench opens on the overview: `tabs[0]` in store.ts, filled by `load`;

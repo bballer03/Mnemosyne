@@ -278,7 +278,27 @@
 .wb-table col[data-column="class"] { width: 48%; }
 .wb-table[data-tree] col[data-column="class"] { width: 36%; }
 .wb-table col[data-column="address"] { width: 160px; }
-.wb-table col[data-column="retained_share"] { width: 210px; }
+.wb-table col[data-column="retained_share"],
+.wb-table col[data-column="heap_share"] { width: 210px; }
+.wb .wb-groups { display: flex; align-items: center; gap: 10px; }
+.wb .wb-groups button { color: var(--mut); border-bottom: 1px solid transparent; }
+.wb .wb-groups button[aria-pressed="true"] { color: var(--tx); border-bottom-color: var(--tx); font-weight: 500; }
+.wb-class-filter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 352px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--mut);
+}
+.wb-class-filter:focus-within { border-color: var(--acc); }
+.wb .wb-class-filter input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--tx); font: 12.5px "IBM Plex Mono", ui-monospace, monospace; }
+.wb-class-filter .wb-filter-error { top: 31px; }
 .wb-table tbody tr { height: 26px; cursor: default; user-select: none; }
 .wb-table tbody tr.wb-space { height: 0; }
 .wb-table tr[aria-selected="true"] td { background: var(--sel); }

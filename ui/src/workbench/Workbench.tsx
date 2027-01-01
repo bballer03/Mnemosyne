@@ -20,6 +20,7 @@ import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
+import { HistogramBar, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
@@ -174,9 +175,15 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
   );
 }
 
-type ResultProps = { tab: Tab; onMenu: (at: At) => void; onQuery: (query: string) => void };
+type ResultProps = {
+  tab: Tab;
+  /** Set for a histogram: the used heap its rows are parts of. */
+  histogram?: { heap: number | undefined };
+  onMenu: (at: At) => void;
+  onQuery: (query: string) => void;
+};
 
-function Result({ tab, onMenu, onQuery }: ResultProps) {
+function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -186,7 +193,17 @@ function Result({ tab, onMenu, onQuery }: ResultProps) {
       </p>
     );
   }
-  return <ResultTable key={tab.table!.resultId} tab={tab} onMenu={onMenu} onQuery={onQuery} />;
+  return (
+    <ResultTable
+      key={tab.table!.resultId}
+      tab={tab}
+      onMenu={onMenu}
+      onQuery={onQuery}
+      share={histogram && { of: "shallow_size", whole: histogram.heap }}
+      defaultSort={histogram && { column: "shallow_size", descending: true }}
+      unfiltered={histogram && ["class"]}
+    />
+  );
 }
 
 export function Workbench() {
@@ -210,6 +227,7 @@ export function Workbench() {
   const [rowMenu, setRowMenu] = useState<At & { id: string }>();
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
   const busy = runningTab(tabs) !== undefined;
+  const histogram = isHistogram(recent.find((run) => run.id === activeId));
 
   useEffect(() => {
     reset(artifact);
@@ -228,7 +246,7 @@ export function Workbench() {
         event.preventDefault();
         useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
       } else if (event.ctrlKey && key === "f") {
-        const filter = document.querySelector<HTMLInputElement>(".wb-table thead input");
+        const filter = document.querySelector<HTMLInputElement>(".wb-class-filter input, .wb-table thead input");
         if (!filter) return;
         event.preventDefault();
         filter.focus();
@@ -346,7 +364,11 @@ export function Workbench() {
         <main>
           <div className="wb-toolbar">
             <History at={history} onOpenChange={setHistory} />
-            <span className="wb-muted">{tab?.title}</span>
+            {tab && histogram ? (
+              <HistogramBar tab={tab} command={histogram} busy={busy} />
+            ) : (
+              <span className="wb-muted">{tab?.title}</span>
+            )}
             {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
             <button
               type="button"
@@ -361,7 +383,12 @@ export function Workbench() {
             {tab?.id === OVERVIEW ? (
               <Overview tab={tab} heap={heap} busy={busy} onMenu={openRowMenu} onQuery={runOnSelection} />
             ) : tab ? (
-              <Result tab={tab} onMenu={openRowMenu} onQuery={runOnSelection} />
+              <Result
+                tab={tab}
+                histogram={histogram && { heap: heap && Number(heap.used_heap) }}
+                onMenu={openRowMenu}
+                onQuery={runOnSelection}
+              />
             ) : null}
           </div>
         </main>

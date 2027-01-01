@@ -37,6 +37,16 @@ export type From = SelectedRows & { subject: string };
 /** `command` is the words of `run`: the query, its objects and its `-flag`s. */
 export type Run = { id: string; title: string; command: string[]; from?: From };
 
+/** The arguments of `histogram` that make it a tree, and what each groups by. */
+export const GROUPINGS = [
+  { flag: undefined, label: "Class" },
+  { flag: "-by_package", label: "Package" },
+  { flag: "-by_superclass", label: "Superclass" },
+  { flag: "-by_class_loader", label: "Class loader" },
+] as const;
+
+const groupingOf = (word: string) => GROUPINGS.find((grouping) => grouping.flag === word);
+
 /** A closed result with more rows than this is dropped, not kept for history. */
 const KEEP_ROWS = 1_000_000;
 
@@ -68,6 +78,8 @@ type WorkbenchState = {
   open: (command: string | string[], from?: From) => Promise<string | undefined>;
   /** Show a query of the history, running it only if its result is gone. */
   reopen: (run: Run) => Promise<string | undefined>;
+  /** Show a tab's query grouped another way, in the tab's place. */
+  regroup: (id: string, flag: string | undefined) => void;
   /** Drop the tab of a run that gave nothing, and go back to the tab before. */
   discard: (id: string) => void;
   activate: (id: string) => void;
@@ -120,7 +132,11 @@ const TITLE_CHARS = 48;
 /** The query, then what it ran on: class names without their packages. */
 function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
-  const words = args.map((word) => (/^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word));
+  const words = args.map((word) => {
+    const grouping = groupingOf(word);
+    if (grouping) return `by ${grouping.label.toLowerCase()}`;
+    return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
+  });
   const title = [sentenceCase(query!), ...on, ...words].join(" ");
   return title.length > TITLE_CHARS ? `${title.slice(0, TITLE_CHARS)}…` : title;
 }
@@ -222,6 +238,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         update(id, ended);
         return ended.error;
       }
+    },
+    regroup: (id, flag) => {
+      const run = get().history.find((other) => other.id === id);
+      if (!run) return;
+      const command = run.command.filter((word) => !groupingOf(word));
+      if (flag) command.push(flag);
+      // Runs on selected rows are numbered; the number stays with the tab.
+      const number = run.from ? ` ${id.slice(id.lastIndexOf(" ") + 1)}` : "";
+      const next = `${command.join(" ")}${number}`;
+      if (next === id) return;
+      const at = get().tabs.findIndex((tab) => tab.id === id);
+      void get().reopen({ id: next, title: titleOf(command, run.from), command, from: run.from });
+      const tabs = get().tabs.slice();
+      const moved = tabs.findIndex((tab) => tab.id === next);
+      if (moved < 0) return;
+      tabs.splice(at, 0, ...tabs.splice(moved, 1));
+      set({ tabs });
+      get().close(id);
     },
     discard: (id) => {
       const { visits, at, tabs } = get();

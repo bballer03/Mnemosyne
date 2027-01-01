@@ -51,6 +51,7 @@ import { join, resolve } from "node:path";
 import { connect } from "node:net";
 import { request } from "node:http";
 import { chromium, type Page } from "playwright-core";
+import { count, sharePercent, sizeCell } from "../src/workbench/format";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
 const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
@@ -756,7 +757,7 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       // P1-09 acceptance: MAT's eight rows.
       await filter(page, "Objects", ">1000");
       await status.getByText("8 of 863 rows").waitFor();
-      const classes = page.getByRole("button", { name: "Class" });
+      const classes = page.locator("thead").getByRole("button", { name: "Class" });
       await classes.click();
       await page.locator('th[data-column="class"][aria-sort="ascending"]').waitFor();
       expect((await texts(page)).map((row) => [row[0], row[1]])).toEqual([
@@ -1269,7 +1270,7 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
 
     // Ctrl F is the filter.
     await press("Control+f");
-    expect(await page.evaluate(() => document.activeElement?.closest("thead") !== null)).toBe(true);
+    expect(await page.evaluate(() => document.activeElement?.closest(".wb-class-filter") !== null)).toBe(true);
     await page.keyboard.type("DumpSet\\$Node");
     await press("Enter");
     await status.getByText("1 of 863 rows").waitFor();
@@ -1435,6 +1436,138 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
     await page.getByRole("button", { name: "Open dominator tree" }).click();
     await page.locator("tbody tr").first().getByText(told[0]![0]!).waitFor();
     expect(await active.innerText()).toBe("Dominator tree");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the histogram groups its classes, filters them and shows each row's share of the heap", async () => {
+  const { MNEMOSYNE_CLI, HISTOGRAM_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    const shot = async (name: string) => {
+      if (HISTOGRAM_SCREENSHOT) await page.screenshot({ path: resolve(HISTOGRAM_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    /** Class, objects, shallow size and share of each row in the page. */
+    const texts = () =>
+      rows.evaluateAll((all) =>
+        all.map((row) =>
+          [...row.querySelectorAll("td")].map(
+            (cell) => cell.querySelector(".wb-class")?.getAttribute("title") ?? cell.textContent!,
+          ),
+        ),
+      );
+    const USED_HEAP = 5_653_648;
+    const cells = (name: string, objects: number, shallow: number) => [
+      name,
+      count(objects),
+      sizeCell(shallow),
+      `${sharePercent([shallow, USED_HEAP]).toFixed(1)}%`,
+    ];
+    /** The rows `run` prints, as the table writes them. */
+    const told = (args: string[]) =>
+      cliRows(args).map((line) => {
+        const [name, objects, shallow] = line.split(" | ");
+        return cells(name!, Number(objects), Number(shallow));
+      });
+    const shows = async (expected: string[][]) => {
+      await page.waitForFunction(
+        ([name, objects]) => {
+          const row = document.querySelector("tbody tr[aria-selected]");
+          return row?.querySelector(".wb-class")?.getAttribute("title") === name && row.children[1]?.textContent === objects;
+        },
+        expected[0]!,
+        { timeout: 30_000 },
+      );
+      expect((await texts()).slice(0, expected.length)).toEqual(expected);
+    };
+    const groups = page.getByRole("group", { name: "Group by" });
+    const pressed = () => groups.locator('[aria-pressed="true"]').innerText();
+    const group = (label: string) => groups.getByRole("button", { name: label, exact: true }).click();
+
+    // By class, largest shallow size first, with the numbers of the spec.
+    await shows(told(["--limit", "8", "histogram"]));
+    expect((await texts())[0]).toEqual(cells("byte[]", 10_325, 3_857_160));
+    expect(await pressed()).toBe("Class");
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("shallow_size");
+    expect(await page.getByRole("textbox", { name: "Filter Class" }).count()).toBe(1);
+    await shot("");
+
+    // The toolbar filter is the class filter.
+    const filter = page.getByRole("textbox", { name: "Filter Class" });
+    await page.keyboard.press("Control+f");
+    await page.keyboard.type("DumpSet\\$Node$|^java\\.lang\\.String$");
+    await page.keyboard.press("Enter");
+    await shows([cells("DumpSet$Node", 20_000, 480_000), cells("java.lang.String", 8_238, 197_712)]);
+    expect(await rows.count()).toBe(2);
+    expect(await page.locator("tfoot").innerText()).toContain("Total of 2 filtered rows");
+    expect(await page.locator("footer").innerText()).toContain("2 of 863 rows");
+    await shot("-filter");
+    await filter.fill("(");
+    await filter.press("Enter");
+    await page.getByRole("alert").first().waitFor();
+    expect(await rows.count()).toBe(2);
+    await filter.fill("");
+    await filter.press("Enter");
+    await shows(told(["--limit", "3", "histogram"]));
+
+    // Each grouping takes the tab's place and keeps its name apart.
+    const tabs = () => page.getByRole("tab").allInnerTexts();
+    await group("Class loader");
+    await shows(told(["--limit", "3", "histogram", "-by_class_loader"]));
+    expect(await texts()).toEqual([
+      cells("<bootstrap>", 32_047, 5_134_968),
+      expect.arrayContaining(["22,011", sizeCell(518_664)]),
+      expect.arrayContaining(["1", "16 B"]),
+    ]);
+    expect(await tabs()).toEqual(["Overview", "Histogram by class loader"]);
+    expect(await pressed()).toBe("Class loader");
+
+    await group("Superclass");
+    await shows([cells("java.lang.Object", 54_059, USED_HEAP)]);
+    expect(await rows.count()).toBe(1);
+    await page.getByRole("button", { name: "Open row" }).first().click();
+    await page.locator('tbody tr[aria-level="2"]').first().waitFor();
+
+    await group("Package");
+    await shows(told(["--limit", "5", "histogram", "-by_package"]));
+    expect(await tabs()).toEqual(["Overview", "Histogram by package"]);
+    await shot("-package");
+
+    // A grouping seen before is shown again without a new run.
+    const runs: string[] = [];
+    page.on("request", (sent) => sent.url().includes("/invoke/run_query") && runs.push(sent.url()));
+    await group("Class");
+    await shows(told(["--limit", "3", "histogram"]));
+    expect(await tabs()).toEqual(["Overview", "Histogram"]);
+    expect(runs).toEqual([]);
+
+    // A histogram of selected rows is grouped as well, and says what it is of.
+    await rows.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Histogram/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 1);
+    await group("Package");
+    await shows([cells("byte[]", 10_325, 3_857_160)]);
+    expect((await tabs()).at(-1)).toBe("Histogram byte[] by package");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
