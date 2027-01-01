@@ -58,8 +58,16 @@ def entry(row):
 
 
 def diff_system_properties(d, dump):
-    theirs = [entry(r) for r in d.csv_rows(d.mat_query(dump, "system_properties"))]
     answer = ask(d, dump, "system_properties")
+    try:
+        page = d.mat_query(dump, "system_properties")
+    except d.ToolError as failure:
+        # MAT gives no table for a dump without java.lang.System: then ours
+        # must say why it has none.
+        if not answer.get("success") and "not available" in json.dumps(answer):
+            return []
+        return [("system_properties", str(failure)[-200:], str(answer)[:300])]
+    theirs = [entry(r) for r in d.csv_rows(page)]
     if not answer.get("success"):
         return [] if not theirs else [("system_properties", len(theirs), str(answer)[:300])]
     ours = [entry(row) for row in cells(answer)]
