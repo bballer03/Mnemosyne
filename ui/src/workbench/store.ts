@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
-import { queryBridge, type SelectedRows } from "./query-client";
+import { queryBridge, type QueryCell, type SelectedRows } from "./query-client";
 import {
   CHUNK,
   message,
@@ -22,7 +22,8 @@ export type Tab = {
   id: string;
   /** The query, and what the rows it ran on are called. */
   title: string;
-  status: "running" | "done" | "failed" | "cancelled";
+  /** The overview waits until there is a heap to ask about. */
+  status: "waiting" | "running" | "done" | "failed" | "cancelled";
   table?: Table;
   error?: string;
   /** Selected rows, the last selected one last. */
@@ -39,7 +40,11 @@ export type Run = { id: string; title: string; command: string[]; from?: From };
 /** A closed result with more rows than this is dropped, not kept for history. */
 const KEEP_ROWS = 1_000_000;
 
-export type HeapFacts = { usedBytes: number; objects: number; classes: number };
+/** The row of `heap_dump_overview`, by column name. */
+export type HeapFacts = Record<string, QueryCell>;
+
+/** The first tab, which is always there: its table is the biggest objects. */
+const overview = (): Tab => ({ id: OVERVIEW, title: "Overview", status: "waiting", selected: [] });
 
 type WorkbenchState = {
   /** The open artifact. Results number the objects of one heap. */
@@ -57,6 +62,8 @@ type WorkbenchState = {
   /** Column widths the user set, by column name. */
   widths: Record<string, number>;
   reset: (heap: unknown) => void;
+  /** Ask what the overview shows, once for each heap. */
+  load: () => Promise<void>;
   /** Every run on selected rows has a tab of its own. Gives why a run failed. */
   open: (command: string | string[], from?: From) => Promise<string | undefined>;
   /** Show a query of the history, running it only if its result is gone. */
@@ -95,6 +102,14 @@ function release(resultId: string) {
   void queryBridge()?.closeQueryResult(resultId).catch(() => undefined);
 }
 
+/** How a run that gave no result ended. */
+function outcome(error: unknown): Pick<Tab, "status" | "error"> {
+  const cancelled =
+    isOperationCancelledError(error) ||
+    useInvestigationStore.getState().activeOperation?.status === "cancelling";
+  return cancelled ? { status: "cancelled" } : { status: "failed", error: message(error) };
+}
+
 /** Only the last sort or filter asked of a result counts. */
 const asked = new Map<string, number>();
 
@@ -121,7 +136,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
   };
 
   const fresh = () => ({
-    tabs: [],
+    tabs: [overview()],
     activeId: OVERVIEW,
     history: [],
     closed: {},
@@ -135,6 +150,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     widths: {},
     reset: (heap) => {
       if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined });
+    },
+    load: async () => {
+      const bridge = queryBridge();
+      const { heap, tabs } = get();
+      const first = tabs[0]!;
+      if (!bridge || first.status !== "waiting") return;
+      const tab: Tab = { ...first, status: "running" };
+      set({ tabs: [tab, ...tabs.slice(1)] });
+      const wanted = () => get().heap === heap && get().tabs.includes(tab);
+      try {
+        const told = await bridge.runQuery(["heap_dump_overview"]);
+        release(told.resultId);
+        if (!wanted()) return;
+        const { cells } = told.rows[0]!;
+        set({ facts: Object.fromEntries(told.columns.map((column, at) => [column.name, cells[at]!])) });
+        const biggest = await bridge.runQuery(["biggest_objects"]);
+        if (!wanted()) {
+          release(biggest.resultId);
+          return;
+        }
+        update(OVERVIEW, { status: "done", table: newTable(biggest) });
+      } catch (error) {
+        if (!wanted()) return;
+        update(OVERVIEW, outcome(error));
+      }
     },
     open: (command, from) => {
       const words = typeof command === "string" ? [command] : command;
@@ -175,29 +215,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           release(page.resultId);
           return;
         }
-        // Only a histogram of the whole heap counts the heap.
-        if (command.length === 1 && command[0] === "histogram" && !from) {
-          set({
-            facts: {
-              usedBytes: page.totals.shallow_size,
-              objects: page.totals.objects,
-              classes: page.totalRows,
-            },
-          });
-        }
         update(id, { status: "done", table: newTable(page) });
       } catch (error) {
         if (!wanted()) return;
-        const cancelled =
-          isOperationCancelledError(error) ||
-          useInvestigationStore.getState().activeOperation?.status === "cancelling";
-        update(
-          id,
-          cancelled
-            ? { status: "cancelled" }
-            : { status: "failed", error: message(error) },
-        );
-        if (!cancelled) return message(error);
+        const ended = outcome(error);
+        update(id, ended);
+        return ended.error;
       }
     },
     discard: (id) => {
@@ -217,7 +240,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     close: (id) => {
       const { tabs, activeId, closed } = get();
       const at = tabs.findIndex((tab) => tab.id === id);
-      if (at < 0) return;
+      if (at < 0 || id === OVERVIEW) return;
       const tab = tabs[at]!;
       const { table } = tab;
       const keep = table !== undefined && table.allRows <= KEEP_ROWS;

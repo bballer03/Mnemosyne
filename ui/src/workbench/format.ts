@@ -10,6 +10,8 @@ const COLUMN_LABELS: Record<string, string> = {
   retained_share: "Share of heap",
 };
 
+export const NOT_AVAILABLE = "not available";
+
 const MB = 1024 * 1024;
 
 function oneDecimal(value: number): string {

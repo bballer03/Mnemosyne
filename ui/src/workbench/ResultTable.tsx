@@ -222,7 +222,7 @@ function FilterBox({ tab, column }: { tab: Tab; column: QueryColumn }) {
 }
 
 /** The letters that run a query on the selected rows, once it is registered. */
-const LETTERS: Record<string, string> = {
+export const LETTERS: Record<string, string> = {
   g: "path2gc",
   d: "immediate_dominators",
   t: "show_dominator_tree",

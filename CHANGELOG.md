@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Queries `heap_dump_overview` (what the dump is) and `biggest_objects` (the few
+  objects that retain the most, and the remainder), with their MCP tools, and an
+  overview screen in the new workbench. Saved indexes are rebuilt once.
 - Local server mode, `mnemosyne-web <dump> [--port N] [--ui DIR]` (in
   `tauri/session-ops`): the built UI in a browser, running the desktop app's
   commands on that dump. Listens on 127.0.0.1 only and needs the token in the

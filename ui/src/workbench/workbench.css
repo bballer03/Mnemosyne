@@ -216,7 +216,6 @@
 .wb-result > .wb-message { flex: none; }
 .wb-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }
 .wb-message { margin: 0; padding: 16px 12px; }
-.wb-message dl { display: flex; gap: 32px; margin-bottom: 16px; }
 .wb dt { color: var(--mut); }
 .wb dd { margin: 0; overflow-wrap: anywhere; }
 
@@ -319,3 +318,40 @@
 .wb-running { margin-left: auto; display: flex; gap: 16px; }
 .wb .wb-running button { color: var(--acc); }
 .wb .wb-new { width: 38px; flex: none; color: var(--mut); font-size: 17px; }
+
+/* The overview: design/Overview.png, without the later phases' sentences. */
+.wb-overview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  align-content: start;
+  gap: 32px 40px;
+  padding: 24px;
+}
+.wb-overview h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.wb .wb-bars td { height: 34px; border-bottom: 0; }
+.wb-bars td:first-child { width: 42%; padding-left: 0; }
+.wb-bars td:last-child { white-space: nowrap; padding-right: 0; }
+.wb-bars tr[tabindex] { cursor: pointer; }
+.wb-bars .wb-track { width: 24%; }
+.wb .wb-bars td.wb-track b { display: block; height: 14px; margin: 0; }
+.wb .wb-bars td.wb-track b[data-rest] { background: var(--line); }
+.wb-overview dl { margin: 0; }
+.wb-overview dl > div,
+.wb-overview li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.wb-overview dl > div { min-height: 27px; }
+.wb-overview dd { text-align: right; min-width: 0; }
+.wb-overview ul { margin: 0; padding: 0; list-style: none; }
+.wb-overview li { padding: 6px 0; }
+.wb-overview li strong,
+.wb-overview li span { display: block; font-weight: 500; }
+.wb-overview li span { font-weight: 400; }
+.wb .wb-overview .wb-link { margin: 0; }

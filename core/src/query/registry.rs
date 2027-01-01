@@ -16,6 +16,8 @@ use crate::hprof::{ClassId, ClassInfo};
 use crate::operation::{quiet, stop_asked, walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
+use super::overview;
+
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
     pub name: &'static str,
@@ -158,8 +160,47 @@ const HISTOGRAM_MIN_RETAINED_COLUMNS: &[Column] = &[
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 
+const OVERVIEW_COLUMNS: &[Column] = &[
+    column("used_heap", ColumnKind::Bytes, false),
+    column("objects", ColumnKind::Count, false),
+    column("classes", ColumnKind::Count, false),
+    column("class_loaders", ColumnKind::Count, false),
+    column("gc_roots", ColumnKind::Count, false),
+    column("unreachable_objects", ColumnKind::Count, false),
+    column("unreachable_size", ColumnKind::Bytes, false),
+    column("unreachable_fate", ColumnKind::Text, false),
+    column("jvm_version", ColumnKind::Text, false),
+    column("taken", ColumnKind::Text, false),
+    column("identifier_size", ColumnKind::Text, false),
+    column("compressed_references", ColumnKind::Text, false),
+    column("heap", ColumnKind::Text, false),
+];
+
+/// What the row after the biggest objects is called.
+const REMAINDER: &str = "Remainder";
+
 /// Every query there is.
 pub const QUERIES: &[QuerySpec] = &[
+    QuerySpec {
+        name: "heap_dump_overview",
+        category: "Overview",
+        help: "Say what the dump is: its sizes, counts and the JVM that wrote it",
+        flags: &[],
+        objects: Objects::None,
+        columns: OVERVIEW_COLUMNS,
+        tree: false,
+        rows: heap_dump_overview,
+    },
+    QuerySpec {
+        name: "biggest_objects",
+        category: "Overview",
+        help: "List the few objects that retain the most, and what is left",
+        flags: &[],
+        objects: Objects::None,
+        columns: TREE_COLUMNS,
+        tree: false,
+        rows: biggest_objects,
+    },
     QuerySpec {
         name: "histogram",
         category: "Overview",
@@ -1082,6 +1123,8 @@ trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn list_objects(&self, input: &ObjectSet) -> Vec<Row>;
     fn dominator_tree(&self) -> Vec<Row>;
+    fn heap_dump_overview(&self) -> Vec<Row>;
+    fn biggest_objects(&self) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -1099,6 +1142,26 @@ fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
 
 fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.dominator_tree()
+}
+
+fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.heap_dump_overview()
+}
+
+fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.biggest_objects()
+}
+
+/// A row that stands for no object.
+fn plain_row(what: &str, cells: Vec<CellValue>) -> Row {
+    Row {
+        cells,
+        of: RowOf::Group(Arc::new(Group {
+            what: what.to_string(),
+            own: None,
+            rows: Vec::new(),
+        })),
+    }
 }
 
 impl<S: Snapshot> Source<'_, S> {
@@ -1343,6 +1406,35 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 
     fn dominator_tree(&self) -> Vec<Row> {
         self.dominator_level(VIRTUAL_ROOT_ID)
+    }
+
+    fn heap_dump_overview(&self) -> Vec<Row> {
+        vec![plain_row("the whole heap", overview::facts(self.snapshot))]
+    }
+
+    fn biggest_objects(&self) -> Vec<Row> {
+        let (top, heap) = overview::biggest(self.dominator);
+        let mut left = heap;
+        let mut rows: Vec<Row> = top
+            .into_iter()
+            .filter_map(|(id, retained)| {
+                let mut row = self.object_row(self.snapshot.number_of(id)?, id);
+                row.cells.push(CellValue::Share(retained, heap));
+                left -= retained;
+                Some(row)
+            })
+            .collect();
+        if left > 0 {
+            let cells = vec![
+                CellValue::Null,
+                CellValue::Str(REMAINDER.to_string()),
+                CellValue::Null,
+                CellValue::Int(left as i64),
+                CellValue::Share(left, heap),
+            ];
+            rows.push(plain_row(REMAINDER, cells));
+        }
+        rows
     }
 }
 

@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q89 (2027-01-01) P2-07: what the overview leaves out or changes
+Choices: (a) the workbench now opens on the overview; the histogram is a link on
+it, not run at once. (b) Two new queries and MCP tools, `heap_dump_overview` and
+`biggest_objects`. (c) "File" shows the file's name, not its full path: the host
+keeps paths from the page on purpose. (d) "Taken" is in UTC, as the core has no
+time zones. (e) The JVM is the version number only (`java.version`, else
+`java.specification.version`, as MAT falls back), not MAT's three lines.
+Reason: spec and design, with the smallest change; each is easy to change.
+Answer:
+
 ## Q88 (2027-01-01) P2-05: queries that need objects, with nothing selected
 The spec offers such a query only when the selection stands for an object, and
 also asks for all queries in the palette. Choice: with nothing selected the

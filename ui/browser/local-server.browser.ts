@@ -39,6 +39,9 @@
  * The eleventh takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
  * generated-compressed.hprof; MENU_SCREENSHOT keeps pictures.
  *
+ * The fifteenth takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
+ * generated-compressed.hprof; OVERVIEW_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -462,6 +465,11 @@ test("the query console shows the first 1000 rows of a large result and counts t
 
 /** The rows `mnemosyne-cli run` prints, as the cells the host sends. */
 /** Run a query of the whole heap from the palette. */
+/** The workbench opens on the overview; the histogram is a link on it. */
+async function openHistogram(page: Page) {
+  await page.getByRole("button", { name: "Open histogram" }).click({ timeout: 60_000 });
+}
+
 async function runQuery(page: Page, query: string) {
   await page.getByRole("button", { name: "Run a query" }).click();
   await page.getByRole("combobox").fill(query);
@@ -609,6 +617,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
 
     // The top bar and the first histogram row.
     const banner = page.getByRole("banner");
@@ -633,11 +642,12 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
 
     // A finished result is shown again, not computed again.
-    expect(sent("run_query")).toBe(2);
+    // Two queries for the overview, then one for each tab.
+    expect(sent("run_query")).toBe(4);
     await runQuery(page, "histogram");
     await rows.first().getByText(name!).waitFor();
     expect(await tabs.count()).toBe(3);
-    expect(sent("run_query")).toBe(2);
+    expect(sent("run_query")).toBe(4);
 
     // Selecting rows fills the status bar and the inspector.
     await rows.nth(0).click();
@@ -669,8 +679,9 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     await page.keyboard.press("Control+w");
     await page.keyboard.press("Control+w");
     expect(await tabs.allInnerTexts()).toEqual(["Overview"]);
-    // Both results are kept, to be opened again from the history.
-    expect(sent("close_query_result")).toBe(0);
+    // Both results are kept, to be opened again from the history. The one closed
+    // is the row of facts, which the page has read.
+    expect(sent("close_query_result")).toBe(1);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -699,6 +710,7 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       await page.goto(new TextDecoder().decode(first.value).trim());
       await page.waitForURL("**/dashboard**", { timeout: 60_000 });
       await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
       await page.locator("tbody tr[aria-selected]").first().waitFor({ timeout: 60_000 });
       await work(page);
       await page.close();
@@ -870,6 +882,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
     const data = page.locator("tbody tr[aria-selected]");
@@ -968,6 +981,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
     const data = page.locator("tbody tr[aria-selected]");
@@ -985,7 +999,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     const object = await data.first().innerText();
     await runQuery(page, "dominator_tree");
     await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
-    expect(sent("run_query")).toBe(3);
+    expect(sent("run_query")).toBe(5);
 
     // Back and forward, by button and by key.
     expect(await forward.isDisabled()).toBe(true);
@@ -1020,7 +1034,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await status.getByText("8,238 of 8,238 rows").waitFor();
     expect(await data.first().innerText()).toBe(object);
     expect(await active.innerText()).toBe("List objects String");
-    expect(sent("run_query")).toBe(3);
+    expect(sent("run_query")).toBe(5);
 
     // So does the query menu, and the history by keyboard.
     await page.keyboard.press("Control+w");
@@ -1028,7 +1042,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await history.waitFor();
     await page.keyboard.press("Enter");
     await status.getByText("8,238 of 8,238 rows").waitFor();
-    expect(sent("run_query")).toBe(3);
+    expect(sent("run_query")).toBe(5);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -1056,6 +1070,7 @@ test("the palette and the argument dialog run any query of the registry", async 
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
     const data = page.locator("tbody tr[aria-selected]");
@@ -1179,6 +1194,9 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     // No mouse from here on.
     await page.getByRole("link", { name: "New workbench" }).press("Enter");
+    // The links can be pressed once the overview has loaded.
+    await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Open histogram" }).press("Enter");
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
     const selected = page.locator('tbody tr[aria-selected="true"]');
@@ -1319,6 +1337,104 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.emulateMedia({ colorScheme: "light" });
     await shot("-light");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the workbench opens on the overview, whose biggest objects are rows with a menu", async () => {
+  const { MNEMOSYNE_CLI, OVERVIEW_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+
+    const active = page.getByRole("tab", { selected: true });
+    const bars = page.getByRole("table", { name: "Biggest objects by retained size" });
+    await bars.waitFor({ timeout: 60_000 });
+    expect(await active.innerText()).toBe("Overview");
+
+    // The facts of docs/parity/specs/P2-07-overview.md, as MAT gives them.
+    const facts = page.getByRole("region", { name: "Heap facts" });
+    const fact = (label: string) => facts.locator("dl > div", { has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd").innerText();
+    expect(await fact("Used heap")).toBe("5.4 MB");
+    expect(await fact("Objects")).toBe(OBJECTS);
+    expect(await fact("Classes")).toBe("863");
+    expect(await fact("Class loaders")).toBe("5");
+    expect(await fact("GC roots")).toBe("832");
+    expect(await fact("JVM")).toBe("21.0.13.1");
+    expect(await fact("Identifier size")).toBe("64-bit");
+    expect(await fact("Compressed references")).toBe("yes");
+    // The host gives the page the file name only, never the path.
+    expect(await fact("File")).toBe(resolve(DUMP).split("/").pop()!);
+    expect(await fact("File size")).toBe("8,787,177 bytes");
+    expect(await fact("Taken")).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/);
+
+    // Three objects as the CLI lists them, and everything else.
+    const rows = bars.locator("tr");
+    const told = cliRows(["biggest_objects"]).map((line) => line.split(" | "));
+    expect(await rows.count()).toBe(told.length);
+    expect(told.length).toBe(4);
+    const texts = await rows.allInnerTexts();
+    expect(texts[0]).toContain("DumpSet");
+    expect(texts[0]).toContain("3.5 MB · 65.0%");
+    expect(texts[1]).toContain("831.3 KB");
+    expect(texts[2]).toContain("105.1 KB");
+    expect(texts[3]).toContain("Everything else");
+    expect(texts[3]).toContain("997.2 KB");
+    if (OVERVIEW_SCREENSHOT) await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT) });
+
+    // A bar is a row: it is selected, inspected and has the menu.
+    const status = page.getByRole("contentinfo");
+    await rows.nth(0).click();
+    await status.getByText(/^1 selected · 1 objects · 8 B shallow$/).waitFor();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByText(told[0]![0]!).waitFor();
+    await rows.nth(3).click();
+    expect(await rows.nth(3).getAttribute("aria-selected")).toBeNull();
+    await rows.nth(1).click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    await menu.waitFor();
+    if (OVERVIEW_SCREENSHOT) {
+      await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-menu.png")) });
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await menu.getByRole("menuitem", { name: "List objects" }).click();
+    await page.locator("tbody tr").first().getByText(told[1]![0]!).waitFor();
+    expect(await active.innerText()).toBe("List objects ClassLoaders$AppClassLoader");
+
+    // The keys: down to the next bar, Enter lists the object.
+    await page.getByRole("tab", { name: "Overview" }).click();
+    await rows.nth(0).focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    expect(await rows.nth(2).getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("Enter");
+    await page.locator("tbody tr").first().getByText(told[2]![0]!).waitFor();
+
+    // The links open the other screens.
+    await page.getByRole("tab", { name: "Overview" }).click();
+    await page.getByRole("button", { name: "Open dominator tree" }).click();
+    await page.locator("tbody tr").first().getByText(told[0]![0]!).waitFor();
+    expect(await active.innerText()).toBe("Dominator tree");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

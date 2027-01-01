@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-07, P2-08, P2-09
+**Next three rows:** P2-08, P2-09, P2-10
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-07 done (heap overview)
+- The workbench opens on the overview: `tabs[0]` in store.ts, filled by `load`;
+  its table is `biggest_objects`, so selection, the menu and the inspector work.
+  Browser tests press "Open histogram" first (`openHistogram`).
+- diff.py has a "heap overview" section. diff.py and MAT need
+  `JAVA_HOME=/usr/lib/jvm/java-21-openjdk` with its bin first on PATH.
+- Browser test 15: `-t "opens on the overview"`, OVERVIEW_SCREENSHOT. All
+  fifteen: `flock ../heavy.lock bash target/p2-07/all.sh` (build ui and
+  mnemosyne-web first).
 
 ## P2-06 done (keyboard, copy, open by address)
 - ResultTable.tsx has the table keys (`onKey`) and copy; `LETTERS` maps G, D,

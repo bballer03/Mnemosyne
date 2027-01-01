@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +561,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -572,7 +572,8 @@ each tool's category, columns and parameters.
 ```
 
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
-selects ending in `;`; not for `run_dominator_tree`, required for
+selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview` or
+`run_biggest_objects`, required for
 `run_list_objects` and `run_show_retained_set`); the query's flags as booleans
 (`retained` takes the objects' retained set; `min_retained_size` adds that
 column to a histogram: the size each row retains at least); `row` (list the objects that

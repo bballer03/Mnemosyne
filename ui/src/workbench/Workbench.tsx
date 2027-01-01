@@ -13,27 +13,16 @@ import { useArtifactStore } from "../features/artifact-loader/use-artifact-store
 import { DesktopOpenHeapMenuHandler } from "../features/investigation/DesktopOpenHeapMenuHandler";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import { cancelOperation } from "../host/tauri-bridge";
-import { count, sentenceCase, size } from "./format";
+import { count, NOT_AVAILABLE, size } from "./format";
 import { Inspector, useInspector } from "./Inspector";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { RowMenu } from "./RowMenu";
-import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type HeapFacts, type Tab } from "./store";
+import { Overview } from "./Overview";
+import { OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
 import { TREE_FIRST } from "./table";
-
-const NOT_AVAILABLE = "not available";
-
-const OVERVIEW_TITLE = "Overview";
-
-function facts(heap: HeapFacts | undefined): [string, string][] {
-  return [
-    ["Used heap", heap ? size(heap.usedBytes) : NOT_AVAILABLE],
-    ["Objects", heap ? count(heap.objects) : NOT_AVAILABLE],
-    ["Classes", heap ? count(heap.classes) : NOT_AVAILABLE],
-  ];
-}
 
 /** Objects and shallow size of the selected rows. A row without a count is one object. */
 function selectionTotals(tab: Tab): { objects: number; shallow: number } {
@@ -200,38 +189,13 @@ function Result({ tab, onMenu, onQuery }: ResultProps) {
   return <ResultTable key={tab.table!.resultId} tab={tab} onMenu={onMenu} onQuery={onQuery} />;
 }
 
-function Overview({ heap }: { heap: HeapFacts | undefined }) {
-  return (
-    <div className="wb-message">
-      <dl>
-        {facts(heap).map(([label, value]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {["histogram", "dominator_tree"].map((query) => (
-        <button
-          key={query}
-          type="button"
-          className="wb-link"
-          onClick={() => void useWorkbenchStore.getState().open(query)}
-        >
-          {sentenceCase(query)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function Workbench() {
   const artifact = useArtifactStore((state) => state.artifact);
   const artifactName = useArtifactStore((state) => state.artifactName);
   const tabs = useWorkbenchStore((state) => state.tabs);
   const activeId = useWorkbenchStore((state) => state.activeId);
   const heap = useWorkbenchStore((state) => state.facts);
-  const { activate, close, open, reset } = useWorkbenchStore.getState();
+  const { activate, close, open, reset, load } = useWorkbenchStore.getState();
   const inspector = useInspector();
   // Open, with what was typed and why it failed where an address led nowhere.
   const [palette, setPalette] = useState<boolean | { text: string; error: string }>(false);
@@ -249,8 +213,8 @@ export function Workbench() {
 
   useEffect(() => {
     reset(artifact);
-    if (ready && useWorkbenchStore.getState().tabs.length === 0) void open("histogram");
-  }, [artifact, ready, reset, open]);
+    if (ready) void load();
+  }, [artifact, ready, reset, load]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -259,7 +223,7 @@ export function Workbench() {
       if ((event.ctrlKey || event.altKey) && key === "w") {
         event.preventDefault();
         const id = useWorkbenchStore.getState().activeId;
-        if (id !== OVERVIEW) close(id);
+        close(id);
       } else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
         useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
@@ -334,7 +298,8 @@ export function Workbench() {
     );
   }
 
-  const table = tab?.table;
+  // The overview draws its table its own way.
+  const table = tab?.id === OVERVIEW ? undefined : tab?.table;
   const top = table?.levels[""];
   // A tree lists only some of its rows until asked for more.
   const listed = table?.tree ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
@@ -346,7 +311,7 @@ export function Workbench() {
         <span className="wb-mono">{getRememberedDesktopHeapSource()?.displayName ?? artifactName}</span>
         <span className="wb-muted">
           {heap
-            ? `${size(heap.usedBytes)} heap · ${count(heap.objects)} objects · ${count(heap.classes)} classes`
+            ? `${size(Number(heap.used_heap))} heap · ${count(Number(heap.objects))} objects · ${count(Number(heap.classes))} classes`
             : `Heap size and counts ${NOT_AVAILABLE}`}
         </span>
         <button type="button" className="wb-search" aria-haspopup="dialog" onClick={() => setPalette(true)}>
@@ -361,7 +326,7 @@ export function Workbench() {
         </Link>
       </header>
       <nav className="wb-tabs" role="tablist" aria-label="Results">
-        {[{ id: OVERVIEW, title: OVERVIEW_TITLE }, ...tabs].map(({ id, title }) => (
+        {tabs.map(({ id, title }) => (
           <div key={id} className="wb-tab" data-active={id === activeId || undefined}>
             <button type="button" role="tab" aria-selected={id === activeId} onClick={() => activate(id)}>
               {title}
@@ -381,7 +346,7 @@ export function Workbench() {
         <main>
           <div className="wb-toolbar">
             <History at={history} onOpenChange={setHistory} />
-            <span className="wb-muted">{tab?.title ?? OVERVIEW_TITLE}</span>
+            <span className="wb-muted">{tab?.title}</span>
             {table ? <span className="wb-muted wb-end">Units: MB</span> : null}
             <button
               type="button"
@@ -392,7 +357,13 @@ export function Workbench() {
               Inspector
             </button>
           </div>
-          <div className="wb-result">{tab ? <Result tab={tab} onMenu={openRowMenu} onQuery={runOnSelection} /> : <Overview heap={heap} />}</div>
+          <div className="wb-result">
+            {tab?.id === OVERVIEW ? (
+              <Overview tab={tab} heap={heap} busy={busy} onMenu={openRowMenu} onQuery={runOnSelection} />
+            ) : tab ? (
+              <Result tab={tab} onMenu={openRowMenu} onQuery={runOnSelection} />
+            ) : null}
+          </div>
         </main>
         {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
       </div>
@@ -402,7 +373,7 @@ export function Workbench() {
             {count(listed!)} of {count(table.allRows)} rows
           </span>
         ) : null}
-        {table && tab!.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab!)}</span> : null}
+        {tab?.table && tab.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab)}</span> : null}
         {table?.note ? <span>{table.note}</span> : null}
         <RunningStatus />
       </footer>

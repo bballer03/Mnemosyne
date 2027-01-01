@@ -69,6 +69,8 @@ export type AnalysisArtifact = {
     totalSizeBytes: number | null;
     generatedAt?: string;
     totalRecords: number;
+    /** Absent when the source was not a file. */
+    fileSizeBytes?: number;
   };
   leaks: Array<{
     id: string;
@@ -1087,6 +1089,8 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
           : readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
       generatedAt: readOptionalGeneratedAt(input.summary.generated_at, "summary.generated_at"),
       totalRecords: readNumber(input.summary.total_records, "summary.total_records"),
+      fileSizeBytes:
+        typeof input.summary.file_size_bytes === "number" ? input.summary.file_size_bytes : undefined,
     },
     leaks: input.leaks.map((entry, index) => {
       if (!isRecord(entry)) {

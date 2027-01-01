@@ -25,6 +25,34 @@ const page: QueryPage = {
   note: null,
 };
 
+const facts: QueryPage = {
+  resultId: "facts",
+  columns: ["used_heap", "objects", "classes"].map((name) => ({ name, type: "count" })),
+  tree: false,
+  totalRows: 1,
+  totals: {},
+  rows: [{ id: 0, cells: [48, 3, 1], hasChildren: false }],
+  note: null,
+};
+
+const biggest: QueryPage = {
+  resultId: "biggest",
+  columns: [
+    { name: "address", type: "address" },
+    { name: "class", type: "text" },
+    { name: "retained_size", type: "bytes" },
+    { name: "retained_share", type: "share" },
+  ],
+  tree: false,
+  totalRows: 2,
+  totals: {},
+  rows: [
+    { id: 0, cells: ["0x00000010", "a.Big", 36, [36, 48]], hasChildren: false },
+    { id: 1, cells: [null, "Remainder", 12, [12, 48]], hasChildren: false },
+  ],
+  note: null,
+};
+
 /** Each run waits for the test to answer it. */
 function fakeHost() {
   const runs: {
@@ -50,8 +78,13 @@ function fakeHost() {
       { name: "new_query", category: "Objects", help: "", objects: "required", flags: [] },
       { name: "dominator_tree", category: "Dominators", help: "", objects: "none", flags: [] },
     ],
-    runQuery: (command, from) =>
-      new Promise((resolve, reject) => runs.push({ command, from, resolve, reject })),
+    // The overview's two queries are answered at once and are not counted as runs.
+    runQuery: async (command, from) =>
+      command[0] === "heap_dump_overview"
+        ? facts
+        : command[0] === "biggest_objects"
+          ? biggest
+          : new Promise((resolve, reject) => runs.push({ command, from, resolve, reject })),
     getQueryRows: async (input) => {
       asked.push(input);
       return answer.rows!(input);
@@ -62,13 +95,22 @@ function fakeHost() {
   return { runs, closed, asked, answer };
 }
 
-function show() {
+function showOverview() {
   useArtifactStore.setState({ artifact: {} as never, artifactName: "heap.hprof" });
   return render(
     <MemoryRouter>
       <Workbench />
     </MemoryRouter>,
   );
+}
+
+/** Opens the heap and then its histogram, from the overview. */
+async function show() {
+  const view = showOverview();
+  const open = await view.findByRole("button", { name: "Open histogram" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.click(open);
+  return view;
 }
 
 afterEach(() => {
@@ -88,22 +130,38 @@ describe("Workbench", () => {
     expect(view.getByText("No heap is open.")).toBeInTheDocument();
   });
 
-  it("shows a running query in its tab, then counts the heap from the result", async () => {
+  it("opens on the overview, whose bars can be selected except the remainder", async () => {
+    const { runs, closed } = fakeHost();
+    const view = showOverview();
+    const bar = (await view.findByText("Big")).closest("tr")!;
+    expect(view.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    expect(view.queryByRole("button", { name: "Close Overview" })).toBeNull();
+    expect(view.getByText("48 B heap · 3 objects · 1 classes")).toBeInTheDocument();
+    expect(closed).toEqual(["facts"]);
+    const rest = view.getByText("Everything else").closest("tr")!;
+    fireEvent.click(rest);
+    expect(rest).not.toHaveAttribute("aria-selected");
+    fireEvent.contextMenu(bar);
+    expect(bar).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(view.getByRole("menuitem", { name: "List objects" }));
+    expect(runs[0]!.from).toEqual({ resultId: "biggest", rows: [[0]] });
+  });
+
+  it("shows a running query in its tab", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     expect(view.getByRole("tab", { name: "Histogram" })).toBeInTheDocument();
     expect(view.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
-    expect(view.getByText("Heap size and counts not available")).toBeInTheDocument();
     runs[0].resolve(page);
-    await view.findByText("48 B heap · 3 objects · 1 classes");
+    await view.findByTitle("a.B");
     expect(view.getByText("1 of 1 rows")).toBeInTheDocument();
     expect(view.getByText("Total of 1 rows")).toBeInTheDocument();
   });
 
   it("lists every query of the registry in the palette, by what it can run on", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].resolve(page);
     const row = (await view.findByTitle("a.B")).closest("tr")!;
@@ -140,7 +198,7 @@ describe("Workbench", () => {
 
   it("asks for the objects of a query and keeps no tab of a run that fails", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].resolve(page);
     await view.findByTitle("a.B");
@@ -166,7 +224,7 @@ describe("Workbench", () => {
 
   it("offers every query of the registry that takes objects in the row menu", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].resolve(page);
     const row = (await view.findByTitle("a.B")).closest("tr")!;
@@ -188,7 +246,7 @@ describe("Workbench", () => {
 
   it("leaves out queries that need objects when the rows stand for none", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].resolve({ ...page, rows: [{ id: 0, cells: ["a.B", 0, 0], hasChildren: false }] });
     fireEvent.contextMenu((await view.findByTitle("a.B")).closest("tr")!);
@@ -198,7 +256,7 @@ describe("Workbench", () => {
 
   it("says that a query was cancelled and keeps no part of it", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].reject(new Error(OPERATION_CANCELLED_CODE));
     await view.findByText("Cancelled. No result was kept.");
@@ -207,7 +265,7 @@ describe("Workbench", () => {
 
   it("shows the query's own error in the tab, and runs it again when asked", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].reject(new Error("no such class"));
     expect((await view.findByRole("alert")).textContent).toBe("no such class");
@@ -217,31 +275,31 @@ describe("Workbench", () => {
 
   it("closes the result of a tab closed while it ran", async () => {
     const { runs, closed } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     fireEvent.click(view.getByRole("button", { name: "Close Histogram" }));
     runs[0].resolve(page);
-    await waitFor(() => expect(closed).toEqual(["r1"]));
+    await waitFor(() => expect(closed).toEqual(["facts", "r1"]));
     expect(view.queryByRole("tab", { name: "Histogram" })).toBeNull();
   });
 
   it("keeps a closed result for the history, unless it has more than a million rows", async () => {
     const { runs, closed } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0].resolve(page);
     await view.findByTitle("a.B");
     fireEvent.click(view.getByRole("button", { name: "Close Histogram" }));
     await useWorkbenchStore.getState().open("histogram");
     expect(runs).toHaveLength(1);
-    expect(closed).toEqual([]);
+    expect(closed).toEqual(["facts"]);
 
     void useWorkbenchStore.getState().open("dominator_tree");
     runs[1]!.resolve({ ...page, resultId: "big", totalRows: 1_000_001 });
     await view.findByRole("button", { name: "Close Dominator tree" });
     await waitFor(() => expect(useWorkbenchStore.getState().tabs.slice(-1)[0]!.status).toBe("done"));
     fireEvent.click(view.getByRole("button", { name: "Close Dominator tree" }));
-    expect(closed).toEqual(["big"]);
+    expect(closed).toEqual(["facts", "big"]);
     void useWorkbenchStore.getState().open("dominator_tree");
     expect(runs).toHaveLength(3);
   });
@@ -254,7 +312,7 @@ describe("Workbench", () => {
 
   it("sorts and filters in the host, and keeps the selected row by its id", async () => {
     const { runs, asked, answer } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0]!.resolve(two);
     fireEvent.click(await view.findByTitle("c.D"));
@@ -277,7 +335,7 @@ describe("Workbench", () => {
 
   it("says at its box why a filter is bad, and changes nothing", async () => {
     const { runs, answer } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0]!.resolve(two);
     const box = await view.findByRole("textbox", { name: "Filter Objects" });
@@ -294,7 +352,7 @@ describe("Workbench", () => {
 
   it("opens a tree row, listing 25 and then 50 more", async () => {
     const { runs, asked, answer } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     runs[0]!.resolve({ ...page, tree: true, rows: [{ id: 4, cells: ["a.Parent", 3, 48], hasChildren: true }] });
     answer.rows = () => ({
@@ -317,7 +375,7 @@ describe("Workbench", () => {
 
   it("keeps the rows in the page few, however many the result has", async () => {
     const { runs } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     const rows = Array.from({ length: 500 }, (_, id) => ({ id, cells: [`a.C${id}`, 1, 16], hasChildren: false }));
     runs[0]!.resolve({ ...page, totalRows: 863, rows });
@@ -327,7 +385,7 @@ describe("Workbench", () => {
 
   it("reaches the last row of a result taller than a browser can scroll", async () => {
     const { runs, asked, answer } = fakeHost();
-    const view = show();
+    const view = await show();
     await waitFor(() => expect(runs).toHaveLength(1));
     const row = (id: number) => ({ id, cells: [`a.C${id}`, 1, 16], hasChildren: false });
     answer.rows = ({ offset, limit }) => ({
