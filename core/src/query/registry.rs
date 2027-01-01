@@ -4,7 +4,9 @@
 //! See docs/parity/specs/P1-07-query-registry.md, P1-06-object-set.md and
 //! P1-08-result-types.md.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -13,7 +15,7 @@ use serde::Serialize;
 use super::{execute_query_statement, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo};
-use crate::operation::{quiet, stop_asked, walk, OperationPhase};
+use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
 use super::overview;
@@ -29,7 +31,7 @@ pub struct QuerySpec {
     pub columns: &'static [Column],
     /// A row can be opened into the rows under it.
     pub tree: bool,
-    rows: fn(&dyn Rows, Option<&ObjectSet>) -> Vec<Row>,
+    rows: fn(&dyn Rows, Option<&ObjectSet>) -> Body,
 }
 
 impl QuerySpec {
@@ -259,6 +261,18 @@ pub const QUERIES: &[QuerySpec] = &[
     },
 ];
 
+const UNKNOWN: &str = "<unknown>";
+
+/// The `class` cell of the row of a class object.
+fn class_object_name(class: &ClassInfo) -> String {
+    format!("class {}", class.name.as_deref().unwrap_or(UNKNOWN))
+}
+
+/// The places of [`LIST_COLUMNS`].
+const ADDRESS: usize = 0;
+const CLASS: usize = 1;
+const SHALLOW: usize = 2;
+
 /// The retained sizes of any set of objects overlap, so they have no total.
 const LIST_COLUMNS: &[Column] = &[
     column("address", ColumnKind::Address, false),
@@ -420,9 +434,17 @@ pub struct QueryTable {
     query: &'static str,
     pub columns: &'static [Column],
     pub tree: bool,
-    pub rows: Vec<Row>,
+    body: Body,
     /// The set the query ran on; `None` is the whole heap.
     input: Option<ObjectSet>,
+}
+
+/// A table's rows: made already, or the objects that are one row each. An
+/// object list can have a row for every object of the dump, so its rows are
+/// made only when they are read.
+enum Body {
+    Made(Vec<Row>),
+    Objects(Vec<u32>),
 }
 
 /// How to sort and filter the rows of a result, as the user wrote it.
@@ -619,6 +641,87 @@ impl Ordered {
             .all(|(at, filter)| filter.keeps(&row.cells[*at]))
     }
 
+    /// Whether the filters keep the row of the object with a number.
+    fn object_filter<'a, S: Snapshot>(
+        &'a self,
+        source: &Source<'a, S>,
+    ) -> impl Fn(u32) -> bool + 'a {
+        let snapshot = source.snapshot;
+        // Class names are few: each is matched once.
+        let classes = self
+            .filters
+            .iter()
+            .find(|&&(at, _)| at == CLASS)
+            .map(|(_, filter)| {
+                let names = source.class_names();
+                let matches = |name: &String| filter.keeps(&CellValue::Str(name.clone()));
+                let kept: Vec<bool> = names.names.iter().map(matches).collect();
+                (names, kept)
+            });
+        let ids = snapshot.object_ids();
+        let retained = source.dominator.retained_sizes_by_number();
+        move |number| {
+            let whole = |value: u64| CellValue::Int(value as i64);
+            self.filters.iter().all(|(at, filter)| match *at {
+                ADDRESS => filter.keeps(&CellValue::Id(ids.0[number as usize])),
+                CLASS => classes
+                    .as_ref()
+                    .is_some_and(|(names, kept)| kept[names.of(snapshot, number)]),
+                SHALLOW => filter.keeps(&whole(snapshot.shallow_size(number))),
+                _ => filter.keeps(&whole(retained[number as usize])),
+            })
+        }
+    }
+
+    /// Sort `items`, each standing for the object `number` gives, as [`Self::sort`]
+    /// sorts their rows.
+    fn sort_objects<S: Snapshot>(
+        &self,
+        source: &Source<S>,
+        items: &mut [u32],
+        number: impl Fn(u32) -> u32,
+    ) {
+        let Some((at, words, descending)) = self.sort else {
+            return;
+        };
+        let snapshot = source.snapshot;
+        let down = |value: u64| if descending { !value } else { value };
+        match at {
+            ADDRESS => {
+                let ids = snapshot.object_ids();
+                // As text, so it is reversed below; the numbers sort the same.
+                sort_by_key(items, |item| ids.0[number(item) as usize]);
+            }
+            CLASS => {
+                let names = source.class_names();
+                let mut sorted: Vec<(String, usize)> = names
+                    .names
+                    .iter()
+                    .enumerate()
+                    .map(|(at, name)| (name.to_lowercase(), at))
+                    .collect();
+                sorted.sort();
+                let mut ranks = vec![0; sorted.len()];
+                let mut rank = 0;
+                for (place, (name, at)) in sorted.iter().enumerate() {
+                    if place > 0 && sorted[place - 1].0 != *name {
+                        rank += 1;
+                    }
+                    ranks[*at] = rank;
+                }
+                sort_by_key(items, |item| ranks[names.of(snapshot, number(item))]);
+            }
+            SHALLOW => sort_by_key(items, |item| down(snapshot.shallow_size(number(item)))),
+            _ => {
+                let retained = source.dominator.retained_sizes_by_number();
+                sort_by_key(items, |item| down(retained[number(item) as usize]));
+            }
+        }
+        if words && descending {
+            items.reverse();
+        }
+    }
+
     /// Sort `items`, which are rows or places in `rows`. Both sorts are
     /// stable, so equal rows stay in the query's order.
     fn sort<T: Placed>(&self, items: &mut [T], rows: &[Row]) {
@@ -644,6 +747,42 @@ impl Ordered {
     }
 }
 
+/// Sort `items` by `key`, smallest first and otherwise as they are: a radix
+/// sort, which is quick on millions and stops between passes if asked.
+fn sort_by_key(items: &mut [u32], key: impl Fn(u32) -> u64) {
+    let mut from: Vec<(u64, u32)> = items
+        .iter()
+        .take_while(|_| !stop_asked())
+        .map(|&item| (key(item), item))
+        .collect();
+    let mut to = vec![(0, 0); from.len()];
+    for shift in (0..u64::BITS).step_by(16) {
+        if stop_asked() || from.is_empty() {
+            return;
+        }
+        let digit = |key: u64| usize::from((key >> shift) as u16);
+        let mut places = vec![0usize; 1 << 16];
+        for &(key, _) in &from {
+            places[digit(key)] += 1;
+        }
+        if places[digit(from[0].0)] == from.len() {
+            continue;
+        }
+        let mut before = 0;
+        for place in &mut places {
+            before += std::mem::replace(place, before);
+        }
+        for &pair in &from {
+            to[places[digit(pair.0)]] = pair;
+            places[digit(pair.0)] += 1;
+        }
+        std::mem::swap(&mut from, &mut to);
+    }
+    for (item, (_, sorted)) in items.iter_mut().zip(from) {
+        *item = sorted;
+    }
+}
+
 /// What [`Ordered`] can sort: a row, or its place in a table's rows.
 trait Placed {
     fn row<'a>(&'a self, rows: &'a [Row]) -> &'a Row;
@@ -662,8 +801,9 @@ impl Placed for u32 {
 }
 
 /// Some rows of a table, and what comes after them.
-pub struct Page<'a> {
-    pub rows: &'a [Row],
+pub struct Page {
+    /// Their places, for [`QueryTable::rows`].
+    pub rows: Range<usize>,
     /// Rows after these.
     pub more: usize,
     /// The sums of the totalled columns over those `more` rows.
@@ -671,66 +811,215 @@ pub struct Page<'a> {
 }
 
 impl QueryTable {
+    fn new(
+        query: &'static str,
+        columns: &'static [Column],
+        tree: bool,
+        body: Body,
+        input: Option<ObjectSet>,
+    ) -> Self {
+        Self {
+            query,
+            columns,
+            tree,
+            body,
+            input,
+        }
+    }
+
+    /// How many rows the table has.
+    pub fn len(&self) -> usize {
+        match &self.body {
+            Body::Made(rows) => rows.len(),
+            Body::Objects(objects) => objects.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The row at place `at`, which is below [`Self::len`].
+    pub fn row(
+        &self,
+        at: usize,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Cow<'_, Row> {
+        match &self.body {
+            Body::Made(rows) => Cow::Borrowed(&rows[at]),
+            Body::Objects(objects) => {
+                let number = objects[at];
+                let source = Source {
+                    snapshot,
+                    dominator,
+                };
+                let id = snapshot.object_ids().0[number as usize];
+                Cow::Owned(source.object_row(number, id))
+            }
+        }
+    }
+
+    /// The rows at `places`.
+    pub fn rows<'a, S: Snapshot>(
+        &'a self,
+        places: Range<usize>,
+        snapshot: &'a S,
+        dominator: &'a DominatorTree,
+    ) -> impl Iterator<Item = Cow<'a, Row>> + 'a {
+        places.map(move |at| self.row(at, snapshot, dominator))
+    }
+
     /// At most `limit` rows, after the first `offset`.
-    pub fn page(&self, offset: usize, limit: usize) -> Page<'_> {
-        let start = offset.min(self.rows.len());
-        let end = start.saturating_add(limit).min(self.rows.len());
-        let after = &self.rows[end..];
+    pub fn page(
+        &self,
+        offset: usize,
+        limit: usize,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Page {
+        let start = offset.min(self.len());
+        let end = start.saturating_add(limit).min(self.len());
+        let more = self.len() - end;
         Page {
-            rows: &self.rows[start..end],
-            more: after.len(),
-            more_totals: if after.is_empty() {
+            rows: start..end,
+            more,
+            more_totals: if more == 0 {
                 Vec::new()
             } else {
-                self.sums(after)
+                self.sums(end..self.len(), snapshot, dominator)
             },
         }
     }
 
     /// The sums of the totalled columns over all rows.
-    pub fn totals(&self) -> Vec<(&'static str, i64)> {
-        self.sums(&self.rows)
+    pub fn totals(
+        &self,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Vec<(&'static str, i64)> {
+        self.sums(0..self.len(), snapshot, dominator)
     }
 
-    /// The sums of the totalled columns over `rows` of this table.
-    pub fn sums<'a>(
+    /// The sums of the totalled columns over the rows at `places`.
+    pub fn sums(
         &self,
-        rows: impl IntoIterator<Item = &'a Row, IntoIter: Clone>,
+        places: impl IntoIterator<Item = usize, IntoIter: Clone>,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
     ) -> Vec<(&'static str, i64)> {
-        let rows = rows.into_iter();
+        let places = places.into_iter();
         self.columns
             .iter()
             .enumerate()
             .filter(|(_, column)| column.total)
             .map(|(at, column)| {
-                let sum = rows.clone().filter_map(|row| match row.cells[at] {
-                    CellValue::Int(value) => Some(value),
-                    _ => None,
-                });
-                (column.name, sum.sum())
+                let sum = match &self.body {
+                    Body::Made(rows) => places
+                        .clone()
+                        .filter_map(|place| match rows[place].cells[at] {
+                            CellValue::Int(value) => Some(value),
+                            _ => None,
+                        })
+                        .sum(),
+                    Body::Objects(objects) => {
+                        let retained = dominator.retained_sizes_by_number();
+                        places
+                            .clone()
+                            .map(|place| {
+                                let number = objects[place];
+                                (match at {
+                                    SHALLOW => snapshot.shallow_size(number),
+                                    _ => retained[number as usize],
+                                }) as i64
+                            })
+                            .sum()
+                    }
+                };
+                (column.name, sum)
             })
             .collect()
     }
 
     /// Drop the rows the filters do not keep and sort the rest. A bad column or
     /// filter changes nothing.
-    pub fn arrange(&mut self, arrange: &Arrange) -> Result<(), String> {
+    pub fn arrange(
+        &mut self,
+        arrange: &Arrange,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Result<(), String> {
         let ordering = Ordered::parse(self.columns, arrange)?;
-        self.rows.retain(|row| !stop_asked() && ordering.keeps(row));
-        ordering.sort(&mut self.rows, &[]);
+        let source = Source {
+            snapshot,
+            dominator,
+        };
+        match &mut self.body {
+            Body::Made(rows) => {
+                rows.retain(|row| !stop_asked() && ordering.keeps(row));
+                ordering.sort(rows, &[]);
+            }
+            Body::Objects(objects) => {
+                if !ordering.filters.is_empty() {
+                    let keeps = ordering.object_filter(&source);
+                    objects.retain(|&number| !stop_asked() && keeps(number));
+                }
+                ordering.sort_objects(&source, objects, |number| number);
+            }
+        }
         Ok(())
     }
 
-    /// The places in `rows` of what [`Self::arrange`] would leave, in its
+    /// The places of the rows that [`Self::arrange`] would leave, in its
     /// order. The table stays as it is.
-    pub fn order(&self, arrange: &Arrange) -> Result<Vec<u32>, String> {
+    pub fn order(
+        &self,
+        arrange: &Arrange,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+    ) -> Result<Vec<u32>, String> {
         let ordering = Ordered::parse(self.columns, arrange)?;
-        let mut order: Vec<u32> = (0..self.rows.len() as u32)
-            .take_while(|_| !stop_asked())
-            .filter(|&at| ordering.keeps(&self.rows[at as usize]))
-            .collect();
-        ordering.sort(&mut order, &self.rows);
-        Ok(order)
+        let source = Source {
+            snapshot,
+            dominator,
+        };
+        let places = (0..self.len() as u32).take_while(|_| !stop_asked());
+        Ok(match &self.body {
+            Body::Made(rows) => {
+                let mut order: Vec<u32> = places
+                    .filter(|&at| ordering.keeps(&rows[at as usize]))
+                    .collect();
+                ordering.sort(&mut order, rows);
+                order
+            }
+            Body::Objects(objects) => {
+                let mut order: Vec<u32> = if ordering.filters.is_empty() {
+                    places.collect()
+                } else {
+                    let keeps = ordering.object_filter(&source);
+                    places.filter(|&at| keeps(objects[at as usize])).collect()
+                };
+                ordering.sort_objects(&source, &mut order, |at| objects[at as usize]);
+                order
+            }
+        })
+    }
+
+    /// The rows made already: every table's but an object list's.
+    fn made(&self) -> &[Row] {
+        match &self.body {
+            Body::Made(rows) => rows,
+            Body::Objects(_) => &[],
+        }
+    }
+
+    /// Set the last cell, the retained size, of the histogram row at `at`.
+    pub fn set_retained(&mut self, at: usize, bytes: u64) {
+        if let Body::Made(rows) = &mut self.body {
+            if let Some(cell) = rows[at].cells.last_mut() {
+                *cell = CellValue::Int(bytes as i64);
+            }
+        }
     }
 
     /// Give a class histogram a `retained_size` column, its cells empty until
@@ -740,8 +1029,11 @@ impl QueryTable {
             return;
         }
         self.columns = HISTOGRAM_RETAINED_COLUMNS;
-        for row in &mut self.rows {
-            row.cells.resize(self.columns.len(), CellValue::Null);
+        if let Body::Made(rows) = &mut self.body {
+            for row in rows {
+                row.cells
+                    .resize(HISTOGRAM_RETAINED_COLUMNS.len(), CellValue::Null);
+            }
         }
     }
 
@@ -765,9 +1057,9 @@ impl QueryTable {
             dominator,
         };
         let row = |at: usize| {
-            self.rows
+            self.made()
                 .get(at)
-                .ok_or_else(|| format!("no row {at}: there are {}", self.rows.len()))
+                .ok_or_else(|| format!("no row {at}: there are {}", self.len()))
         };
         let mut sizes = vec![None; rows.len()];
         if !precise {
@@ -853,13 +1145,13 @@ impl QueryTable {
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Class(_) => Vec::new(),
         };
-        Ok(QueryTable {
-            query: self.query,
-            columns: self.columns,
-            tree: self.tree,
-            rows,
-            input: self.input.clone(),
-        })
+        Ok(QueryTable::new(
+            self.query,
+            self.columns,
+            self.tree,
+            Body::Made(rows),
+            self.input.clone(),
+        ))
     }
 
     /// Whether `row` of a tree has rows under it.
@@ -880,8 +1172,14 @@ impl QueryTable {
     }
 
     /// What row `number` (from 1) stands for.
-    pub fn selection(&self, snapshot: &impl Snapshot, number: usize) -> Result<Selection, String> {
-        let row = row_at(self, number)?;
+    pub fn selection(
+        &self,
+        snapshot: &impl Snapshot,
+        dominator: &DominatorTree,
+        number: usize,
+    ) -> Result<Selection, String> {
+        let row = row_at(self, number, snapshot, dominator)?;
+        let row = row.as_ref();
         let objects = self.objects(snapshot, row).0.len();
         let (description, oql) = match &row.of {
             RowOf::Group(group) => (group.what.clone(), None),
@@ -976,20 +1274,21 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
         snapshot,
         dominator,
     };
-    QueryTable {
-        query: "list_objects",
-        columns: LIST_COLUMNS,
-        tree: false,
-        rows: source.list_objects(&set),
-        input: Some(set),
-    }
+    let body = source.list_objects(&set);
+    QueryTable::new("list_objects", LIST_COLUMNS, false, body, Some(set))
 }
 
-fn row_at(table: &QueryTable, number: usize) -> Result<&Row, String> {
+fn row_at<'a>(
+    table: &'a QueryTable,
+    number: usize,
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+) -> Result<Cow<'a, Row>, String> {
     number
         .checked_sub(1)
-        .and_then(|at| table.rows.get(at))
-        .ok_or_else(|| format!("no row {number}: there are {}", table.rows.len()))
+        .filter(|&at| at < table.len())
+        .map(|at| table.row(at, snapshot, dominator))
+        .ok_or_else(|| format!("no row {number}: there are {}", table.len()))
 }
 
 /// The level under a row of a tree. `path` holds one row number (from 1) for
@@ -1006,8 +1305,9 @@ pub fn expand(
         return Err("this result is not a tree".to_string());
     }
     for &number in path {
-        table = table.below(row_at(&table, number)?, snapshot, dominator)?;
-        table.arrange(arrange)?;
+        let row = row_at(&table, number, snapshot, dominator)?;
+        table = table.below(&row, snapshot, dominator)?;
+        table.arrange(arrange, snapshot, dominator)?;
     }
     Ok(table)
 }
@@ -1019,8 +1319,8 @@ pub fn open_row(
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
-    let row = row_at(table, number)?;
-    Ok(list_set(table.objects(snapshot, row), snapshot, dominator))
+    let row = row_at(table, number, snapshot, dominator)?;
+    Ok(list_set(table.objects(snapshot, &row), snapshot, dominator))
 }
 
 /// Run `command`: a query name, then values and `-flag`s in any order. A value
@@ -1107,21 +1407,19 @@ pub fn run_query_on(
         dominator,
     };
     let mut columns = query.columns;
-    let mut rows = (query.rows)(&source, input.as_ref());
-    if flags.contains(MIN_RETAINED_SIZE) {
-        columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
-        source.add_min_retained_sizes(&mut rows, input.as_ref());
+    let mut body = (query.rows)(&source, input.as_ref());
+    // Only a histogram takes these flags, and its rows are made.
+    if let Body::Made(rows) = &mut body {
+        if flags.contains(MIN_RETAINED_SIZE) {
+            columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
+            source.add_min_retained_sizes(rows, input.as_ref());
+        }
+        if let Some(&grouping) = groupings.first() {
+            *rows = source.group(std::mem::take(rows), grouping);
+        }
     }
-    if let Some(&grouping) = groupings.first() {
-        rows = source.group(rows, grouping);
-    }
-    Ok(QueryTable {
-        query: query.name,
-        columns,
-        tree: query.tree || !groupings.is_empty(),
-        rows,
-        input,
-    })
+    let tree = query.tree || !groupings.is_empty();
+    Ok(QueryTable::new(query.name, columns, tree, body, input))
 }
 
 fn object_set(
@@ -1132,8 +1430,10 @@ fn object_set(
     dominator: &DominatorTree,
 ) -> Result<ObjectSet, String> {
     let mut classes: HashSet<ClassId> = HashSet::new();
-    // Each select walks the heap: with several, their counts would go back.
-    let _scans = (values.len() > 1).then(quiet);
+    // Each select walks the heap: with several, their counts would go back,
+    // so the values are counted instead.
+    let mut several =
+        (values.len() > 1).then(|| Progress::new(OperationPhase::Analyzing, "steps", values.len()));
     for value in values {
         let value = value.trim();
         if let Some(hex) = value.strip_prefix("0x") {
@@ -1162,6 +1462,12 @@ fn object_set(
                     .map(|class| class.class_obj_id),
             );
         }
+        if let Some(progress) = &mut several {
+            progress.step();
+        }
+    }
+    if let Some(progress) = several {
+        progress.finish();
     }
 
     if flags.contains(INCLUDE_SUBCLASSES) {
@@ -1234,8 +1540,7 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
     }
     let count = snapshot.object_ids().0.len() as u32;
     numbers.extend(
-        (0..count)
-            .take_while(|_| !stop_asked())
+        walk(OperationPhase::Analyzing, "objects", 0..count)
             .filter(|&n| classes.contains(&snapshot.class_of(n))),
     );
 }
@@ -1244,7 +1549,7 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
 /// the queries read it through this.
 trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
-    fn list_objects(&self, input: &ObjectSet) -> Vec<Row>;
+    fn list_objects(&self, input: &ObjectSet) -> Body;
     fn dominator_tree(&self) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
@@ -1255,24 +1560,24 @@ struct Source<'a, S> {
     dominator: &'a DominatorTree,
 }
 
-fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
-    source.histogram(input)
+fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    Body::Made(source.histogram(input))
 }
 
-fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
-    input.map_or_else(Vec::new, |set| source.list_objects(set))
+fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    input.map_or_else(|| Body::Objects(Vec::new()), |set| source.list_objects(set))
 }
 
-fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
-    source.dominator_tree()
+fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.dominator_tree())
 }
 
-fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
-    source.heap_dump_overview()
+fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.heap_dump_overview())
 }
 
-fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
-    source.biggest_objects()
+fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.biggest_objects())
 }
 
 /// A row that stands for no object.
@@ -1288,15 +1593,66 @@ fn plain_row(what: &str, cells: Vec<CellValue>) -> Row {
     }
 }
 
+/// The class name of every object row, each once.
+struct ClassNames {
+    names: Vec<String>,
+    /// The name of the instances of each class, by place in `names`.
+    instances: HashMap<ClassId, usize>,
+    /// The name of each class object, by its number.
+    classes: HashMap<u32, usize>,
+}
+
+impl ClassNames {
+    fn of(&self, snapshot: &impl Snapshot, number: u32) -> usize {
+        match self.classes.get(&number) {
+            Some(&at) => at,
+            None => {
+                let instances = self.instances.get(&snapshot.class_of(number));
+                instances.copied().unwrap_or(0)
+            }
+        }
+    }
+}
+
 impl<S: Snapshot> Source<'_, S> {
+    /// What the `class` cells of [`Self::object_row`] can say.
+    fn class_names(&self) -> ClassNames {
+        let snapshot = self.snapshot;
+        let mut names = vec![UNKNOWN.to_string()];
+        let mut instances = HashMap::new();
+        let mut classes = HashMap::new();
+        for class in snapshot.classes() {
+            if let Some(number) = snapshot.number_of(class.class_obj_id) {
+                classes.insert(number, names.len());
+                names.push(class_object_name(class));
+            }
+        }
+        // The classes that objects have, which can name classes not loaded.
+        // A cancel leaves this part done: the answer is thrown away.
+        for number in (0..snapshot.object_ids().0.len() as u32).take_while(|_| !stop_asked()) {
+            let class = snapshot.class_of(number);
+            instances.entry(class).or_insert_with(|| {
+                snapshot.class_name(class).map_or(0, |name| {
+                    names.push(name.to_string());
+                    names.len() - 1
+                })
+            });
+        }
+        ClassNames {
+            names,
+            instances,
+            classes,
+        }
+    }
+
     /// One object with its class and sizes, as a row under [`LIST_COLUMNS`].
     fn object_row(&self, number: u32, id: u64) -> Row {
         let snapshot = self.snapshot;
         let name = match snapshot.class(id) {
-            Some(class) => format!("class {}", class.name.as_deref().unwrap_or("<unknown>")),
+            Some(class) => class_object_name(class),
             None => snapshot
                 .class_name(snapshot.class_of(number))
-                .unwrap_or("<unknown>")
+                .unwrap_or(UNKNOWN)
                 .to_string(),
         };
         Row {
@@ -1527,11 +1883,8 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             .collect()
     }
 
-    fn list_objects(&self, set: &ObjectSet) -> Vec<Row> {
-        let ids = self.snapshot.object_ids().0;
-        walk(OperationPhase::Rendering, "rows", set.0.iter())
-            .map(|&number| self.object_row(number, ids[number as usize]))
-            .collect()
+    fn list_objects(&self, set: &ObjectSet) -> Body {
+        Body::Objects(set.0.clone())
     }
 
     fn dominator_tree(&self) -> Vec<Row> {

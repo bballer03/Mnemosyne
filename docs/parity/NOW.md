@@ -1,13 +1,22 @@
 STATE: RUN
-NEXT: BUILD phase=2 HARD
+NEXT: BUILD phase=2
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-26, P2-10, P2-11
+**Next three rows:** P2-10, P2-11, P2-12
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-26 done (object lists on big dumps)
+- `QueryTable` has no `rows` field: use `len`, `row`, `rows(range)`, `page`;
+  an object list's rows are `Body::Objects` and are made when read. `arrange`,
+  `order`, `sums` and `selection` take the snapshot and dominator tree.
+- A tree level (P2-10, P2-11) that can hold millions of objects must be
+  `Body::Objects` too, not made rows.
+- Checks: target/p2-26/evidence.sh (`same.py` needs old-cli, which may be gone).
+- `cargo fmt` of tauri/ reports an old difference in tauri/src/logging; left.
 
 ## P2-09 done (retained size of histogram rows)
 - `calculate_retained` host operation; `calculate` in store.ts; Histogram.tsx has
@@ -19,7 +28,6 @@ NEXT: BUILD phase=2 HARD
   seventeen: `flock ../heavy.lock bash target/p2-08/all.sh`.
 - The session tests were broken since P2-07 (they took `histogram` to be the
   first query); fixed here. Run them when session-ops or the registry changes.
-- Do P2-26 before P2-10: object lists of big dumps need it.
 
 ## P2-08 done (histogram screen)
 - ui/src/workbench/Histogram.tsx (toolbar); `regroup` in store.ts; ResultTable

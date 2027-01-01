@@ -2075,18 +2075,25 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         (graph, dominator)
     };
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
-    table.arrange(&arrange).map_err(invalid)?;
+    table
+        .arrange(&arrange, &graph, &dominator)
+        .map_err(invalid)?;
     table = expand(table, &path, &arrange, &graph, &dominator).map_err(invalid)?;
     let mut selection = None;
     if let Some(number) = row {
-        selection = Some(table.selection(&graph, number).map_err(invalid)?);
+        selection = Some(
+            table
+                .selection(&graph, &dominator, number)
+                .map_err(invalid)?,
+        );
         table = open_row(&table, number, &graph, &dominator).map_err(invalid)?;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
-    let page = table.page(count(offset), count(limit.min(QUERY_ROW_CEILING)));
-    let rows: Vec<_> = page.rows.iter().map(|row| &row.cells).collect();
-    let mut result =
-        json!({ "columns": table.columns, "total_rows": table.rows.len(), "rows": rows });
+    let limit = count(limit.min(QUERY_ROW_CEILING));
+    let page = table.page(count(offset), limit, &graph, &dominator);
+    let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
+    let rows: Vec<_> = shown.iter().map(|row| &row.cells).collect();
+    let mut result = json!({ "columns": table.columns, "total_rows": table.len(), "rows": rows });
     if let Some(selection) = selection {
         result["selection"] = serde_json::to_value(selection)?;
     }
@@ -2101,13 +2108,12 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         map.insert("rows".into(), rows.into());
         Value::Object(map)
     };
-    result["totals"] = summary(&table.totals(), table.rows.len());
+    result["totals"] = summary(&table.totals(&graph, &dominator), table.len());
     if page.more > 0 {
         result["more"] = summary(&page.more_totals, page.more);
     }
     if table.tree {
-        result["has_children"] = page
-            .rows
+        result["has_children"] = shown
             .iter()
             .map(|row| table.has_children(&graph, &dominator, row))
             .collect::<Vec<_>>()

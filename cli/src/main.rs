@@ -1837,7 +1837,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
         filters: args.filter,
     };
     table
-        .arrange(&arrange)
+        .arrange(&arrange, &graph, &dominator)
         .map_err(|err| anyhow::anyhow!(err))?;
     table = expand(table, &args.expand, &arrange, &graph, &dominator)
         .map_err(|err| anyhow::anyhow!(err))?;
@@ -1845,7 +1845,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
     if let Some(number) = args.row {
         selection = Some(
             table
-                .selection(&graph, number)
+                .selection(&graph, &dominator, number)
                 .map_err(|err| anyhow::anyhow!(err))?,
         );
         table = open_row(&table, number, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
@@ -1869,9 +1869,10 @@ fn handle_run(args: RunArgs) -> Result<()> {
     }
     let names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
     println!("{} {}", bold_label("Columns:"), names.join(", "));
-    println!("{} {}", bold_label("Matched:"), table.rows.len());
-    let page = table.page(args.offset, args.limit.unwrap_or(usize::MAX));
-    for row in page.rows {
+    println!("{} {}", bold_label("Matched:"), table.len());
+    let limit = args.limit.unwrap_or(usize::MAX);
+    let page = table.page(args.offset, limit, &graph, &dominator);
+    for row in table.rows(page.rows, &graph, &dominator) {
         println!("{}", format_query_row(&row.cells));
     }
     if page.more > 0 {
@@ -1887,11 +1888,11 @@ fn handle_run(args: RunArgs) -> Result<()> {
         );
     }
     let totals: String = table
-        .totals()
+        .totals(&graph, &dominator)
         .iter()
         .map(|(name, sum)| format!(", {name} {sum}"))
         .collect();
-    println!("{} {} rows{totals}", bold_label("Total:"), table.rows.len());
+    println!("{} {} rows{totals}", bold_label("Total:"), table.len());
     Ok(())
 }
 
