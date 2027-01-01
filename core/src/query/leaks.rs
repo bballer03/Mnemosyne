@@ -37,18 +37,18 @@ struct Suspect {
 }
 
 /// Shortest paths from the GC roots to some objects, merged.
-struct Paths {
+pub(super) struct Paths {
     /// Objects on the paths that start them, in the order searched.
-    roots: Vec<u32>,
+    pub(super) roots: Vec<u32>,
     /// The next objects on the paths.
-    below: HashMap<u32, Vec<u32>>,
+    pub(super) below: HashMap<u32, Vec<u32>>,
     /// For each object on a path: the targets reached through it, and the sum
-    /// of their retained sizes.
-    through: HashMap<u32, (u64, u64)>,
+    /// of their weights, such as retained sizes.
+    pub(super) through: HashMap<u32, (u64, u64)>,
 }
 
-struct Heap<'a, S> {
-    snapshot: &'a S,
+pub(super) struct Heap<'a, S> {
+    pub(super) snapshot: &'a S,
     dominator: &'a DominatorTree,
     ids: crate::snapshot::ObjectIds,
     /// The sum of all reachable objects' shallow sizes.
@@ -56,7 +56,7 @@ struct Heap<'a, S> {
 }
 
 impl<'a, S: Snapshot> Heap<'a, S> {
-    fn new(snapshot: &'a S, dominator: &'a DominatorTree) -> Self {
+    pub(super) fn new(snapshot: &'a S, dominator: &'a DominatorTree) -> Self {
         let total = dominator
             .children(0)
             .iter()
@@ -70,7 +70,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         }
     }
 
-    fn id(&self, number: u32) -> u64 {
+    pub(super) fn id(&self, number: u32) -> u64 {
         self.ids.0[number as usize]
     }
 
@@ -90,7 +90,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         self.snapshot.class(self.id(number)).is_some()
     }
 
-    fn class_name(&self, class: ClassId) -> &str {
+    pub(super) fn class_name(&self, class: ClassId) -> &str {
         self.snapshot.class_name(class).unwrap_or("<unknown>")
     }
 
@@ -120,7 +120,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         )
     }
 
-    fn extends(&self, class: ClassId, name: &str) -> bool {
+    pub(super) fn extends(&self, class: ClassId, name: &str) -> bool {
         let mut current = class;
         // Bounded: a damaged dump can name a class as its own superclass.
         for _ in 0..=self.snapshot.class_count() {
@@ -133,8 +133,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         false
     }
 
-    /// The references from `number` that do not count as keeping alive: a
-    /// reference's referent, and the JVM's list of objects to finalize.
+    /// The referent of a reference, unless another field holds it too.
     fn excluded(&self, number: u32, references: &mut HashMap<ClassId, bool>) -> Option<u32> {
         let class = self.snapshot.class_of(number);
         let is_reference = *references
@@ -143,6 +142,13 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         if !is_reference {
             return None;
         }
+        self.weak_referent(number)
+            .filter(|&(_, held)| !held)
+            .map(|(referent, _)| referent)
+    }
+
+    /// The `referent` of `number`, and whether another field holds it too.
+    pub(super) fn weak_referent(&self, number: u32) -> Option<(u32, bool)> {
         let object = self.snapshot.object(self.id(number))?;
         let fields = self.snapshot.fields(object);
         let target = |value: &FieldValue| match value {
@@ -157,13 +163,43 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         let held = fields
             .iter()
             .any(|(name, value)| name != "referent" && target(value) == Some(referent));
-        (!held).then_some(referent)
+        Some((referent, held))
+    }
+
+    /// The breadth-first tree of the heap from the GC roots, without what
+    /// keeps nothing alive: referents and, from the JVM's list of objects to
+    /// finalize, all of it. See [`Self::search_without`].
+    fn search(&self, targets: &HashSet<u32>, exclude: bool) -> (Vec<u32>, Vec<u32>) {
+        if !exclude {
+            return self.search_without(targets, |_, _| false);
+        }
+        let finalizer_class = self
+            .snapshot
+            .classes()
+            .find(|class| class.name.as_deref() == Some("java.lang.ref.Finalizer"))
+            .and_then(|class| self.snapshot.number_of(class.class_obj_id));
+        let mut references = HashMap::new();
+        let mut last = (NONE, None);
+        self.search_without(targets, |from, to| {
+            if last.0 != from {
+                last = (from, self.excluded(from, &mut references));
+            }
+            // The static `unfinalized` is the only Finalizer the class holds.
+            last.1 == Some(to)
+                || Some(from) == finalizer_class
+                    && self.class_name_of(to) == "java.lang.ref.Finalizer"
+        })
     }
 
     /// The breadth-first tree of the heap from the GC roots, as the order of
-    /// the objects reached and each one's parent (a root's is itself). Stops
-    /// once all `targets` are reached.
-    fn search(&self, targets: &HashSet<u32>, exclude: bool) -> (Vec<u32>, Vec<u32>) {
+    /// the objects reached and each one's parent (a root's is itself), not
+    /// following the references `skip` names. Stops once all `targets` are
+    /// reached.
+    pub(super) fn search_without(
+        &self,
+        targets: &HashSet<u32>,
+        mut skip: impl FnMut(u32, u32) -> bool,
+    ) -> (Vec<u32>, Vec<u32>) {
         let mut parent = vec![NONE; self.ids.0.len()];
         let mut roots: Vec<u32> = self
             .snapshot
@@ -177,12 +213,6 @@ impl<'a, S: Snapshot> Heap<'a, S> {
             parent[root as usize] = root;
             left -= usize::from(targets.contains(&root));
         }
-        let finalizer_class = self
-            .snapshot
-            .classes()
-            .find(|class| class.name.as_deref() == Some("java.lang.ref.Finalizer"))
-            .and_then(|class| self.snapshot.number_of(class.class_obj_id));
-        let mut references = HashMap::new();
         let (mut next, mut level_end) = (0, order.len());
         while next < order.len() && left > 0 && !stop_asked() {
             // Each level is taken in address order, so an object's parent is the
@@ -193,18 +223,8 @@ impl<'a, S: Snapshot> Heap<'a, S> {
             }
             let from = order[next];
             next += 1;
-            let skipped = exclude
-                .then(|| self.excluded(from, &mut references))
-                .flatten();
             for to in self.snapshot.outgoing_numbers(from) {
-                if parent[to as usize] != NONE || Some(to) == skipped {
-                    continue;
-                }
-                // The static `unfinalized` is the only Finalizer the class holds.
-                if exclude
-                    && Some(from) == finalizer_class
-                    && self.class_name_of(to) == "java.lang.ref.Finalizer"
-                {
+                if parent[to as usize] != NONE || skip(from, to) {
                     continue;
                 }
                 parent[to as usize] = from;
@@ -215,7 +235,13 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         (order, parent)
     }
 
-    fn paths(&self, members: &[u32], (order, parent): &(Vec<u32>, Vec<u32>)) -> Paths {
+    /// The paths of a search to `members`, merged. `weight` is what each adds.
+    pub(super) fn paths(
+        &self,
+        members: &[u32],
+        (order, parent): &(Vec<u32>, Vec<u32>),
+        weight: impl Fn(u32) -> u64,
+    ) -> Paths {
         let targets: HashSet<u32> = members.iter().copied().collect();
         let mut through: HashMap<u32, (u64, u64)> = HashMap::new();
         let (mut roots, mut below) = (Vec::new(), HashMap::<u32, Vec<u32>>::new());
@@ -224,7 +250,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
             let mut sum = through.get(&number).copied().unwrap_or_default();
             if targets.contains(&number) {
                 sum.0 += 1;
-                sum.1 += self.retained(number);
+                sum.1 += weight(number);
                 through.insert(number, sum);
             }
             if sum.0 == 0 {
@@ -328,7 +354,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
                 } else {
                     all_edges.get_or_insert_with(|| self.search(&targets, false))
                 };
-                let paths = self.paths(&members, tree);
+                let paths = self.paths(&members, tree, |m| self.retained(m));
                 suspects.push(Suspect {
                     point: self.group_point(&paths, members.len()),
                     members,
@@ -342,7 +368,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
     }
 
     /// `class X` or `X`.
-    fn label(&self, number: u32) -> String {
+    pub(super) fn label(&self, number: u32) -> String {
         let kind = if self.is_class_object(number) {
             "class "
         } else {

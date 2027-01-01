@@ -3,6 +3,7 @@ mod executor;
 mod leaks;
 mod overview;
 mod parser;
+mod reference_leak;
 mod registry;
 mod synth;
 mod types;

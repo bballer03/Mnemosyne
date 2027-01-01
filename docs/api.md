@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
+- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_big_drops_in_dominator_tree`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +561,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
+## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_big_drops_in_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -574,7 +574,7 @@ each tool's category, columns and parameters.
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
 selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview`,
 `run_biggest_objects`, `run_find_leaks` or `run_big_drops_in_dominator_tree`, required for
-`run_list_objects` and `run_show_retained_set`); the query's flags as booleans
+`run_list_objects`, `run_reference_leak` and `run_show_retained_set`); the query's flags as booleans
 (`retained` takes the objects' retained set; `min_retained_size` adds that
 column to a histogram: the size each row retains at least; `run_top_consumers`
 takes one of `by_class`, `by_class_loader` and `by_package`, and `threshold`, a
@@ -619,6 +619,16 @@ whole number from 1 to 100, default 20), and each class whose other top-level
 objects together do. `accumulation_point` is where the retained memory piles up;
 where there is none it and its sizes are empty. A row stands for the suspect's
 objects. On the command line the argument is `-threshold=N` after the query name.
+
+`run_reference_leak` takes references (`objects`, such as
+`java.util.WeakHashMap$Entry`; others are skipped) and is a tree. Its first row
+counts the references checked and the referents found to be kept alive through
+their own reference object. Then come up to five examples, each with a path from
+a GC root through the reference to the referent under it, and the shortest paths
+from the roots to all such referents, merged by class (by object when there is
+one). A reference counts when one of the first 100 shortest paths to its referent
+goes through it, not following the `referent` field of the selected references'
+classes.
 
 `run_big_drops_in_dominator_tree` is a tree of the places where a large structure
 splits into many small parts: an object that keeps more than 1% of the heap

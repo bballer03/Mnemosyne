@@ -1,6 +1,6 @@
 """diff.py's comparison of the leak queries (P3-02, P3-03).
 
-`find_leaks` and `big_drops_in_dominator_tree` against MAT's tables of the same names. It takes diff.py's module as
+`find_leaks`, `big_drops_in_dominator_tree` and `reference_leak` against MAT's tables of the same names. It takes diff.py's module as
 `d`, for its MAT runs and its cache.
 """
 
@@ -155,4 +155,71 @@ def diff_big_drops(d, dump):
                 for r in ours(d, dump, "big_drops_in_dominator_tree", flags)]
         if mat != have:
             faults.append((command, mat, have))
+    return faults
+
+
+# -- reference_leak -----------------------------------------------------------
+
+# Weak maps hold their values strongly, and they often reach back to the key.
+REFERENCE_CLASSES = ("java.util.WeakHashMap$Entry", "java.lang.ref.WeakReference",
+                     "java.lang.ref.SoftReference", "java.lang.ThreadLocal$ThreadLocalMap$Entry")
+
+NO_LEAK = re.compile(r"No strong paths to referents found from ([\d,]+) reference objects")
+
+# A line of the merged tree: its indent, then class and the three numbers.
+MERGED = re.compile(r"^([ |'-]*)([^ |'-].*?)\s*\|\s*([\d,]+) \|\s*([\d,]+) \|\s*([\d,]+)$")
+
+
+def merged_ours(d, dump, command, top, of_mat):
+    """The merged tree under our row `top`, opened where MAT's report opens it,
+    as (depth, class, objects, referents, shallow). Rows are found by name, as
+    rows with equal numbers have no order in MAT."""
+    out, places, seen = [], [], {}
+    for depth, name, *_ in of_mat:
+        places = places[:depth]
+        path = (top, *places)
+        if path not in seen:
+            seen[path] = [line.split(" | ") for line in d.our_rows(dump, command, expand=path)]
+        found = [at for at, row in enumerate(seen[path], 1) if row[0] == name]
+        if len(found) != 1:
+            out.append((depth, name, "rows of this name", len(found)))
+            break
+        places.append(found[0])
+        _, _, objects, referents, shallow = seen[path][found[0] - 1]
+        out.append((depth, name, int(objects), int(referents), int(shallow)))
+    # Rows MAT does not have at the top.
+    at_top = sum(1 for line in of_mat if line[0] == 0)
+    if seen.get((top,)) is not None and len(seen[(top,)]) != at_top:
+        out.append(("rows at the top", len(seen[(top,)])))
+    return out
+
+
+def diff_reference_leak(d, dump):
+    faults = []
+    for name in REFERENCE_CLASSES:
+        command = ["reference_leak", name]
+        cells = [line.split(" | ") for line in d.our_rows(dump, command)]
+        pages = mat_pages(d, dump, " ".join(command))
+        merged = [m for _, title, page in pages if title.startswith("Common_paths")
+                  for m in filter(None, map(MERGED.match, page.splitlines()))
+                  if not m[2].startswith("Total:")]
+        if not merged:
+            none = NO_LEAK.search("\n".join(page for _, _, page in pages))
+            # MAT gives no message where the dump has no such class.
+            mat = (number(none[1]) if none else 0, 1)
+            have = (int(cells[0][2]), len(cells))
+            if mat != have:
+                faults.append((name, mat, have))
+            continue
+        mat = [(len(m[1]) // 3, m[2], number(m[3]), number(m[4]), number(m[5])) for m in merged]
+        have = merged_ours(d, dump, command, len(cells), mat)
+        if mat != have:
+            faults.append((name, mat, have))
+        examples = [sorted({int(a, 16) for a in ADDRESS.findall(page)})
+                    for _, title, page in pages if title.startswith("Two_paths")]
+        ours_examples = [sorted({int(line.split(" | ")[1], 16)
+                                 for line in d.our_rows(dump, command, expand=(at,))})
+                         for at in range(2, len(cells))]
+        if examples != ours_examples:
+            faults.append((name + " (examples)", examples, ours_examples))
     return faults

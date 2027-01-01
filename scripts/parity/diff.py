@@ -1870,6 +1870,7 @@ def compare_dump(source, dump, show):
         ("column operations", None if no_graph else diff_column_ops(dump)),
         ("find_leaks query", None if no_graph else leaks.diff_find_leaks(sys.modules[__name__], dump)),
         ("big drops query", None if no_graph else leaks.diff_big_drops(sys.modules[__name__], dump)),
+        ("reference_leak query", None if no_graph else leaks.diff_reference_leak(sys.modules[__name__], dump)),
         ("top consumers query", None if no_graph else consumers.diff_top_consumers(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
     ]

@@ -18,6 +18,7 @@ use crate::operation::{quiet, stop_asked, walk, OperationPhase};
 use crate::snapshot::Snapshot;
 
 use super::overview;
+use super::reference_leak::{self, Merged};
 
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
@@ -71,7 +72,7 @@ pub enum ColumnKind {
     Share,
 }
 
-const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
+pub(super) const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
     Column { name, kind, total }
 }
 
@@ -333,6 +334,17 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: find_leaks,
     },
     QuerySpec {
+        name: "reference_leak",
+        category: "Leaks",
+        help:
+            "List references whose referent they keep alive themselves, so that it is never cleared",
+        flags: SET_FLAGS,
+        objects: Objects::Required,
+        columns: reference_leak::COLUMNS,
+        tree: true,
+        rows: reference_leaks,
+    },
+    QuerySpec {
         name: "big_drops_in_dominator_tree",
         category: "Leaks",
         help: "List where a large structure splits into many small parts",
@@ -409,6 +421,9 @@ pub(super) enum RowOf {
     Section(Arc<Section>),
     /// An object with its rows already found.
     Node(u32, Arc<Vec<Row>>),
+    /// Objects at one place of merged paths; the places under it are found
+    /// when asked for, so a long path is no deep structure.
+    Paths(Arc<Merged>, Arc<Vec<u32>>),
 }
 
 /// A row that stands for objects found when it was made.
@@ -442,7 +457,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
                 classes.extend(group.own);
                 rows.extend(&group.rows);
             }
-            RowOf::Object(_) | RowOf::Section(_) | RowOf::Node(..) => {}
+            RowOf::Object(_) | RowOf::Section(_) | RowOf::Node(..) | RowOf::Paths(..) => {}
         }
     }
     classes
@@ -868,6 +883,7 @@ impl QueryTable {
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Node(_, rows) => rows.to_vec(),
             RowOf::Section(section) => section.rows.clone(),
+            RowOf::Paths(merged, nodes) => merged.rows_under(snapshot, merged, nodes),
             RowOf::Class(_) => Vec::new(),
         };
         Ok(QueryTable {
@@ -894,6 +910,7 @@ impl QueryTable {
             RowOf::Group(group) => !group.rows.is_empty(),
             RowOf::Node(_, rows) => !rows.is_empty(),
             RowOf::Section(section) => !section.rows.is_empty(),
+            RowOf::Paths(merged, nodes) => merged.has_rows_under(nodes),
             _ => false,
         }
     }
@@ -905,6 +922,10 @@ impl QueryTable {
         let (description, oql) = match &row.of {
             RowOf::Group(group) => (group.what.clone(), None),
             RowOf::Section(section) => (section.what.clone(), None),
+            RowOf::Paths(..) => (
+                "objects on the paths to the leaking referents".to_string(),
+                None,
+            ),
             &RowOf::Object(at) | &RowOf::Node(at, _) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
@@ -970,6 +991,7 @@ impl QueryTable {
             match &row.of {
                 &RowOf::Object(number) | &RowOf::Node(number, _) => numbers.push(number),
                 RowOf::Section(section) => numbers.extend(&section.set.0),
+                RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
                 _ => classes.extend(classes_under(row)),
             }
         }
@@ -1317,6 +1339,7 @@ trait Rows {
     fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn find_leaks(&self) -> Vec<Row>;
     fn big_drops(&self) -> Vec<Row>;
+    fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
 }
@@ -1354,6 +1377,10 @@ fn find_leaks(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
 
 fn big_drops(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.big_drops()
+}
+
+fn reference_leaks(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
+    input.map_or_else(Vec::new, |set| source.reference_leaks(set))
 }
 
 fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
@@ -1421,7 +1448,11 @@ impl<S: Snapshot> Source<'_, S> {
             .enumerate()
             .filter_map(|(at, row)| match row.of {
                 RowOf::Class(class) => Some((class, at)),
-                RowOf::Object(_) | RowOf::Group(_) | RowOf::Section(_) | RowOf::Node(..) => None,
+                RowOf::Object(_)
+                | RowOf::Group(_)
+                | RowOf::Section(_)
+                | RowOf::Node(..)
+                | RowOf::Paths(..) => None,
             })
             .collect();
         let ids = self.snapshot.object_ids().0;
@@ -1659,6 +1690,10 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             Some(skip) => leaks::big_drops(self.snapshot, self.dominator, &skip),
             None => Vec::new(),
         }
+    }
+
+    fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row> {
+        reference_leak::table(self.snapshot, self.dominator, input)
     }
 
     fn heap_dump_overview(&self) -> Vec<Row> {
