@@ -76,8 +76,19 @@ const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
 pub struct FlagSpec {
     pub name: &'static str,
     pub help: &'static str,
-    /// Takes a whole number, as `-name=N`.
-    pub number: bool,
+    pub value: FlagValue,
+}
+
+/// What an argument takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagValue {
+    /// Nothing: it is on or off.
+    Switch,
+    /// A whole number, as `-name=N`.
+    Number,
+    /// A pattern, as `-name=TEXT`.
+    Pattern,
 }
 
 /// An argument that is on or off.
@@ -85,7 +96,7 @@ const fn flag(name: &'static str, help: &'static str) -> FlagSpec {
     FlagSpec {
         name,
         help,
-        number: false,
+        value: FlagValue::Switch,
     }
 }
 
@@ -93,7 +104,14 @@ const THRESHOLD: &str = "threshold";
 const THRESHOLD_FLAGS: &[FlagSpec] = &[FlagSpec {
     name: THRESHOLD,
     help: "a suspect retains more than this percent of the heap (default 20)",
-    number: true,
+    value: FlagValue::Number,
+}];
+
+const SKIP: &str = "skip";
+const SKIP_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: SKIP,
+    help: "the dominator named is the first whose name (X @ 0x..., class X @ 0x...) does not match this pattern (default: the JDK's packages)",
+    value: FlagValue::Pattern,
 }];
 
 const INCLUDE_SUBCLASSES: &str = "include_subclasses";
@@ -222,6 +240,26 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: false,
         rows: find_leaks,
     },
+    QuerySpec {
+        name: "big_drops_in_dominator_tree",
+        category: "Leaks",
+        help: "List where a large structure splits into many small parts",
+        flags: SKIP_FLAGS,
+        objects: Objects::None,
+        columns: DROP_COLUMNS,
+        tree: true,
+        rows: big_drops,
+    },
+];
+
+const DROP_COLUMNS: &[Column] = &[
+    column("accumulation_point", ColumnKind::Address, false),
+    column("accumulation_class", ColumnKind::Text, false),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("children", ColumnKind::Count, true),
+    column("dominator", ColumnKind::Address, false),
+    column("dominator_class", ColumnKind::Text, false),
+    column("dominator_retained_size", ColumnKind::Bytes, false),
 ];
 
 const LEAK_COLUMNS: &[Column] = &[
@@ -277,6 +315,8 @@ pub(super) enum RowOf {
     Class(ClassId),
     Group(Arc<Group>),
     Section(Arc<Section>),
+    /// An object with its rows already found.
+    Node(u32, Arc<Vec<Row>>),
 }
 
 /// A row that stands for objects found when it was made.
@@ -308,7 +348,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
                 classes.extend(group.own);
                 rows.extend(&group.rows);
             }
-            RowOf::Object(_) | RowOf::Section(_) => {}
+            RowOf::Object(_) | RowOf::Section(_) | RowOf::Node(..) => {}
         }
     }
     classes
@@ -670,6 +710,7 @@ impl QueryTable {
                 dominator.dominated_by(id).len() > 0
             }
             RowOf::Group(group) => !group.rows.is_empty(),
+            RowOf::Node(_, rows) => !rows.is_empty(),
             _ => false,
         }
     }
@@ -681,7 +722,7 @@ impl QueryTable {
         let (description, oql) = match &row.of {
             RowOf::Group(group) => (group.what.clone(), None),
             RowOf::Section(section) => (section.what.clone(), None),
-            &RowOf::Object(at) => {
+            &RowOf::Object(at) | &RowOf::Node(at, _) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -732,7 +773,7 @@ impl QueryTable {
 
     /// The objects `row` stands for.
     pub fn objects(&self, snapshot: &impl Snapshot, row: &Row) -> ObjectSet {
-        if let RowOf::Object(number) = row.of {
+        if let RowOf::Object(number) | RowOf::Node(number, _) = row.of {
             return ObjectSet(vec![number]);
         }
         if let RowOf::Section(section) = &row.of {
@@ -762,6 +803,7 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
         snapshot,
         dominator,
         threshold: None,
+        skip: None,
     };
     QueryTable {
         query: "list_objects",
@@ -798,6 +840,7 @@ pub fn expand(
             snapshot,
             dominator,
             threshold: None,
+            skip: None,
         };
         table.rows = match of {
             RowOf::Object(parent) => {
@@ -805,6 +848,7 @@ pub fn expand(
             }
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Class(_) | RowOf::Section(_) => Vec::new(),
+            RowOf::Node(_, rows) => rows.to_vec(),
         };
         table.arrange(arrange)?;
     }
@@ -849,6 +893,7 @@ pub fn run_query(
     let mut flags = HashSet::new();
     let mut values = Vec::new();
     let mut threshold = None;
+    let mut skip = None;
     for argument in arguments {
         match argument.strip_prefix('-') {
             Some(flag) => {
@@ -861,18 +906,26 @@ pub fn run_query(
                     .iter()
                     .find(|spec| spec.name == flag)
                     .ok_or_else(|| format!("query '{name}' has no argument '{flag}'"))?;
-                match number {
-                    Some(number) if spec.number => {
+                match (spec.value, number) {
+                    (FlagValue::Switch, None) => {
+                        flags.insert(flag);
+                    }
+                    (FlagValue::Switch, Some(_)) => return Err(format!("-{flag} takes no value")),
+                    (FlagValue::Number, Some(number)) => {
                         let percent = number.parse().ok().filter(|p| (1..=100).contains(p));
                         threshold = Some(percent.ok_or_else(|| {
                             format!("-{flag} takes a whole number from 1 to 100, not '{number}'")
                         })?);
                     }
-                    None if !spec.number => {
-                        flags.insert(flag);
+                    (FlagValue::Number, None) => {
+                        return Err(format!("-{flag} takes a number: -{flag}=N"));
                     }
-                    Some(_) => return Err(format!("-{flag} takes no value")),
-                    None => return Err(format!("-{flag} takes a number: -{flag}=N")),
+                    (FlagValue::Pattern, Some(pattern)) => {
+                        skip = Some(class_name_regex(pattern)?);
+                    }
+                    (FlagValue::Pattern, None) => {
+                        return Err(format!("-{flag} takes a pattern: -{flag}=TEXT"));
+                    }
                 }
             }
             None => values.push(argument.as_str()),
@@ -911,6 +964,7 @@ pub fn run_query(
         snapshot,
         dominator,
         threshold,
+        skip,
     };
     let mut columns = query.columns;
     let mut rows = (query.rows)(&source, input.as_ref());
@@ -1053,6 +1107,7 @@ trait Rows {
     fn list_objects(&self, input: &ObjectSet) -> Vec<Row>;
     fn dominator_tree(&self) -> Vec<Row>;
     fn find_leaks(&self) -> Vec<Row>;
+    fn big_drops(&self) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -1060,6 +1115,8 @@ struct Source<'a, S> {
     dominator: &'a DominatorTree,
     /// `-threshold`, if given.
     threshold: Option<u32>,
+    /// `-skip`, if given.
+    skip: Option<Regex>,
 }
 
 fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Vec<Row> {
@@ -1076,6 +1133,10 @@ fn dominator_tree(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
 
 fn find_leaks(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
     source.find_leaks()
+}
+
+fn big_drops(source: &dyn Rows, _: Option<&ObjectSet>) -> Vec<Row> {
+    source.big_drops()
 }
 
 impl<S: Snapshot> Source<'_, S> {
@@ -1111,7 +1172,7 @@ impl<S: Snapshot> Source<'_, S> {
             .enumerate()
             .filter_map(|(at, row)| match row.of {
                 RowOf::Class(class) => Some((class, at)),
-                RowOf::Object(_) | RowOf::Group(_) | RowOf::Section(_) => None,
+                RowOf::Object(_) | RowOf::Group(_) | RowOf::Section(_) | RowOf::Node(..) => None,
             })
             .collect();
         let ids = self.snapshot.object_ids().0;
@@ -1325,6 +1386,15 @@ impl<S: Snapshot> Rows for Source<'_, S> {
     fn find_leaks(&self) -> Vec<Row> {
         let percent = self.threshold.unwrap_or(leaks::FIND_LEAKS_THRESHOLD);
         leaks::table(self.snapshot, self.dominator, percent)
+    }
+
+    fn big_drops(&self) -> Vec<Row> {
+        // The default pattern is a valid one.
+        let default = || class_name_regex(leaks::SKIP_PATTERN).ok();
+        match self.skip.clone().or_else(default) {
+            Some(skip) => leaks::big_drops(self.snapshot, self.dominator, &skip),
+            None => Vec::new(),
+        }
     }
 }
 

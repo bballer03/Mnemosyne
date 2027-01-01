@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`
+- `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +561,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`
+## `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`, `run_big_drops_in_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -616,6 +616,14 @@ whole number from 1 to 100, default 20), and each class whose other top-level
 objects together do. `accumulation_point` is where the retained memory piles up;
 where there is none it and its sizes are empty. A row stands for the suspect's
 objects. On the command line the argument is `-threshold=N` after the query name.
+
+`run_big_drops_in_dominator_tree` is a tree of the places where a large structure
+splits into many small parts: an object that keeps more than 1% of the heap
+beyond its largest child in the dominator tree. A row's rows are the drops below
+it (`expand`). `dominator` is the first of the object and its dominators whose
+name (`X @ 0x1f` or `class X @ 0x1f`, whole) does not match `skip` (default: the
+JDK's packages); it is empty, and `dominator_class` `<ROOT>`, if all match.
+On the command line the argument is `-skip=PATTERN`.
 
 With `row`, `selection` says what was opened: `objects` (how many), `description`
 (such as `instances of java.lang.String`), `query` and `row` it came from, and

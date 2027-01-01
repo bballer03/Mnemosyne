@@ -1,6 +1,6 @@
-"""diff.py's comparison of the leak suspects (P3-02).
+"""diff.py's comparison of the leak queries (P3-02, P3-03).
 
-`find_leaks` against MAT's table of the same name. It takes diff.py's module as
+`find_leaks` and `big_drops_in_dominator_tree` against MAT's tables of the same names. It takes diff.py's module as
 `d`, for its MAT runs and its cache.
 """
 
@@ -11,6 +11,10 @@ import shutil
 FIND_THRESHOLDS = (None, 5, 1)
 
 ADDRESS = re.compile(r"@ (0x[0-9a-fA-F]+)")
+
+
+# One row of the big drops table. The labels can hold `|`, the numbers cannot.
+DROP = re.compile(r"^(.*?)\|\s*([\d,]+) \|\s*([\d,]+) \|(.*)\|\s*([\d,]+)$")
 
 
 def number(text):
@@ -71,11 +75,11 @@ def class_of_label(label):
 
 # -- our answer ---------------------------------------------------------------
 
-def ours(d, dump, query, threshold):
-    arguments = [query] + ([f"-threshold={threshold}"] if threshold else [])
-    params = {"heap_path": str(dump), "limit": 100000}
-    if threshold:
-        params["threshold"] = threshold
+def ours(d, dump, query, flags=()):
+    """The rows of the query's MCP tool, checked against `run`. `flags` are
+    (name, value) pairs."""
+    arguments = [query] + [f"-{name}={value}" for name, value in flags]
+    params = {"heap_path": str(dump), "limit": 100000, **dict(flags)}
     if d.KEEP_OURS:
         params["keep_unreachable"] = True
     out = dump.parent / "leaks.txt"
@@ -123,8 +127,32 @@ def diff_find_leaks(d, dump):
                 # MAT writes 0 retained where it found no accumulation point.
                 kept = number(row[5]) if point else number(row[5]) or None
                 mat.append((who, count, number(row[2]), point, kept))
-        rows = ours(d, dump, "find_leaks", threshold)
+        flags = [("threshold", threshold)] if threshold else []
+        rows = ours(d, dump, "find_leaks", flags)
         have = [(r[0] if r[2] > 1 else r[1], r[2], r[3], r[5], r[7]) for r in rows]
         if sorted(mat, key=str) != sorted(have, key=str):
             faults.append((command, sorted(mat, key=str), sorted(have, key=str)))
+    return faults
+
+
+# -- big_drops_in_dominator_tree ----------------------------------------------
+
+# None is the default pattern; the others make other objects the dominators.
+DROP_SKIPS = (None, "x", ".*")
+
+
+def diff_big_drops(d, dump):
+    """The top level of the tree only: MAT's text report prints no rows under it."""
+    faults = []
+    for skip in DROP_SKIPS:
+        command = "big_drops_in_dominator_tree" + (f" -skip {skip}" if skip else "")
+        mat = [(address(row[1]), number(row[2]), number(row[3]), address(row[4]), number(row[5]))
+               for _, _, text in mat_pages(d, dump, command)
+               for row in filter(None, map(DROP.match, text.split("\n")))
+               if not row[1].startswith("Total:")]
+        flags = [("skip", skip)] if skip else []
+        have = [(r[0], r[2], r[3], r[4], r[6])
+                for r in ours(d, dump, "big_drops_in_dominator_tree", flags)]
+        if mat != have:
+            faults.append((command, mat, have))
     return faults

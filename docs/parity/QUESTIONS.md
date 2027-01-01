@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB1 (2027-01-01) The nested rows of big drops are not compared with MAT
+**Question:** `big_drops_in_dominator_tree` is a tree, and MAT run headless prints
+only its top rows. The top rows are equal on all 22 reference dumps with three
+skip patterns. The rows under a drop rest on the spec's rule and a unit test. Is
+P3-03 verified?
+**Choice:** yes, verified, with the limit in the row's notes. To undo, set it to
+built.
+**Reason:** the rows under a drop come from the same walk as the top rows, on the
+dominator tree that is already compared with MAT, and no headless way to get them
+from MAT was found. To check by hand: run the query in MAT's window on
+target/parity-dumps/leaky.hprof, open the first row, and compare.
+Answer:
+
 ## Q83 (2026-12-31) Phase 1 passes gate 12 with two speed and memory gaps
 **Question:** all dumps equal MAT and the tests pass, but two things miss their
 mark: (a) Ctrl-C while dominators are computed took 1.90 s once, over the 1 s

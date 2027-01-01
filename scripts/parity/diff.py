@@ -1798,6 +1798,7 @@ def compare_dump(source, dump, show):
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),
         ("column operations", None if no_graph else diff_column_ops(dump)),
         ("find_leaks query", None if no_graph else leaks.diff_find_leaks(sys.modules[__name__], dump)),
+        ("big drops query", None if no_graph else leaks.diff_big_drops(sys.modules[__name__], dump)),
     ]
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),

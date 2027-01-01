@@ -77,7 +77,7 @@ use mnemosyne_core::{
     },
     query::{
         answer_query, expand, open_row, parse_query, run_query, Answer, Arrange, CellValue,
-        Objects, QueryError, QUERIES,
+        FlagValue, Objects, QueryError, QUERIES,
     },
     report::{
         cut_note,
@@ -1802,7 +1802,11 @@ fn run_help() -> String {
             query.name, query.category, query.help
         ));
         for flag in query.flags {
-            let value = if flag.number { "=N" } else { "" };
+            let value = match flag.value {
+                FlagValue::Switch => "",
+                FlagValue::Number => "=N",
+                FlagValue::Pattern => "=TEXT",
+            };
             help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
         }
     }

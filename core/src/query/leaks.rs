@@ -5,6 +5,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use regex::Regex;
+
 use super::registry::{ObjectSet, Row, RowOf, Section};
 use super::CellValue;
 use crate::graph::DominatorTree;
@@ -17,6 +19,10 @@ pub(crate) const FIND_LEAKS_THRESHOLD: u32 = 20;
 
 /// A child is followed while it keeps this much of its parent, in tenths.
 const BIG_DROP_TENTHS: u64 = 7;
+/// A drop loses more than this percent of the heap to its largest child.
+const DROP_PERCENT: u64 = 1;
+/// The classes that are not named as the owner of a big drop.
+pub(crate) const SKIP_PATTERN: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
 /// Dominator tree steps after which there is no accumulation point.
 const MAX_STEPS: usize = 1000;
 const NONE: u32 = u32::MAX;
@@ -335,6 +341,85 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         suspects
     }
 
+    /// `class X` or `X`.
+    fn label(&self, number: u32) -> String {
+        let kind = if self.is_class_object(number) {
+            "class "
+        } else {
+            ""
+        };
+        format!("{kind}{}", self.own_name(number))
+    }
+
+    /// The drops at and under `start`, `None` being the root of the tree.
+    /// Each drop more than halves what is left or loses a percent of the heap,
+    /// so this calls itself at most about a hundred times deep.
+    fn drops(&self, start: Option<u32>, skip: &Regex, out: &mut Vec<Row>) {
+        let limit = DROP_PERCENT * self.total / 100;
+        let mut at = start;
+        while !stop_asked() {
+            let node = at.map_or(0, |number| number + 1);
+            let children = self.dominator.children(node);
+            let size = at.map_or(self.total, |number| self.retained(number));
+            let largest = children.first().map(|&child| child - 1);
+            let kept = largest.map_or(0, |child| self.retained(child));
+            if size.saturating_sub(kept) > limit {
+                let mut below = Vec::new();
+                for child in children.iter().map(|&child| child - 1) {
+                    if self.retained(child) <= limit {
+                        break;
+                    }
+                    self.drops(Some(child), skip, &mut below);
+                }
+                // A search from the root never lists where it itself ends.
+                match (start, at) {
+                    (Some(_), Some(point)) => {
+                        out.push(self.drop_row(point, children.len(), below, skip));
+                    }
+                    _ => out.append(&mut below),
+                }
+                return;
+            }
+            match largest {
+                Some(child) => at = Some(child),
+                None => return,
+            }
+        }
+    }
+
+    /// The first of `point` and its dominators whose name `skip` does not
+    /// match: `class X @ 0x1f` or `X @ 0x1f`, whole, as MAT matches it.
+    fn owner(&self, point: u32, skip: &Regex) -> Option<u32> {
+        let mut at = Some(point);
+        while let Some(number) = at {
+            let name = format!("{} @ 0x{:x}", self.label(number), self.id(number));
+            if !skip.is_match(&name) {
+                break;
+            }
+            at = self
+                .dominator
+                .immediate_dominator(self.id(number))
+                .and_then(|id| self.snapshot.number_of(id));
+        }
+        at
+    }
+
+    fn drop_row(&self, point: u32, children: usize, below: Vec<Row>, skip: &Regex) -> Row {
+        let owner = self.owner(point, skip);
+        Row {
+            cells: vec![
+                CellValue::Id(self.id(point)),
+                text(self.label(point)),
+                int(self.retained(point)),
+                int(children as u64),
+                owner.map_or(CellValue::Null, |o| CellValue::Id(self.id(o))),
+                text(owner.map_or_else(|| "<ROOT>".to_string(), |o| self.label(o))),
+                int(owner.map_or(self.total, |o| self.retained(o))),
+            ],
+            of: RowOf::Node(point, Arc::new(below)),
+        }
+    }
+
     fn share(&self, part: u64) -> CellValue {
         CellValue::Share(part, self.total)
     }
@@ -362,15 +447,7 @@ pub(crate) fn table<S: Snapshot>(
                 Some(class) => (heap.class_name(class).to_string(), CellValue::Null),
                 None => {
                     let number = suspect.members[0];
-                    let kind = if heap.is_class_object(number) {
-                        "class "
-                    } else {
-                        ""
-                    };
-                    (
-                        format!("{kind}{}", heap.own_name(number)),
-                        CellValue::Id(heap.id(number)),
-                    )
+                    (heap.label(number), CellValue::Id(heap.id(number)))
                 }
             };
             let point = suspect.point;
@@ -387,17 +464,7 @@ pub(crate) fn table<S: Snapshot>(
                     int(suspect.retained),
                     heap.share(suspect.retained),
                     point.map_or(CellValue::Null, |p| CellValue::Id(heap.id(p))),
-                    point.map_or_else(
-                        || text("not found"),
-                        |p| {
-                            let kind = if heap.is_class_object(p) {
-                                "class "
-                            } else {
-                                ""
-                            };
-                            text(format!("{kind}{}", heap.own_name(p)))
-                        },
-                    ),
+                    point.map_or_else(|| text("not found"), |p| text(heap.label(p))),
                     kept.map_or(CellValue::Null, int),
                     kept.map_or(CellValue::Null, |k| heap.share(k)),
                 ],
@@ -408,6 +475,18 @@ pub(crate) fn table<S: Snapshot>(
             }
         })
         .collect()
+}
+
+/// The `big_drops_in_dominator_tree` rows: where a large structure splits into
+/// many small parts. A row's rows are the drops found below it.
+pub(crate) fn big_drops<S: Snapshot>(
+    snapshot: &S,
+    dominator: &DominatorTree,
+    skip: &Regex,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    Heap::new(snapshot, dominator).drops(None, skip, &mut rows);
+    rows
 }
 
 #[cfg(test)]
@@ -442,6 +521,45 @@ mod tests {
         let (_, parent) = heap.search(&HashSet::from([number(50)]), true);
 
         assert_eq!(parent[number(50) as usize], number(30));
+    }
+
+    #[test]
+    fn a_drop_below_a_drop_is_its_row() {
+        let mut graph = ObjectGraph::new(8);
+        // 1 splits into 2 and 3; 2 splits again into 4 and 5.
+        for (id, references) in [(1, vec![2, 3]), (2, vec![4, 5])] {
+            add(&mut graph, id, references);
+        }
+        for id in [3, 4, 5] {
+            add(&mut graph, id, Vec::new());
+        }
+        graph.gc_roots.push(GcRoot {
+            object_id: 1,
+            root_type: GcRootType::StickyClass,
+        });
+        let dominator = build_dominator_tree(&graph);
+
+        let rows = big_drops(&graph, &dominator, &Regex::new("^x$").unwrap());
+
+        // The search from the root passes object 1 without listing it, and
+        // lists what it finds below: 2, with 4 and 5 under it, and 3.
+        let ids = |rows: &[Row]| {
+            rows.iter()
+                .map(|row| row.cells[0].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&rows), [CellValue::Id(2), CellValue::Id(3)]);
+        let below: Vec<_> = rows
+            .iter()
+            .map(|row| match &row.of {
+                RowOf::Node(_, below) => ids(below),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            below,
+            [vec![CellValue::Id(4), CellValue::Id(5)], Vec::new()]
+        );
     }
 
     fn add(graph: &mut ObjectGraph, id: u64, references: Vec<u64>) {

@@ -29,7 +29,7 @@ use crate::{
     },
     query::{
         execute_query_building, execute_query_capped, expand, open_row, parse_query, run_query,
-        Arrange, Objects, QuerySpec, QUERIES,
+        Arrange, FlagValue, Objects, QuerySpec, QUERIES,
     },
     report::flamegraph::{
         collapse, render, CollapseOptions, FlameFormat, FlameRoot, FRAME_CEILING,
@@ -1985,10 +1985,10 @@ fn query_tools() -> impl Iterator<Item = Value> {
             params.push(json!({ "name": "objects", "type": "array<string>", "required": query.objects == Objects::Required, "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
         }
         params.extend(query.flags.iter().map(|flag| {
-            if flag.number {
-                json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help })
-            } else {
-                json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
+            match flag.value {
+                FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
+                FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
+                FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
             }
         }));
         params.extend([
@@ -2049,11 +2049,21 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                 command.extend(objects);
             }
             flag if query.flags.iter().any(|spec| spec.name == flag) => {
-                if query.flags.iter().any(|s| s.name == flag && s.number) {
-                    let number: u32 = serde_json::from_value(value)?;
-                    command.push(format!("-{flag}={number}"));
-                } else if serde_json::from_value(value)? {
-                    command.push(format!("-{flag}"));
+                let kind = query.flags.iter().find(|spec| spec.name == flag);
+                match kind.map(|spec| spec.value) {
+                    Some(FlagValue::Number) => {
+                        let number: u32 = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={number}"));
+                    }
+                    Some(FlagValue::Pattern) => {
+                        let text: String = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={text}"));
+                    }
+                    _ => {
+                        if serde_json::from_value(value)? {
+                            command.push(format!("-{flag}"));
+                        }
+                    }
                 }
             }
             other => {
