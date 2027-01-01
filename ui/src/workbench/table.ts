@@ -31,6 +31,8 @@ export type Table = Arrange & {
   resultId: string;
   columns: QueryPage["columns"];
   tree: boolean;
+  /** An object list: all its top rows are lines, and rows open to references. */
+  objects?: boolean;
   note: string | null;
   /** Top level rows before any filter. */
   allRows: number;
@@ -68,6 +70,7 @@ export function newTable(page: QueryPage): Table {
     resultId: page.resultId,
     columns: page.columns,
     tree: page.tree,
+    objects: page.objects,
     note: page.note,
     allRows: page.totalRows,
     arrangement: 0,
@@ -105,7 +108,28 @@ export type Item =
   | { kind: "loading"; depth: number; at: number; level: number[] }
   | { kind: "more"; depth: number; level: number[]; remaining: number; sums: Record<string, number> };
 
-export type Lines = { length: number; at: (index: number) => Item };
+/** `places`: the line of every row held, by path key, without a walk of all lines. */
+export type Lines = { length: number; at: (index: number) => Item; places: () => Map<string, number> };
+
+/** The places of rows among lines made already. */
+function placesOf(lines: Item[], first: number, into: Map<string, number>) {
+  lines.forEach((item, at) => {
+    if (item.kind === "row") into.set(keyOf(item.path), first + at);
+  });
+  return into;
+}
+
+/** The places of the top rows held, each `shift(at)` lines further down. */
+function topPlaces(level: Level, shift: (at: number) => number) {
+  const places = new Map<string, number>();
+  for (const [chunk, rows] of Object.entries(level.chunks)) {
+    rows.forEach((row, n) => {
+      const at = Number(chunk) * CHUNK + n;
+      places.set(String(row.id), at + shift(at));
+    });
+  }
+  return places;
+}
 
 function itemOf(level: Level, path: number[], at: number): Item {
   const row = rowAt(level, at);
@@ -118,7 +142,10 @@ function itemOf(level: Level, path: number[], at: number): Item {
 export function linesOf(table: Table): Lines {
   const top = table.levels[""];
   // A table may have millions of rows: its lines are made as they are asked for.
-  if (!table.tree) return { length: top.total, at: (at) => itemOf(top, [], at) };
+  if (!table.tree) {
+    return { length: top.total, at: (at) => itemOf(top, [], at), places: () => topPlaces(top, () => 0) };
+  }
+  if (table.objects) return objectLines(table);
 
   const lines: Item[] = [];
   const list = (path: number[]) => {
@@ -144,7 +171,81 @@ export function linesOf(table: Table): Lines {
     }
   };
   list([]);
-  return { length: lines.length, at: (at) => lines[at] };
+  return { length: lines.length, at: (at) => lines[at]!, places: () => placesOf(lines, 0, new Map()) };
+}
+
+/** The place of each top row of `table` that is open, in the order shown. */
+function openPlaces(table: Table): { at: number; id: number }[] {
+  const ids = new Set(
+    Object.keys(table.open).filter((key) => table.open[key] && !key.includes(".")).map(Number),
+  );
+  const places: { at: number; id: number }[] = [];
+  if (ids.size === 0) return places;
+  for (const [chunk, rows] of Object.entries(table.levels[""]!.chunks)) {
+    rows.forEach((row, at) => {
+      if (ids.has(row.id)) places.push({ at: Number(chunk) * CHUNK + at, id: row.id });
+    });
+  }
+  return places.sort((a, b) => a.at - b.at);
+}
+
+/** The lines under the open row `path`. */
+function below(table: Table, path: number[], lines: Item[]) {
+  const key = keyOf(path);
+  const level = table.levels[key];
+  if (!level) {
+    lines.push({ kind: "loading", depth: path.length, at: 0, level: path });
+    return;
+  }
+  const listed = Math.min(table.listed[key] ?? TREE_FIRST, level.total);
+  const sums = { ...level.totals };
+  for (let at = 0; at < listed; at += 1) {
+    const item = itemOf(level, path, at);
+    lines.push(item);
+    if (item.kind !== "row") continue;
+    for (const name of Object.keys(sums)) {
+      sums[name]! -= Number(item.row.cells[table.columns.findIndex((column) => column.name === name)]);
+    }
+    if (table.open[keyOf(item.path)]) below(table, item.path, lines);
+  }
+  if (listed < level.total) {
+    lines.push({ kind: "more", depth: path.length, level: path, remaining: level.total - listed, sums });
+  }
+}
+
+/**
+ * An object list can have millions of top rows, so they are made as asked for;
+ * only the lines under open rows are held, each set after its row.
+ */
+function objectLines(table: Table): Lines {
+  const top = table.levels[""]!;
+  let added = 0;
+  const blocks = openPlaces(table).map(({ at, id }) => {
+    const lines: Item[] = [];
+    below(table, [id], lines);
+    const start = at + 1 + added;
+    added += lines.length;
+    return { top: at, start, lines };
+  });
+  return {
+    length: top.total + added,
+    at: (line) => {
+      let before = 0;
+      for (const { start, lines } of blocks) {
+        if (line < start) break;
+        if (line < start + lines.length) return lines[line - start]!;
+        before += lines.length;
+      }
+      return itemOf(top, [], line - before);
+    },
+    places: () => {
+      const places = topPlaces(top, (at) =>
+        blocks.reduce((sum, block) => (block.top < at ? sum + block.lines.length : sum), 0),
+      );
+      for (const { start, lines } of blocks) placesOf(lines, start, places);
+      return places;
+    },
+  };
 }
 
 const pending = new Set<string>();

@@ -29,6 +29,10 @@ export type Tab = {
   error?: string;
   /** Selected rows, the last selected one last. */
   selected: Selected[];
+  /** The second result of a tab of both directions; `table` is the one used last. */
+  other?: { table: Table; selected: Selected[] };
+  /** Whether `table` of such a tab is the incoming one. */
+  incoming?: boolean;
 };
 
 /** The rows a query runs on, and a few words that name them. */
@@ -36,7 +40,8 @@ export type From = SelectedRows & { subject: string };
 
 /** A query that was run, to show or run again. */
 /** `command` is the words of `run`: the query, its objects and its `-flag`s. */
-export type Run = { id: string; title: string; command: string[]; from?: From };
+/** `both`: the command is also run with `-inbound`, and the tab shows the two. */
+export type Run = { id: string; title: string; command: string[]; from?: From; both?: boolean };
 
 /** The arguments of `histogram` that make it a tree, and what each groups by. */
 export const GROUPINGS = [
@@ -79,6 +84,10 @@ type WorkbenchState = {
   reset: (heap: unknown) => void;
   /** Ask what the overview shows, once for each heap. */
   load: () => Promise<void>;
+  /** Open what the one object of `from` references and what references it. */
+  references: (from: From, inbound: boolean) => Promise<string | undefined>;
+  /** Use the other result of a tab of both directions. */
+  swap: (id: string) => void;
   /** Every run on selected rows has a tab of its own. Gives why a run failed. */
   open: (command: string | string[], from?: From) => Promise<string | undefined>;
   /** Show a query of the history, running it only if its result is gone. */
@@ -148,6 +157,7 @@ const TITLE_CHARS = 48;
 function titleOf([query, ...args]: string[], from?: From): string {
   const on = from ? [from.subject] : [];
   const words = args.map((word) => {
+    if (word === "-inbound") return "incoming";
     const grouping = groupingOf(word);
     if (grouping) return `by ${grouping.label.toLowerCase()}`;
     return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
@@ -248,6 +258,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         update(OVERVIEW, outcome(error));
       }
     },
+    references: (from, inbound) => {
+      runs += 1;
+      return get().reopen({
+        id: `references ${runs}${inbound ? " inbound" : ""}`,
+        title: `References ${from.subject}`.slice(0, TITLE_CHARS),
+        command: ["list_objects"],
+        from,
+        both: true,
+      });
+    },
+    swap: (id) => {
+      const tab = get().tabs.find((tab) => tab.id === id);
+      if (!tab?.table || !tab.other) return;
+      const { table, selected, other } = tab;
+      update(id, { table: other.table, selected: other.selected, other: { table, selected }, incoming: !tab.incoming });
+    },
     open: (command, from) => {
       const words = typeof command === "string" ? [command] : command;
       const line = words.join(" ");
@@ -255,7 +281,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       return get().reopen({ id, title: titleOf(words, from), command: words, from });
     },
     reopen: async (run) => {
-      const { id, title, command, from } = run;
+      const { id, title, command, from, both } = run;
       const bridge = queryBridge();
       const { heap, tabs, closed, history } = get();
       const open = tabs.find((tab) => tab.id === id);
@@ -282,12 +308,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       // The tab may be closed, or the heap replaced, before the answer comes.
       const wanted = () => get().heap === heap && get().tabs.includes(tab);
       try {
-        const page = await bridge.runQuery(command, from && { resultId: from.resultId, rows: from.rows });
+        const rows = from && { resultId: from.resultId, rows: from.rows };
+        const page = await bridge.runQuery(command, rows);
         if (!wanted()) {
           release(page.resultId);
           return;
         }
-        update(id, { status: "done", table: newTable(page) });
+        if (!both) {
+          update(id, { status: "done", table: newTable(page) });
+          return;
+        }
+        const turned = await bridge.runQuery([...command, "-inbound"], rows).catch((error) => {
+          release(page.resultId);
+          throw error;
+        });
+        if (!wanted()) {
+          release(page.resultId);
+          release(turned.resultId);
+          return;
+        }
+        // The one object is shown open, so that both directions are there to see.
+        const opened = (table: Table) => ({
+          ...table,
+          open: Object.fromEntries(table.levels[""]!.chunks[0]!.map((row) => [String(row.id), true])),
+        });
+        const incoming = id.endsWith(" inbound");
+        const [first, second] = [opened(newTable(page)), opened(newTable(turned))];
+        update(id, {
+          status: "done",
+          table: incoming ? second : first,
+          other: { table: incoming ? first : second, selected: [] },
+          incoming,
+        });
       } catch (error) {
         if (!wanted()) return;
         const ended = outcome(error);
@@ -340,14 +392,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         activeId: activeId === id ? (rest[at]?.id ?? rest[at - 1]?.id ?? OVERVIEW) : activeId,
         closed: keep ? { ...closed, [id]: tab } : closed,
       });
-      if (table && !keep) release(table.resultId);
+      if (table && !keep) {
+        release(table.resultId);
+        if (tab.other) release(tab.other.table.resultId);
+      }
     },
     select: (id, selected) => update(id, { selected }),
     changeTable: (resultId, change) =>
       set({
-        tabs: get().tabs.map((tab) =>
-          tab.table?.resultId === resultId ? { ...tab, table: change(tab.table) } : tab,
-        ),
+        tabs: get().tabs.map((tab) => {
+          if (tab.table?.resultId === resultId) return { ...tab, table: change(tab.table) };
+          if (tab.other?.table.resultId !== resultId) return tab;
+          return { ...tab, other: { ...tab.other, table: change(tab.other.table) } };
+        }),
       }),
     arrange: async (id, arrange, column) => {
       const table = get().tabs.find((tab) => tab.id === id)?.table;

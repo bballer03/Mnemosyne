@@ -521,6 +521,17 @@ impl ObjectTable {
         )
     }
 
+    /// The bytes of the elements of the object array at `row`, each an
+    /// address of `width` bytes; empty for anything else.
+    pub(crate) fn element_bytes(&self, row: usize, width: usize) -> &[u8] {
+        let ObjectKind::ObjectArray { length } = self.kind(row) else {
+            return &[];
+        };
+        let number_of = self.numbers_in_dump_order();
+        self.values
+            .elements(row, length as usize, width, self.len(), number_of)
+    }
+
     /// Whether the dump can be read for values.
     pub(crate) fn values_available(&self) -> bool {
         self.values

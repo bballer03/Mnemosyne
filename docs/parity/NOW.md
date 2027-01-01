@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-10, P2-11, P2-12
+**Next three rows:** P2-12, P2-13, P2-14
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-10, P2-11 done (reference trees by object)
+- core/src/query/links.rs: what a row opens to, field names, text, roots.
+  `QueryTable::about` gives them to the host; `walks_references` marks the table.
+- UI: `table.objects` makes top rows lazy lines (table.ts `objectLines`); the
+  References tab is `Tab.other` (store.ts `references`, `swap`).
+- P2-12 (by class) can use `links::referenced`; its rows are made, not lazy.
+- Browser tests: `flock ../heavy.lock bash target/p2-10/browser.sh .` with HUB,
+  HUB_REFERRERS, ARTIFACT, DOMINATORS, BIG, BIG_OBJECTS exported as in
+  target/p2-08/all.sh (test 18: `-t "opens to what"`, REFERENCES_SCREENSHOT).
 
 ## P2-26 done (object lists on big dumps)
 - `QueryTable` has no `rows` field: use `len`, `row`, `rows(range)`, `page`;

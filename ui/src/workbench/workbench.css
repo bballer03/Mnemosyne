@@ -388,3 +388,17 @@
 /* A histogram has five columns: the class gives room to the numbers' filters. */
 .wb-table:has(col[data-column="heap_share"]) col[data-column="class"] { width: 34%; }
 .wb-table col[data-column="heap_share"] { width: 180px; }
+.wb-object { display: flex; align-items: center; gap: 1ch; min-width: 0; white-space: pre; }
+.wb-object > * { flex: none; }
+.wb-object > .wb-class { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.wb-object > .wb-value { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wb-object > .wb-field { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
+.wb-object > i { color: var(--dim); }
+.wb-references { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.wb-references > section { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.wb-references > section + section { border-top: 1px solid var(--line); }
+.wb-references h2 { margin: 0; padding: 8px 12px; font-size: 13px; }
+.wb-references h2 span { margin-left: 8px; font-weight: 400; }
+.wb-table[data-objects] col[data-column="shallow_size"], .wb-table[data-objects] col[data-column="retained_size"] { width: 190px; }
+.wb-references tfoot { display: none; }
+.wb-table[data-objects] col[data-column="class"] { width: auto; }

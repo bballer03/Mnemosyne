@@ -901,7 +901,10 @@ test("the row menu runs the registry's queries on the selected rows", async () =
       (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
-    const takers = registry.filter((query) => query.objects !== "none").map((query) => query.name.replace(/_/g, " "));
+    const takers = registry
+      .filter((query) => query.objects !== "none")
+      .map((query) => query.name.replace(/_/g, " "))
+      .flatMap((name) => (name === "list objects" ? [`${name}: outgoing references`, `${name}: incoming references`] : [name]));
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
     expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
@@ -920,7 +923,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // P2-03 acceptance: the String row's objects.
     await row("java.lang.String").click({ button: "right" });
-    await item("List objects").click();
+    await item("List objects: outgoing references").click();
     await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "List objects String"]);
@@ -997,7 +1000,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
 
     // A run on a row, then one of the whole heap.
     await data.filter({ has: page.getByTitle("java.lang.String", { exact: true }) }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "List objects" }).click();
+    await page.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
     await status.getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
     const object = await data.first().innerText();
     await runQuery(page, "dominator_tree");
@@ -1420,9 +1423,9 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
       await page.screenshot({ path: resolve(OVERVIEW_SCREENSHOT.replace(/\.png$/, "-light.png")) });
       await page.emulateMedia({ colorScheme: "dark" });
     }
-    await menu.getByRole("menuitem", { name: "List objects" }).click();
+    await menu.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
     await page.locator("tbody tr").first().getByText(told[1]![0]!).waitFor();
-    expect(await active.innerText()).toBe("List objects ClassLoaders$AppClassLoader");
+    expect(await active.innerText()).toBe("References ClassLoaders$AppClassLoader");
 
     // The keys: down to the next bar, Enter lists the object.
     await page.getByRole("tab", { name: "Overview" }).click();
@@ -1713,6 +1716,137 @@ test("the histogram works out retained sizes on request, as an estimate or exact
     await page.locator(".wb-running").waitFor({ state: "detached" });
     expect(asked).toBe(1);
     expect(await page.getByRole("alert").count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+// P2-10, P2-11. Takes DUMP (generated-compressed.hprof), OBJECTS, MNEMOSYNE_WEB and
+// MNEMOSYNE_CLI; REFERENCES_SCREENSHOT keeps pictures.
+test("an object list opens to what its objects reference and what references them", async () => {
+  const { MNEMOSYNE_CLI, REFERENCES_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (REFERENCES_SCREENSHOT) await page.screenshot({ path: resolve(REFERENCES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    const openAddress = async (address: string) => {
+      await page.getByRole("button", { name: "Run a query" }).click();
+      await page.getByRole("combobox").fill(address);
+      await page.keyboard.press("Enter");
+    };
+    const menuItem = async (name: string) => {
+      await page.getByRole("menuitem", { name }).click();
+    };
+    /** The addresses under object `address`, as the CLI gives them. */
+    const below = (address: string, inbound: boolean) =>
+      cliRows(["--expand", "1", "list_objects", ...(inbound ? ["-inbound"] : []), address]).map(
+        (line) => line.split(" | ")[0]!,
+      );
+
+    // The spec's node: one object, both directions.
+    await openAddress("0xF0800170");
+    const data = page.locator("tbody tr[aria-selected]");
+    await data.first().waitFor();
+    await data.first().click({ button: "right" });
+    await menuItem("List objects: outgoing references");
+    const tab = page.getByRole("tab", { selected: true });
+    expect(await tab.innerText()).toMatch(/^References /);
+    const pane = (name: string) => page.getByRole("region", { name }).locator("tbody tr[aria-selected]");
+    const incoming = pane("Incoming");
+    const outgoing = pane("Outgoing");
+    await outgoing.nth(1).waitFor();
+    await incoming.nth(1).waitFor();
+    expect(below("0xF0800170", true)).toEqual(["0xF0B012C0"]);
+    expect(below("0xF0800170", false)).toEqual(["0xF08074C0"]);
+    expect(await incoming.count()).toBe(2);
+    const referrer = await incoming.nth(1).innerText();
+    expect(referrer).toContain("next");
+    expect(referrer).toContain("@ 0xF0B012C0");
+    expect(referrer.split("\t").slice(1)).toEqual(["24 B", "48 B"]);
+    expect(await outgoing.count()).toBe(2);
+    expect(await outgoing.nth(1).innerText()).toContain("<class>");
+    expect(await outgoing.nth(1).innerText()).toContain("@ 0xF08074C0");
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // A row of either pane opens further, and is then the one selected.
+    await incoming.nth(1).getByRole("button", { name: "Open row" }).click();
+    await incoming.nth(2).waitFor();
+    expect(await incoming.nth(2).innerText()).toContain(`@ ${below("0xF0B012C0", true)[0]}`);
+    // The keys open and close rows too.
+    await outgoing.nth(1).click();
+    expect(await outgoing.nth(1).getAttribute("aria-selected")).toBe("true");
+    await page.keyboard.press("ArrowRight");
+    await outgoing.nth(2).waitFor();
+    await page.keyboard.press("ArrowLeft");
+    expect(await outgoing.count()).toBe(2);
+
+    // A class object: static fields by name, and 25 of many referrers.
+    await openAddress("0xF0800000");
+    await page.getByRole("tab", { name: /^List objects 0xF0800000/i }).waitFor();
+    await data.first().getByRole("button", { name: "Open row" }).click();
+    await data.nth(5).waitFor();
+    const statics = await data.allInnerTexts();
+    expect(statics.length).toBe(1 + below("0xF0800000", false).length);
+    for (const field of ["<class>", "<super>", "<classloader>"]) expect(statics.join("\n")).toContain(field);
+    const names = await page.locator(".wb-field").allInnerTexts();
+    expect(names).toEqual(["<class>", "<super>", "<classloader>", "ROOTS", "<resolved_references>"]);
+    await shot("-statics");
+
+    await openAddress("0xF08074C0");
+    await page.getByRole("tab", { name: /^List objects 0xF08074C0/i }).waitFor();
+    await data.first().click({ button: "right" });
+    await menuItem("List objects: incoming references");
+    await incoming.nth(1).waitFor();
+    const end = () =>
+      page.getByRole("region", { name: "Incoming" }).locator(".wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+    const referrers = below("0xF08074C0", true);
+    expect(referrers.length).toBe(20_001);
+    await end();
+    await page.getByText(`@ ${referrers[24]}`).waitFor();
+    await page.getByRole("button", { name: "Show 50 more of 19,976" }).click();
+    await end();
+    await page.getByRole("button", { name: "Show 50 more of 19,926" }).waitFor();
+    await page.getByText(`@ ${referrers[74]}`).waitFor();
+    await shot("-more");
+
+    // Array places, and the text of strings, under a list of many rows.
+    await openAddress("list_objects java.lang.String");
+    await page.getByRole("contentinfo").getByText("8,238 of 8,238 rows").waitFor({ timeout: 30_000 });
+    await page.locator(".wb-value").first().waitFor();
+    await data.nth(1).getByRole("button", { name: "Open row" }).click();
+    await page.locator(".wb-field").nth(1).waitFor();
+    const under = (await data.nth(2).innerText()) + (await data.nth(3).innerText());
+    expect(under).toContain("<class>");
+    expect(under).toContain("value");
+    // The rows after the open one are still the list's.
+    await data.first().click();
+    await page.locator(".wb-result .wb-scroll").evaluate((box) => (box.scrollTop = box.scrollHeight));
+    const last = cliRows(["list_objects", "java.lang.String"]).at(-1)!.split(" | ")[0]!;
+    await page.locator("tbody").getByText(`@ ${last}`).waitFor();
+    await shot("-strings");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

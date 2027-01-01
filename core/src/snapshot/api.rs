@@ -74,6 +74,12 @@ pub trait Snapshot: Sync {
     /// All instance fields that can be read.
     fn fields(&self, object: Object<'_>) -> Vec<(String, FieldValue)>;
 
+    /// The elements of the object array with this number, null as `None`.
+    /// Empty for anything else, and if the dump cannot be read.
+    fn elements(&self, number: u32) -> impl Iterator<Item = Option<ObjectId>> + '_;
+    /// The names of `class`'s static references, in their order.
+    fn static_names(&self, class_id: ClassId) -> &[String];
+
     /// Every GC root record of the dump.
     fn gc_roots(&self) -> &[GcRoot];
     /// The records behind [`Self::root_object_ids`].
@@ -191,6 +197,14 @@ impl Snapshot for ObjectGraph {
 
     fn fields(&self, object: Object<'_>) -> Vec<(String, FieldValue)> {
         read_all_fields(object, &self.classes, self.identifier_size)
+    }
+
+    fn elements(&self, number: u32) -> impl Iterator<Item = Option<ObjectId>> + '_ {
+        ObjectGraph::elements(self, number)
+    }
+
+    fn static_names(&self, class_id: ClassId) -> &[String] {
+        ObjectGraph::static_names(self, class_id)
     }
 
     fn gc_roots(&self) -> &[GcRoot] {

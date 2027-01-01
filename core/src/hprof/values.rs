@@ -180,6 +180,32 @@ impl Values {
     /// The field values of an instance or the content of a primitive array, as
     /// they are in the dump. Empty for anything else, and if the dump cannot
     /// be read.
+    /// The elements of the object array at `row`: `length` identifiers of
+    /// `width` bytes. Empty if the dump cannot be read.
+    pub(crate) fn elements(
+        &self,
+        row: usize,
+        length: usize,
+        width: usize,
+        rows: usize,
+        number_of: impl Fn(ObjectId) -> Option<usize>,
+    ) -> &[u8] {
+        let Some(opened) = self.opened(rows, number_of) else {
+            return &[];
+        };
+        let start = match &opened.offsets {
+            Offsets::Small(offsets) => offsets[row] as usize,
+            Offsets::Large(offsets) => offsets[row] as usize,
+        };
+        if start == 0 {
+            return &[];
+        }
+        opened
+            .bytes
+            .get(start..start + length * width)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn read(
         &self,
         row: usize,
@@ -357,9 +383,12 @@ fn scan_record(
             cursor.skip(length.checked_mul(width(element))?)
         }
         SUB_OBJ_ARRAY_DUMP => {
-            cursor.skip(id_size + 4)?;
+            let id = cursor.number(id_size)?;
+            cursor.skip(4)?;
             let length = cursor.number(4)? as usize;
-            cursor.skip(id_size.checked_add(length.checked_mul(id_size)?)?)
+            cursor.skip(id_size)?;
+            found(id, cursor.at);
+            cursor.skip(length.checked_mul(id_size)?)
         }
         SUB_CLASS_DUMP => {
             // Address, stack, superclass, loader and four more ids, size.

@@ -13,7 +13,7 @@ use std::{
 
 use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::query::{
-    run_query_on, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Retained, Row,
+    run_query_on, About, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Retained, Row,
     QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
@@ -192,6 +192,8 @@ pub struct QueryRows {
     pub result_id: String,
     pub columns: &'static [Column],
     pub tree: bool,
+    /// The rows are objects that open to their references.
+    pub objects: bool,
     /// The rows of the level, of which `rows` are some.
     pub total_rows: usize,
     pub totals: Map<String, Value>,
@@ -209,6 +211,9 @@ pub struct QueryRow {
     pub id: u32,
     pub cells: Vec<Value>,
     pub has_children: bool,
+    /// Field names, text value and roots of a row of an object list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
     /// The row's retained size is a lower bound.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub at_least: bool,
@@ -400,23 +405,31 @@ impl QueryResult {
             more.insert("rows".into(), after.len().into());
             Value::Object(more)
         });
+        let shown: Vec<(u32, Cow<'_, Row>)> = order[start..end]
+            .iter()
+            .map(|&id| (id, table.row(id as usize, graph, dominator)))
+            .collect();
+        let rows: Vec<&Row> = shown.iter().map(|(_, row)| row.as_ref()).collect();
+        let mut about = table.about(&rows, graph).into_iter();
         Ok(QueryRows {
             result_id: id.to_string(),
             columns: table.columns,
             tree: table.tree,
+            objects: table.walks_references(),
             total_rows: order.len(),
             totals: total(order),
-            rows: order[start..end]
+            rows: shown
                 .iter()
-                .map(|&id| (id, table.row(id as usize, graph, dominator)))
+                .map(|(id, row)| (*id, row))
                 .map(|(id, row)| QueryRow {
                     id,
+                    about: about.next(),
                     at_least: self
                         .retained
                         .get(&[path, &[id as usize]].concat())
                         .is_some_and(|size| size.at_least),
                     cells: row.cells.iter().map(cell).collect(),
-                    has_children: table.has_children(graph, dominator, &row),
+                    has_children: table.has_children(graph, dominator, row),
                 })
                 .collect(),
             more,

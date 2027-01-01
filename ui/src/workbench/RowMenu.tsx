@@ -7,7 +7,7 @@ type Props = {
   /** The queries that take the selected rows, in the registry's order. */
   queries: QueryInfo[];
   busy: boolean;
-  onRun: (query: string) => void;
+  onRun: (query: string, flags: string[]) => void;
   onClose: () => void;
 };
 
@@ -22,19 +22,28 @@ export function RowMenu({ at, queries, busy, onRun, onClose }: Props) {
           {group > 0 ? <div role="separator" /> : null}
           {queries
             .filter((query) => query.category === category)
-            .map((query) => (
+            // A list of objects opens to what they point at, or to what points at them.
+            .flatMap((query) =>
+              query.flags.some((flag) => flag.name === "inbound")
+                ? [
+                    { query, label: `${sentenceCase(query.name)}: outgoing references`, flags: [] },
+                    { query, label: `${sentenceCase(query.name)}: incoming references`, flags: ["-inbound"] },
+                  ]
+                : [{ query, label: sentenceCase(query.name), flags: [] }],
+            )
+            .map(({ query, label, flags }) => (
               <button
-                key={query.name}
+                key={label}
                 type="button"
                 role="menuitem"
                 disabled={busy}
                 title={query.help}
                 onClick={() => {
                   onClose();
-                  onRun(query.name);
+                  onRun(query.name, flags);
                 }}
               >
-                {sentenceCase(query.name)}
+                {label}
               </button>
             ))}
         </div>

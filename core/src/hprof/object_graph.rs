@@ -30,6 +30,10 @@ pub struct ObjectGraph {
     /// Used to resolve class names, field names, etc.
     pub(crate) strings: HashMap<u64, String>,
 
+    /// The names of each class's [`ClassInfo::static_references`], in order.
+    #[serde(default)]
+    pub(crate) static_names: HashMap<ClassId, Vec<String>>,
+
     /// LOAD_CLASS entries: class serial → (class_obj_id, name_string_id).
     pub(crate) loaded_classes: HashMap<u32, LoadedClass>,
 
@@ -406,6 +410,7 @@ impl ObjectGraph {
             classes: HashMap::new(),
             gc_roots: Vec::new(),
             strings: HashMap::new(),
+            static_names: HashMap::new(),
             loaded_classes: HashMap::new(),
             stack_traces: HashMap::new(),
             stack_frames: HashMap::new(),
@@ -539,6 +544,22 @@ impl ObjectGraph {
                 }
                 _ => None,
             })
+    }
+
+    /// The elements of the object array with this number, null as `None`.
+    /// Empty for anything else, and if the dump cannot be read.
+    pub(crate) fn elements(&self, number: u32) -> impl Iterator<Item = Option<ObjectId>> + '_ {
+        let width = usize::from(self.identifier_size).clamp(1, 8);
+        let bytes = self.objects.element_bytes(number as usize, width);
+        bytes.chunks_exact(width).map(|element| {
+            let id = element.iter().fold(0, |id, &b| id << 8 | u64::from(b));
+            (id != 0).then_some(id)
+        })
+    }
+
+    /// The names of `class`'s static references, in their order.
+    pub(crate) fn static_names(&self, class: ClassId) -> &[String] {
+        self.static_names.get(&class).map_or(&[], Vec::as_slice)
     }
 
     /// The objects `id` references, its class first, each once: MAT's outbound

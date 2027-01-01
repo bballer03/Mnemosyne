@@ -677,6 +677,7 @@ fn parse_class_dump<R: Read>(
     // Static fields
     let sf_count = reader.read_u16::<BigEndian>()?;
     let mut static_references = Vec::new();
+    let mut static_names = Vec::new();
     let (mut static_ref_count, mut static_primitive_bytes) = (0, 0);
     for _ in 0..sf_count {
         let name_id = read_id(reader, id_size)?;
@@ -692,6 +693,8 @@ fn parse_class_dump<R: Read>(
             let ref_id = read_id(reader, id_size)?;
             if ref_id != 0 {
                 static_references.push(ref_id);
+                let name = state.graph.strings.get(&name_id);
+                static_names.push(name.cloned().unwrap_or_default());
             }
         } else {
             static_primitive_bytes += u64::from(field_value_size(ty, id_size).unwrap_or(0));
@@ -720,6 +723,8 @@ fn parse_class_dump<R: Read>(
             static_primitive_bytes,
         },
     );
+
+    state.graph.static_names.insert(class_obj_id, static_names);
 
     // Also insert a preliminary ClassInfo into the graph so instance parsing
     // can look up instance_size. Names are resolved later.

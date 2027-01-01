@@ -196,6 +196,7 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
       </p>
     );
   }
+  if (tab.other) return <References tab={tab} onMenu={onMenu} onQuery={onQuery} />;
   return (
     <ResultTable
       key={tab.table!.resultId}
@@ -206,6 +207,35 @@ function Result({ tab, histogram, onMenu, onQuery }: ResultProps) {
       defaultSort={histogram && { column: "shallow_size", descending: true }}
       unfiltered={histogram && ["class"]}
     />
+  );
+}
+
+const DIRECTIONS = [
+  { incoming: true, name: "Incoming", help: "What points at this object" },
+  { incoming: false, name: "Outgoing", help: "What this object points at" },
+];
+
+/** One object's references, both ways. Using a pane makes it the tab's own. */
+function References({ tab, onMenu, onQuery }: Pick<ResultProps, "tab" | "onMenu" | "onQuery">) {
+  const { swap } = useWorkbenchStore.getState();
+  return (
+    <div className="wb-references">
+      {DIRECTIONS.map(({ incoming, name, help }) => {
+        const used = Boolean(tab.incoming) === incoming;
+        const shown: Tab = used ? tab : { ...tab, ...tab.other! };
+        const use = () => {
+          if (!used) swap(tab.id);
+        };
+        return (
+          <section key={name} aria-label={name} onPointerDownCapture={use} onKeyDownCapture={use}>
+            <h2>
+              {name} <span className="wb-muted">{help}</span>
+            </h2>
+            <ResultTable key={shown.table!.resultId} tab={shown} onMenu={onMenu} onQuery={onQuery} />
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -323,7 +353,7 @@ export function Workbench() {
   const table = tab?.id === OVERVIEW ? undefined : tab?.table;
   const top = table?.levels[""];
   // A tree lists only some of its rows until asked for more.
-  const listed = table?.tree ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
+  const listed = table?.tree && !table.objects ? Math.min(table.listed[""] ?? TREE_FIRST, top!.total) : top?.total;
   return (
     <div className="wb">
       <DesktopOpenHeapMenuHandler />
@@ -415,7 +445,13 @@ export function Workbench() {
             (query) => query.objects === "optional" || (query.objects === "required" && selectionTotals(tab).objects > 0),
           )}
           busy={busy}
-          onRun={(query) => void open(query, selectedRows(tab)!.from)}
+          onRun={(query, flags) => {
+            const { from, objects } = selectedRows(tab)!;
+            const store = useWorkbenchStore.getState();
+            // Of one object, both directions are shown, as the design has them.
+            if (query === "list_objects" && objects === 1) void store.references(from, flags.length > 0);
+            else void open([query, ...flags], from);
+          }}
           onClose={() => setRowMenu(undefined)}
         />
       ) : null}

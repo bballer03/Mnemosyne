@@ -18,6 +18,7 @@ use crate::hprof::{ClassId, ClassInfo};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
+use super::links::{self, About};
 use super::overview;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -86,6 +87,7 @@ const INCLUDE_SUBCLASSES: &str = "include_subclasses";
 const INCLUDE_CLASS_INSTANCE: &str = "include_class_instance";
 const INCLUDE_LOADED_INSTANCES: &str = "include_loaded_instances";
 const RETAINED: &str = "retained";
+const INBOUND: &str = "inbound";
 const MIN_RETAINED_SIZE: &str = "min_retained_size";
 const BY_SUPERCLASS: &str = "by_superclass";
 const BY_CLASS_LOADER: &str = "by_class_loader";
@@ -120,6 +122,17 @@ const SET_FLAGS: &[FlagSpec] = &[
     INCLUDE_CLASS_INSTANCE_FLAG,
     INCLUDE_LOADED_INSTANCES_FLAG,
     RETAINED_FLAG,
+];
+
+const LIST_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+    FlagSpec {
+        name: INBOUND,
+        help: "open a row to the objects that reference it, not those it references",
+    },
 ];
 
 const HISTOGRAM_FLAGS: &[FlagSpec] = &[
@@ -174,6 +187,8 @@ pub struct Retained {
     /// A quick lower bound, not the size of the retained set.
     pub at_least: bool,
 }
+
+const LIST_OBJECTS: &str = "list_objects";
 
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
@@ -230,13 +245,13 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: histogram,
     },
     QuerySpec {
-        name: "list_objects",
+        name: LIST_OBJECTS,
         category: "Objects",
         help: "List the objects of a set with their shallow and retained sizes",
-        flags: SET_FLAGS,
+        flags: LIST_FLAGS,
         objects: Objects::Required,
         columns: LIST_COLUMNS,
-        tree: false,
+        tree: true,
         rows: list_objects,
     },
     QuerySpec {
@@ -437,6 +452,17 @@ pub struct QueryTable {
     body: Body,
     /// The set the query ran on; `None` is the whole heap.
     input: Option<ObjectSet>,
+    /// Set for an object list: its rows open to the objects they reference.
+    walk: Option<Walk>,
+}
+
+/// How the rows of an object list open.
+#[derive(Debug, Clone, Copy)]
+struct Walk {
+    /// To the objects that reference a row's, not those it references.
+    inbound: bool,
+    /// The number of the object these rows are under; `None` at the top.
+    parent: Option<u32>,
 }
 
 /// A table's rows: made already, or the objects that are one row each. An
@@ -824,7 +850,29 @@ impl QueryTable {
             tree,
             body,
             input,
+            walk: None,
         }
+    }
+
+    /// Whether the rows are objects that open to their references.
+    pub fn walks_references(&self) -> bool {
+        self.walk.is_some()
+    }
+
+    /// What is said of each of `rows`, rows of this object list, besides its
+    /// cells. Empty for any other table.
+    pub fn about(&self, rows: &[&Row], snapshot: &impl Snapshot) -> Vec<About> {
+        let Some(walk) = self.walk else {
+            return Vec::new();
+        };
+        let numbers: Vec<u32> = rows
+            .iter()
+            .filter_map(|row| match row.of {
+                RowOf::Object(number) => Some(number),
+                _ => None,
+            })
+            .collect();
+        links::about(snapshot, walk.parent, walk.inbound, &numbers)
     }
 
     /// How many rows the table has.
@@ -1138,6 +1186,20 @@ impl QueryTable {
             snapshot,
             dominator,
         };
+        if let (Some(walk), &RowOf::Object(parent)) = (self.walk, &row.of) {
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Objects(links::referenced(snapshot, parent, walk.inbound)),
+                self.input.clone(),
+            );
+            level.walk = Some(Walk {
+                parent: Some(parent),
+                ..walk
+            });
+            return Ok(level);
+        }
         let rows = match &row.of {
             &RowOf::Object(parent) => {
                 source.dominator_level(snapshot.object_ids().0[parent as usize])
@@ -1162,6 +1224,10 @@ impl QueryTable {
         row: &Row,
     ) -> bool {
         match &row.of {
+            &RowOf::Object(number) if self.walk.is_some() => {
+                let inbound = self.walk.is_some_and(|walk| walk.inbound);
+                links::any(snapshot, number, inbound)
+            }
             RowOf::Object(number) if self.tree => {
                 let id = snapshot.object_ids().0[*number as usize];
                 dominator.dominated_by(id).len() > 0
@@ -1275,7 +1341,12 @@ fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree)
         dominator,
     };
     let body = source.list_objects(&set);
-    QueryTable::new("list_objects", LIST_COLUMNS, false, body, Some(set))
+    let mut table = QueryTable::new("list_objects", LIST_COLUMNS, true, body, Some(set));
+    table.walk = Some(Walk {
+        inbound: false,
+        parent: None,
+    });
+    table
 }
 
 fn row_at<'a>(
@@ -1419,7 +1490,14 @@ pub fn run_query_on(
         }
     }
     let tree = query.tree || !groupings.is_empty();
-    Ok(QueryTable::new(query.name, columns, tree, body, input))
+    let mut table = QueryTable::new(query.name, columns, tree, body, input);
+    if query.name == LIST_OBJECTS {
+        table.walk = Some(Walk {
+            inbound: flags.contains(INBOUND),
+            parent: None,
+        });
+    }
+    Ok(table)
 }
 
 fn object_set(

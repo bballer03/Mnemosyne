@@ -1,4 +1,5 @@
 mod executor;
+mod links;
 mod overview;
 mod parser;
 mod registry;
@@ -9,6 +10,7 @@ pub use executor::{
     answer_query, execute_query, execute_query_building, execute_query_capped,
     execute_query_statement, execute_query_with_full_paths, Answer, Rows,
 };
+pub use links::About;
 pub use parser::{parse_query, parse_query_statement};
 pub use registry::{
     expand, open_row, run_query, run_query_on, Arrange, Column, ColumnKind, FlagSpec, ObjectSet,
