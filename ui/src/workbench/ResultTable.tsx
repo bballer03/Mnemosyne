@@ -7,7 +7,7 @@ import {
   type PointerEvent,
 } from "react";
 
-import { columnLabel, count, sizeCell } from "./format";
+import { cellText, columnLabel, count, sizeCell, sharePercent } from "./format";
 import { queryBridge, type QueryCell, type QueryColumn } from "./query-client";
 import type { At } from "./Menu";
 import { useWorkbenchStore, type Tab } from "./store";
@@ -51,11 +51,11 @@ function ClassName({ name }: { name: string }) {
 export function ResultValue({ column, value }: { column: QueryColumn; value: QueryCell }) {
   if (value === null) return <i>null</i>;
   if (Array.isArray(value)) {
-    const percent = (value[0] * 100) / Math.max(value[1], 1);
+    const percent = sharePercent(value);
     return (
       <>
         <b style={{ width: percent }} />
-        {percent.toFixed(1)}%
+        {cellText(column, value)}
       </>
     );
   }
@@ -108,7 +108,24 @@ function useView(table: Table, count: number) {
   const end = Math.min(count, first + Math.ceil(view / ROW) + OVERSCAN);
   const above = scaled ? Math.max(0, top - (first - start) * ROW) : start * ROW;
   const below = Math.max(0, tall - above - (end - start) * ROW);
-  return { box, measure, start, end, above, below };
+  /** Scroll as little as brings line `at` into view. */
+  function reveal(at: number) {
+    const element = box.current;
+    if (!element) return;
+    const now = element.scrollTop;
+    if (scaled) {
+      const whole = Math.floor(view / ROW);
+      if (at >= first && at < first + whole) return;
+      const top = at < first ? at : at - whole + 1;
+      element.scrollTop = (top / (count - view / ROW)) * (tall - view);
+    } else if (at * ROW < now) {
+      element.scrollTop = at * ROW;
+    } else if ((at + 1) * ROW > now + view) {
+      element.scrollTop = (at + 1) * ROW - view;
+    }
+    measure();
+  }
+  return { box, measure, reveal, first, start, end, above, below };
 }
 
 function Header({ tab, column, label }: { tab: Tab; column: QueryColumn; label: string }) {
@@ -204,12 +221,29 @@ function FilterBox({ tab, column }: { tab: Tab; column: QueryColumn }) {
   );
 }
 
-export function ResultTable({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
+/** The letters that run a query on the selected rows, once it is registered. */
+const LETTERS: Record<string, string> = {
+  g: "path2gc",
+  d: "immediate_dominators",
+  t: "show_dominator_tree",
+  r: "show_retained_set",
+};
+
+type Props = {
+  tab: Tab;
+  onMenu: (at: At) => void;
+  /** Run a query on the selected rows, if it is registered and takes them. */
+  onQuery: (query: string) => void;
+};
+
+export function ResultTable({ tab, onMenu, onQuery }: Props) {
   const table = tab.table!;
   const widths = useWorkbenchStore((state) => state.widths);
   const { select, changeTable } = useWorkbenchStore.getState();
   const lines = linesOf(table);
-  const { box, measure, start, end, above, below } = useView(table, lines.length);
+  const { box, measure, reveal, first, start, end, above, below } = useView(table, lines.length);
+  // Where the keys are, and where a Shift range started.
+  const cursor = useRef<{ key: string; line: number; anchor: number; arrangement: number }>(undefined);
   const [rangeError, setRangeError] = useState<string>();
   const shown: Item[] = [];
   for (let at = start; at < end; at += 1) shown.push(lines.at(at));
@@ -266,6 +300,104 @@ export function ResultTable({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => voi
     }
     return undefined;
   }
+
+  /** The line of the last selected row, and the one a Shift range started on. */
+  function place(): { line: number; anchor: number } | undefined {
+    const key = tab.selected[tab.selected.length - 1]?.key;
+    if (key === undefined) return undefined;
+    const held = cursor.current;
+    if (held?.key === key && held.arrangement === table.arrangement) {
+      // Opening and closing rows moves the lines of a tree.
+      const item = table.tree && held.line < lines.length ? lines.at(held.line) : undefined;
+      if (!table.tree || (item?.kind === "row" && keyOf(item.path) === key)) return held;
+    }
+    const line = lineOf(key);
+    return line === undefined ? undefined : { line, anchor: line };
+  }
+
+  /** Select the row on line `line`, or all rows from the anchor to it. */
+  async function move(line: number, extend: boolean) {
+    const anchor = extend ? (place()?.anchor ?? line) : line;
+    reveal(line);
+    const rows = await range(anchor, line);
+    const last = rows?.[rows.length - 1];
+    if (!rows || !last) return;
+    cursor.current = { key: last.key, line, anchor, arrangement: table.arrangement };
+    select(tab.id, rows);
+  }
+
+  /** The selected rows with the header, tab-separated, in the order shown. */
+  async function copy() {
+    const shownAt = new Map<string, number>();
+    if (table.tree) {
+      for (let at = 0; at < lines.length; at += 1) {
+        const item = lines.at(at);
+        if (item.kind === "row") shownAt.set(keyOf(item.path), at);
+      }
+    } else {
+      for (const [chunk, rows] of Object.entries(table.levels[""]!.chunks)) {
+        rows.forEach((row, at) => shownAt.set(String(row.id), Number(chunk) * CHUNK + at));
+      }
+    }
+    const rows = [...tab.selected].sort((a, b) => (shownAt.get(a.key) ?? 0) - (shownAt.get(b.key) ?? 0));
+    const text = [columns.map(columnLabel), ...rows.map((row) => columns.map((column, n) => cellText(column, row.cells[n]!)))]
+      .map((cells) => cells.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      setRangeError(`Copy failed: ${message(error)}`);
+    }
+  }
+
+  function onKey(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    // The header has keys of its own.
+    if (target.closest("thead") || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      // Text marked with the mouse is copied as it is.
+      if (key === "c" && tab.selected.length > 0 && (window.getSelection()?.isCollapsed ?? true)) {
+        event.preventDefault();
+        void copy();
+      }
+      return;
+    }
+    const at = place();
+    const item = at && at.line < lines.length ? lines.at(at.line) : undefined;
+    /** The next line from `from` that is a row, not a "Show more". */
+    const next = (from: number, step: number) => {
+      let line = from + step;
+      while (line >= 0 && line < lines.length && lines.at(line).kind === "more") line += step;
+      return line >= 0 && line < lines.length ? line : undefined;
+    };
+    let line: number | undefined;
+    if (key === "arrowdown" || key === "arrowup") {
+      line = at ? next(at.line, key === "arrowdown" ? 1 : -1) : lines.length > 0 ? first : undefined;
+    } else if ((key === "arrowright" || key === "arrowleft") && table.tree && item?.kind === "row") {
+      const open = Boolean(table.open[keyOf(item.path)]);
+      if (key === "arrowright") {
+        if (item.row.hasChildren && !open) toggle(item.path, true);
+        else if (open) line = next(at!.line, 1);
+      } else if (open) toggle(item.path, false);
+      else if (item.path.length > 1) line = lineOf(keyOf(item.path.slice(0, -1)));
+    } else if (key === "enter" && !target.closest("button")) {
+      onQuery("list_objects");
+    } else if (key in LETTERS) {
+      onQuery(LETTERS[key]!);
+    } else {
+      return;
+    }
+    event.preventDefault();
+    if (line !== undefined) void move(line, event.shiftKey);
+  }
+
+  // A result shown again is where it was left, and takes the keys if nothing else has them.
+  useEffect(() => {
+    const at = place();
+    if (at) reveal(at.line);
+    if (document.activeElement === document.body) box.current?.focus();
+  }, []);
 
   async function choose(event: MouseEvent, line: number, row: Selected) {
     setRangeError(undefined);
@@ -388,7 +520,15 @@ export function ResultTable({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => voi
           {table.loadError ?? rangeError}
         </p>
       ) : null}
-      <div className="wb-scroll" ref={box} onScroll={measure}>
+      <div
+        className="wb-scroll"
+        ref={box}
+        role="group"
+        aria-label="Result rows"
+        tabIndex={0}
+        onKeyDown={onKey}
+        onScroll={measure}
+      >
         <table className="wb-table" data-tree={table.tree || undefined} aria-rowcount={lines.length}>
           <colgroup>
             {columns.map((column) => (

@@ -1153,3 +1153,176 @@ test("the palette and the argument dialog run any query of the registry", async 
     await server.exited;
   }
 }, 120_000);
+
+test("the workbench is used from the keyboard, copies rows and opens an address", async () => {
+  const { MNEMOSYNE_CLI, KEYBOARD_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: "dark",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    // No mouse from here on.
+    await page.getByRole("link", { name: "New workbench" }).press("Enter");
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const selected = page.locator('tbody tr[aria-selected="true"]');
+    const table = page.getByRole("group", { name: "Result rows" });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const current = page.getByRole("tab", { selected: true });
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const search = page.getByRole("combobox");
+    const press = (key: string) => page.keyboard.press(key);
+    const focused = (locator: typeof table) => locator.evaluate((element) => element === document.activeElement);
+    const names = async () => (await selected.allInnerTexts()).map((text) => text.split("\t")[0]!.trim());
+    const shot = async (name: string) => {
+      if (KEYBOARD_SCREENSHOT) await page.screenshot({ path: resolve(KEYBOARD_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+
+    // The table has the keys. Arrows move, Shift extends.
+    await table.and(page.locator(":focus")).waitFor();
+    const classes = cliRows(["--limit", "3", "histogram"]).map((row) => row.split(" | ")[0]!);
+    await press("ArrowDown");
+    await selected.first().waitFor();
+    await press("ArrowDown");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 1);
+    await press("Shift+ArrowDown");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 2);
+
+    // Ctrl C copies them with the header.
+    await press("Control+c");
+    const copied = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    expect(copied.length).toBe(3);
+    expect(copied[0]!.split("\t").length).toBeGreaterThan(2);
+    expect(copied[0]!.startsWith("Class")).toBe(true);
+    expect(copied.slice(1).map((line) => line.split("\t")[0])).toEqual(classes.slice(1, 3));
+    await shot("");
+
+    // A key whose query is not registered does nothing.
+    await press("g");
+    await press("d");
+    await press("t");
+    expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
+
+    // The row menu takes the keys and gives them back.
+    await press("Shift+F10");
+    await page.getByRole("menu").first().waitFor();
+    await press("Escape");
+    await page.getByRole("menu").first().waitFor({ state: "hidden" });
+    expect(await focused(table)).toBe(true);
+
+    // Enter lists the row's objects; Alt Left goes back; the keys follow.
+    await press("ArrowUp");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-selected="true"]').length === 1);
+    await press("Enter");
+    await status.getByText(/^[\d,]+ of [\d,]+ rows$/).waitFor({ timeout: 30_000 });
+    await current.getByText(/^List objects /).waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+    await press("Alt+ArrowLeft");
+    await status.getByText("863 of 863 rows").waitFor();
+    expect(await current.innerText()).toBe("Histogram");
+    await table.and(page.locator(":focus")).waitFor();
+    expect(await selected.count()).toBe(1);
+
+    // R is registered.
+    await press("r");
+    await current.getByText(/^Show retained set/).waitFor({ timeout: 30_000 });
+    // Close it and the list before it, back to the histogram.
+    await press("Alt+w");
+    await current.getByText(/^List objects /).waitFor();
+    await press("Alt+w");
+    await status.getByText("863 of 863 rows").waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+
+    // Ctrl F is the filter.
+    await press("Control+f");
+    expect(await page.evaluate(() => document.activeElement?.closest("thead") !== null)).toBe(true);
+    await page.keyboard.type("DumpSet\\$Node");
+    await press("Enter");
+    await status.getByText("1 of 863 rows").waitFor();
+
+    // A tree: Right and Left open and close.
+    await press("Control+k");
+    await search.fill("dominator_tree");
+    await press("Enter");
+    await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
+    await table.and(page.locator(":focus")).waitFor();
+    const all = page.locator("tbody tr[aria-selected]");
+    await press("ArrowDown");
+    await selected.first().waitFor();
+    const root = await names();
+    await press("ArrowRight");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-level="2"]').length > 0);
+    await press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector('tbody tr[aria-selected="true"]')?.getAttribute("aria-level") === "2");
+    await press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelector('tbody tr[aria-selected="true"]')?.getAttribute("aria-level") === "1");
+    expect((await names()).map((text) => text.replace(/[▸▾\s]/g, ""))).toEqual(root.map((text) => text.replace(/[▸▾\s]/g, "")));
+    await press("ArrowLeft");
+    await page.waitForFunction(() => document.querySelectorAll('tbody tr[aria-level="2"]').length === 0);
+    expect(await all.count()).toBeGreaterThan(1);
+
+    // An address from a log: the class object opens its class.
+    await press("Control+k");
+    await search.fill("0xF0800000");
+    await shot("-address");
+    await press("Enter");
+    await status.getByText("1 of 1 rows").waitFor();
+    const row = await all.first().innerText();
+    expect(row).toContain("class DumpSet");
+    expect(cliRows(["list_objects", "0xf0800000"])[0]).toContain("3673656");
+    expect(row).toContain("3.5");
+
+    // One that no object has, and one that is not an address: no tab.
+    const before = await tabs.allInnerTexts();
+    await press("Control+k");
+    await search.fill("0x1");
+    await press("Enter");
+    await palette.getByRole("alert").getByText("no object at 0x1").waitFor();
+    expect(await tabs.allInnerTexts()).toEqual(before);
+    await shot("-no-object");
+    await search.fill("0xzz");
+    await palette.getByRole("alert").getByText("Not an address").waitFor();
+    await press("Enter");
+    expect(await tabs.allInnerTexts()).toEqual(before);
+    await press("Escape");
+    await palette.waitFor({ state: "hidden" });
+    await table.and(page.locator(":focus")).waitFor();
+
+    // Escape with nothing open stops the running query.
+    await page.route("**/run_query*", async (route) => {
+      await new Promise((done) => setTimeout(done, 1500));
+      await route.continue();
+    });
+    const cancel = page.waitForRequest((request) => request.url().includes("cancel"));
+    await press("Control+k");
+    await search.fill("histogram java.lang.String");
+    await press("Enter");
+    await status.getByText(/^Running /).waitFor();
+    await press("Escape");
+    await cancel;
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);

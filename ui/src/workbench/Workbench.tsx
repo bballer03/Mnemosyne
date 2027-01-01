@@ -79,22 +79,22 @@ function selectedRows(tab: Tab | undefined) {
   return { from, named, rows: tab.selected.length, objects: selectionTotals(tab).objects };
 }
 
+async function cancelRunning() {
+  const store = useInvestigationStore.getState();
+  const active = store.activeOperation;
+  if (!active || !store.requestOperationCancellation(active)) return;
+  try {
+    const result = await cancelOperation(active.operationId);
+    if (!result.accepted) useInvestigationStore.getState().rejectOperationCancellation(active);
+  } catch {
+    useInvestigationStore.getState().rejectOperationCancellation(active);
+  }
+}
+
 function RunningStatus() {
   const operation = useInvestigationStore((state) => state.activeOperation);
   const tab = useWorkbenchStore((state) => runningTab(state.tabs));
   if (!tab) return null;
-
-  async function cancel() {
-    const store = useInvestigationStore.getState();
-    const active = store.activeOperation;
-    if (!active || !store.requestOperationCancellation(active)) return;
-    try {
-      const result = await cancelOperation(active.operationId);
-      if (!result.accepted) useInvestigationStore.getState().rejectOperationCancellation(active);
-    } catch {
-      useInvestigationStore.getState().rejectOperationCancellation(active);
-    }
-  }
 
   const percent =
     operation && !operation.indeterminate && operation.total
@@ -104,7 +104,7 @@ function RunningStatus() {
     <span className="wb-running">
       {operation?.status === "cancelling" ? "Cancelling" : "Running"} {tab.title}
       {percent}
-      <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancel()}>
+      <button type="button" disabled={operation?.status === "cancelling"} onClick={() => void cancelRunning()}>
         Cancel
       </button>
     </span>
@@ -185,7 +185,9 @@ function History({ at, onOpenChange }: { at?: At; onOpenChange: (at?: At) => voi
   );
 }
 
-function Result({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
+type ResultProps = { tab: Tab; onMenu: (at: At) => void; onQuery: (query: string) => void };
+
+function Result({ tab, onMenu, onQuery }: ResultProps) {
   if (tab.status === "running") return <p className="wb-message">Running…</p>;
   if (tab.status === "cancelled") return <p className="wb-message">Cancelled. No result was kept.</p>;
   if (tab.status === "failed") {
@@ -195,7 +197,7 @@ function Result({ tab, onMenu }: { tab: Tab; onMenu: (at: At) => void }) {
       </p>
     );
   }
-  return <ResultTable key={tab.table!.resultId} tab={tab} onMenu={onMenu} />;
+  return <ResultTable key={tab.table!.resultId} tab={tab} onMenu={onMenu} onQuery={onQuery} />;
 }
 
 function Overview({ heap }: { heap: HeapFacts | undefined }) {
@@ -231,7 +233,8 @@ export function Workbench() {
   const heap = useWorkbenchStore((state) => state.facts);
   const { activate, close, open, reset } = useWorkbenchStore.getState();
   const inspector = useInspector();
-  const [palette, setPalette] = useState(false);
+  // Open, with what was typed and why it failed where an address led nowhere.
+  const [palette, setPalette] = useState<boolean | { text: string; error: string }>(false);
   const [asked, setAsked] = useState<Asked>();
   const closed = useWorkbenchStore((state) => state.closed);
   const recent = useWorkbenchStore((state) => state.history);
@@ -260,6 +263,12 @@ export function Workbench() {
       } else if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
         useWorkbenchStore.getState().go(event.key === "ArrowLeft" ? -1 : 1);
+      } else if (event.ctrlKey && key === "f") {
+        const filter = document.querySelector<HTMLInputElement>(".wb-table thead input");
+        if (!filter) return;
+        event.preventDefault();
+        filter.focus();
+        filter.select();
       } else if (event.ctrlKey && key === "k") {
         event.preventDefault();
         setAsked(undefined);
@@ -272,6 +281,8 @@ export function Workbench() {
         const { left, bottom } = row.getBoundingClientRect();
         setRowMenu({ x: left + 48, y: bottom, id: activeId });
       } else if (event.key === "Escape") {
+        // With nothing open over the page, it stops the running query.
+        if (!document.querySelector(".wb-over, .wb-menu")) void cancelRunning();
         setPalette(false);
         setAsked(undefined);
         setRowMenu(undefined);
@@ -282,16 +293,34 @@ export function Workbench() {
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  /** A run from the dialog that fails leaves no tab, and asks again. */
-  async function runAsked(command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) {
-    const request = asked!;
-    setAsked(undefined);
+  function runOnSelection(name: string) {
+    const { tabs, activeId } = useWorkbenchStore.getState();
+    const from = selectedRows(tabs.find((other) => other.id === activeId));
+    const query = queries.find((other) => other.name === name);
+    if (from && from.objects > 0 && query && query.objects !== "none") void open(name, from.from);
+  }
+
+  /** Run `command`; one that fails leaves no tab. Gives why it failed. */
+  async function tried(command: string[], from?: From) {
     const before = new Set(useWorkbenchStore.getState().tabs.map((tab) => tab.id));
     const error = await open(command, from);
     if (error === undefined) return;
     const failed = useWorkbenchStore.getState().tabs.find((tab) => tab.status === "failed" && !before.has(tab.id));
     if (failed) useWorkbenchStore.getState().discard(failed.id);
-    setAsked({ ...request, values, error });
+    return error;
+  }
+
+  async function openAddress(address: string) {
+    const error = await tried(["list_objects", address]);
+    if (error !== undefined) setPalette({ text: address, error });
+  }
+
+  /** A run from the dialog that fails leaves no tab, and asks again. */
+  async function runAsked(command: string[], from: From | undefined, values: NonNullable<Asked["values"]>) {
+    const request = asked!;
+    setAsked(undefined);
+    const error = await tried(command, from);
+    if (error !== undefined) setAsked({ ...request, values, error });
   }
 
   if (!ready) {
@@ -363,7 +392,7 @@ export function Workbench() {
               Inspector
             </button>
           </div>
-          <div className="wb-result">{tab ? <Result tab={tab} onMenu={openRowMenu} /> : <Overview heap={heap} />}</div>
+          <div className="wb-result">{tab ? <Result tab={tab} onMenu={openRowMenu} onQuery={runOnSelection} /> : <Overview heap={heap} />}</div>
         </main>
         {inspector.open ? <Inspector tab={tab} width={inspector.width} onResize={inspector.resize} /> : null}
       </div>
@@ -393,6 +422,7 @@ export function Workbench() {
         <Palette
           queries={queries}
           error={error}
+          initial={typeof palette === "object" ? palette : undefined}
           busy={busy}
           selection={selectedRows(tab)}
           histogram={(tabs.find((other) => other.id === "histogram") ?? closed["histogram"])?.table?.resultId}
@@ -402,6 +432,7 @@ export function Workbench() {
             const { named, objects } = (from && selectedRows(tab)) || {};
             setAsked({ query, from, named, objects });
           }}
+          onAddress={(address) => void openAddress(address)}
           onReopen={(run) => void useWorkbenchStore.getState().reopen(run)}
           onClose={() => setPalette(false)}
         />

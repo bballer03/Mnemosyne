@@ -1,4 +1,4 @@
-import type { QueryColumn } from "./query-client";
+import type { QueryCell, QueryColumn } from "./query-client";
 
 const COLUMN_LABELS: Record<string, string> = {
   class: "Class",
@@ -38,4 +38,17 @@ export function size(bytes: number): string {
 /** A size in a table cell: MB, with the unit written only below that. */
 export function sizeCell(bytes: number): string {
   return bytes < MB ? size(bytes) : oneDecimal(bytes / MB);
+}
+
+/** A share of the heap, as [part, whole], in percent. */
+export function sharePercent([part, whole]: [number, number]): number {
+  return (part * 100) / Math.max(whole, 1);
+}
+
+/** A cell as the table shows it, in plain text. */
+export function cellText(column: QueryColumn, value: QueryCell): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `${sharePercent(value).toFixed(1)}%`;
+  if (typeof value === "number") return column.type === "bytes" ? sizeCell(value) : count(value);
+  return String(value);
 }

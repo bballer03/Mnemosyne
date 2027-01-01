@@ -69,21 +69,29 @@ function useClasses(histogram: string | undefined, text: string) {
 
 /** Focus goes back to where it was when a layer over the page closes. */
 function useReturnFocus() {
+  // Read in the first render: `autoFocus` moves the focus before any effect runs.
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
   useLayoutEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    return () => before?.focus();
-  }, []);
+    return () => {
+      // It is gone where a failed run replaced the table: then the table takes the keys.
+      const back = before?.isConnected && before !== document.body ? before : undefined;
+      (back ?? document.querySelector<HTMLElement>(".wb-scroll"))?.focus();
+    };
+  }, [before]);
 }
 
 type PaletteProps = {
   queries: QueryInfo[];
   error?: string;
+  /** An address that led nowhere, to be corrected. */
+  initial?: { text: string; error: string };
   busy: boolean;
   /** The selected rows of the shown result, and how many objects they stand for. */
   selection?: { from: From; rows: number; objects: number };
   /** The result that holds the heap's classes, if one is held. */
   histogram?: string;
   recent: Run[];
+  onAddress: (address: string) => void;
   onRun: (command: string[], from?: From) => void;
   /** Ask for the arguments of a query first. */
   onArguments: (query: QueryInfo, from?: From) => void;
@@ -94,7 +102,7 @@ type PaletteProps = {
 /** One search box for the queries, typed commands and classes. */
 export function Palette(props: PaletteProps) {
   const { queries, error, busy, selection, histogram, recent, onClose } = props;
-  const [text, setText] = useState("");
+  const [text, setText] = useState(props.initial?.text ?? "");
   const [at, setAt] = useState(0);
   const typed = plain(text);
   const classes = useClasses(histogram, text);
@@ -115,7 +123,19 @@ export function Palette(props: PaletteProps) {
   });
   const matching = queries.filter((query) => plain(query.name).includes(typed));
 
+  // What starts with 0x is an address, and nothing else is looked for.
+  const address = /^0x/i.test(text.trim()) ? text.trim().toLowerCase() : undefined;
+  const wrong =
+    address !== undefined && !/^0x[0-9a-f]+$/.test(address)
+      ? "Not an address: an address is 0x and hex digits."
+      : text === props.initial?.text
+        ? props.initial.error
+        : undefined;
+
   const entries: Entry[] = [];
+  if (address && /^0x[0-9a-f]+$/.test(address)) {
+    entries.push({ section: "Address", label: `Open the object at ${address}`, run: () => props.onAddress(address) });
+  }
   const line = words(text);
   if (line.length > 1 && queries.some((query) => query.name === line[0])) {
     entries.push({ section: "Command", label: text.trim(), run: () => props.onRun(line) });
@@ -195,6 +215,11 @@ export function Palette(props: PaletteProps) {
         />
         <div ref={list} id="wb-palette-list" role="listbox" aria-label="Matches">
           {error ? <p className="wb-bad">{error}</p> : null}
+          {wrong ? (
+            <p className="wb-bad" role="alert">
+              {wrong}
+            </p>
+          ) : null}
           {entries.map((line, index) => (
             <div key={`${line.section} ${line.label} ${index}`} style={{ display: "contents" }}>
               {line.section !== entries[index - 1]?.section ? (
@@ -207,7 +232,7 @@ export function Palette(props: PaletteProps) {
                 role="option"
                 aria-selected={line === chosen}
                 aria-disabled={busy}
-                className={line.section === "Classes" || line.section === "Command" ? "wb-mono" : undefined}
+                className={["Classes", "Command", "Address"].includes(line.section) ? "wb-mono" : undefined}
                 title={line.help}
                 onPointerMove={() => setAt(index)}
                 onClick={(event) => run(line, event.shiftKey)}
@@ -218,7 +243,7 @@ export function Palette(props: PaletteProps) {
               </div>
             </div>
           ))}
-          {entries.length === 0 && !error ? <p className="wb-muted">Nothing matches.</p> : null}
+          {entries.length === 0 && !error && !wrong ? <p className="wb-muted">Nothing matches.</p> : null}
         </div>
         <p className="wb-muted">
           {chosen?.help ?? "Up and Down choose, Enter runs, Escape closes."}

@@ -5,9 +5,18 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-06, P2-07, P2-08
+**Next three rows:** P2-07, P2-08, P2-09
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-06 done (keyboard, copy, open by address)
+- ResultTable.tsx has the table keys (`onKey`) and copy; `LETTERS` maps G, D,
+  T, R to query names, so registering a query turns its key on. Palette.tsx
+  takes an address (`0x…`) and runs list_objects.
+- Browser test 14: `-t "from the keyboard"`, KEYBOARD_SCREENSHOT. All
+  fourteen: `flock ../heavy.lock bash target/p2-06/all.sh` (build ui and
+  mnemosyne-web first). A table filter is a regex: escape `$` in class names.
+- P2-27 (todo): non-adjacent selection has no key.
 
 ## P2-05 done (palette and argument dialog)
 - ui/src/workbench/Palette.tsx has both; they are built from list_queries.
