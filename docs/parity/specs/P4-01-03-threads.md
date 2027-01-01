@@ -22,8 +22,8 @@ Is Daemon, Priority, State, State value. Totals on shallow and retained only.
   runnable, 0x40 sleeping, 0x100000 suspended, 0x2 terminated, 0x10000000/0x20000000/0x40000000
   vendor 1/2/3, 0x80 waiting, 0x10 waiting indefinitely, 0x20 waiting with timeout.
 - Level 2: stack frames, top first, text `at Class.method(signature) (File:line)`. Line > 0:
-  `File:line`; 0 or -1: file, else `Unknown Source`; -2: file + `(Compiled Code)`; -3: file +
-  `(Native Method)`. Frame column Max. Locals' Retained Heap = largest retained size among its
+  `File:line`; 0 or -1: file; a file the dump does not name is written as nothing (observed: `()V ()`); -2: file + `(Compiled Code)`; -3: file +
+  `(Native Method)`, both without a space. Frame column Max. Locals' Retained Heap = largest retained size among its
   locals (empty if none). Thread with no trace: no children.
 - Level 3: the frame's locals (Java frame and JNI local roots with that thread serial and frame
   number; a frame number < 0 belongs to no frame). Each is an object row with the usual
@@ -36,7 +36,12 @@ is one. JDK-specific request/task sections of MAT's plugins are left out.
 
 ## P4-03 stacks (`thread_stack`)
 Text per thread: `class @ address : name`, then one indented frame line each, blank line after.
-No trace for the selected thread: MAT says the stack is unavailable; we show "not available".
+No trace for the selected thread, or an empty one in a dump where no thread has a frame (observed,
+old hprof agent): MAT says the stack is unavailable; we show "not available".
+
+Several heaps: a file's stack records are shared by its heaps and MAT keeps the last one, so
+with heap 1 it shows the stacks of a later dump (observed on two-heaps: line 26 for 19). We keep
+those read up to the chosen heap (QB4).
 
 6. **Next actions:** from a thread: details, stack, references, paths to roots; from a local:
    the usual object actions.

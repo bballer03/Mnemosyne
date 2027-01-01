@@ -25,6 +25,7 @@ use super::inspect;
 use super::links::{self, About};
 use super::overview;
 use super::reference_leak::{self, Merged};
+use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
@@ -308,6 +309,30 @@ const SYSTEM_PROPERTY_COLUMNS: &[Column] = &[
     column("value", ColumnKind::Text, false),
 ];
 
+const THREAD_OVERVIEW: &str = "thread_overview";
+const THREAD_DETAILS: &str = "thread_details";
+const THREAD_STACK: &str = "thread_stack";
+
+const THREAD_COLUMNS: &[Column] = &[
+    column("object", ColumnKind::Text, false),
+    column("name", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("max_locals_retained", ColumnKind::Bytes, false),
+    column("context_class_loader", ColumnKind::Text, false),
+    column("is_daemon", ColumnKind::Text, false),
+    column("priority", ColumnKind::Count, false),
+    column("state", ColumnKind::Text, false),
+    column("state_value", ColumnKind::Text, false),
+];
+
+const THREAD_DETAIL_COLUMNS: &[Column] = &[
+    column("name", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+];
+
+const THREAD_STACK_COLUMNS: &[Column] = &[column("stack", ColumnKind::Text, false)];
+
 const CLASS_REFERENCES: &str = "class_references";
 
 const OBJECT_INFO: &str = "object_info";
@@ -505,6 +530,36 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: true,
         rows: big_drops,
     },
+    QuerySpec {
+        name: THREAD_OVERVIEW,
+        category: "Threads",
+        help: "List the threads with their stacks, and what each frame holds",
+        flags: &[],
+        objects: Objects::Optional,
+        columns: THREAD_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: THREAD_DETAILS,
+        category: "Threads",
+        help: "Say what each of some threads is and where it was",
+        flags: &[],
+        objects: Objects::Required,
+        columns: THREAD_DETAIL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: THREAD_STACK,
+        category: "Threads",
+        help: "Write the stack of each of some threads",
+        flags: &[],
+        objects: Objects::Required,
+        columns: THREAD_STACK_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
 ];
 
 const DROP_COLUMNS: &[Column] = &[
@@ -578,6 +633,9 @@ impl ObjectSet {
 /// What a row stands for. A group's members are found only when asked for.
 #[derive(Debug, Clone)]
 pub(super) enum RowOf {
+    /// An object a stack frame holds, or one it references: it opens to what
+    /// it references.
+    Local(u32),
     Object(u32),
     /// A fact or field of `object_info`, and the object it names.
     Value(Option<u32>),
@@ -653,7 +711,8 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Section(_)
             | RowOf::Node(..)
             | RowOf::Paths(..)
-            | RowOf::Members(_) => {}
+            | RowOf::Members(_)
+            | RowOf::Local(_) => {}
         }
     }
     classes
@@ -740,9 +799,10 @@ impl Row {
             _ => None,
         };
         match &self.of {
-            &RowOf::Object(number) | &RowOf::Node(number, _) | &RowOf::Value(Some(number)) => {
-                Some(address(number))
-            }
+            &RowOf::Object(number)
+            | &RowOf::Node(number, _)
+            | &RowOf::Local(number)
+            | &RowOf::Value(Some(number)) => Some(address(number)),
             &RowOf::Class(class) => snapshot.number_of(class).map(|_| class),
             RowOf::Members(members) => only(&members.numbers),
             RowOf::Section(section) => only(&section.set.0),
@@ -1565,6 +1625,7 @@ impl QueryTable {
                 source.by_class(&set, above.inbound, Some(above))
             }
             RowOf::Class(_) => Vec::new(),
+            &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
         Ok(QueryTable::new(
             self.query,
@@ -1591,6 +1652,7 @@ impl QueryTable {
                 let id = snapshot.object_ids().0[*number as usize];
                 dominator.dominated_by(id).len() > 0
             }
+            &RowOf::Local(number) => links::any(snapshot, number, false),
             RowOf::Group(group) => !group.rows.is_empty(),
             RowOf::Node(_, rows) => !rows.is_empty(),
             RowOf::Section(section) => !section.rows.is_empty(),
@@ -1639,7 +1701,10 @@ impl QueryTable {
                 (what, None)
             }
             RowOf::Value(None) | RowOf::Heading(_) => ("no object".to_string(), None),
-            &RowOf::Object(at) | &RowOf::Node(at, _) | &RowOf::Value(Some(at)) => {
+            &RowOf::Object(at)
+            | &RowOf::Node(at, _)
+            | &RowOf::Local(at)
+            | &RowOf::Value(Some(at)) => {
                 let id = snapshot.object_ids().0[at as usize];
                 let (kind, name) = match snapshot.class(id) {
                     Some(class) => ("class ", class.name.as_deref()),
@@ -1702,9 +1767,10 @@ impl QueryTable {
         let (mut numbers, mut classes) = (Vec::new(), HashSet::new());
         for row in rows {
             match &row.of {
-                &RowOf::Object(number) | &RowOf::Node(number, _) | &RowOf::Value(Some(number)) => {
-                    numbers.push(number)
-                }
+                &RowOf::Object(number)
+                | &RowOf::Node(number, _)
+                | &RowOf::Local(number)
+                | &RowOf::Value(Some(number)) => numbers.push(number),
                 RowOf::Value(None) | RowOf::Heading(_) => {}
                 RowOf::Members(members) => numbers.extend(&members.numbers),
                 RowOf::Section(section) => numbers.extend(&section.set.0),
@@ -1922,6 +1988,22 @@ pub fn run_query_on(
     let mut body = match query.name {
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
+        THREAD_OVERVIEW => Body::Made(threads::thread_overview(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )?),
+        THREAD_DETAILS | THREAD_STACK => {
+            // These take objects, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            let set = input.as_ref().unwrap_or(&none);
+            let names: Vec<&str> = THREAD_COLUMNS.iter().map(|column| column.name).collect();
+            Body::Made(if name.as_str() == THREAD_STACK {
+                threads::thread_stack(snapshot, set)?
+            } else {
+                threads::thread_details(snapshot, dominator, set, &names)?
+            })
+        }
         _ => (query.rows)(&source, input.as_ref()),
     };
     // Only a histogram takes these flags, and its rows are made.

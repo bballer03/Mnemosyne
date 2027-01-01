@@ -112,6 +112,8 @@ pub struct StackTrace {
 pub struct StackFrame {
     pub frame_id: ObjectId,
     pub method_name: String,
+    /// As the dump writes it, such as `(J)V`.
+    pub signature: String,
     pub class_name: String,
     pub source_file: Option<String>,
     pub line_number: i32,

@@ -408,7 +408,7 @@ fn read_stack_frame<R: Read>(
 
     let frame_id = read_id(&mut cursor, id_size)?;
     let method_name_id = read_id(&mut cursor, id_size)?;
-    let _signature_id = read_id(&mut cursor, id_size)?;
+    let signature_id = read_id(&mut cursor, id_size)?;
     let source_file_id = read_id(&mut cursor, id_size)?;
     let class_serial = cursor.read_u32::<BigEndian>()?;
     let line_number = cursor.read_i32::<BigEndian>()?;
@@ -419,6 +419,12 @@ fn read_stack_frame<R: Read>(
         .get(&method_name_id)
         .cloned()
         .unwrap_or_else(|| format!("<unknown_method_{method_name_id}>"));
+    let signature = state
+        .graph
+        .strings
+        .get(&signature_id)
+        .cloned()
+        .unwrap_or_default();
     let class_name = state
         .graph
         .loaded_classes
@@ -438,6 +444,7 @@ fn read_stack_frame<R: Read>(
         StackFrame {
             frame_id,
             method_name,
+            signature,
             class_name,
             source_file,
             line_number,

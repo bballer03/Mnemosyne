@@ -11,6 +11,7 @@ mod parser;
 mod reference_leak;
 mod registry;
 mod synth;
+mod threads;
 mod types;
 
 pub use executor::{

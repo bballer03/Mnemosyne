@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB4 (2027-01-01) P4-01 to P4-03: which stacks belong to a heap in a file of several
+**Question:** on two-heaps.hprof, with the first heap read, MAT shows the stack of the
+second dump (TwoHeaps.java line 26; the first dump was taken at line 19). Copy MAT?
+**Choice:** no. We show the stack records read up to the chosen heap, as P1-12 does for
+names. The harness allows this one line. To undo, let later records replace earlier
+ones in `read_stack_frame` and `read_stack_trace` (`binary_parser.rs`).
+**Reason:** MAT's line is from another moment than the objects shown with it.
+Answer:
+
 ## QB3 (2027-01-01) P3-08: how the HTML report is asked for
 **Question:** a report is a file, not a table of rows, so it does not fit a named
 query. How should the CLI and MCP offer it?

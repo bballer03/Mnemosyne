@@ -23,8 +23,6 @@ const LEVELS: usize = 6;
 /// The most rows of one table, its levels counted.
 const TABLE_ROWS: usize = 2000;
 
-const NO_PROPERTIES: &str = "the system properties query is not built yet";
-const NO_THREADS: &str = "the thread queries are not built yet";
 const NO_DETAILS: &str = "not built yet";
 
 /// Which report to make.
@@ -159,8 +157,8 @@ impl<S: Snapshot> Maker<'_, S> {
         summary.facts = true;
         vec![
             summary,
-            missing("System properties", NO_PROPERTIES),
-            missing("Threads", NO_THREADS),
+            self.query("System properties", &["system_properties"]),
+            self.threads(),
             self.query("Biggest objects", &["top_consumers"]),
             self.query("Biggest classes", &["top_consumers", "-by_class"]),
             self.query(
@@ -170,6 +168,22 @@ impl<S: Snapshot> Maker<'_, S> {
             self.query("Biggest packages", &["top_consumers", "-by_package"]),
             self.sorted("Class histogram", &["histogram"], Some("shallow_size")),
         ]
+    }
+
+    /// The threads with their stacks and what each frame holds. What the
+    /// locals reference is left out, so that every thread has its place.
+    fn threads(&self) -> Section {
+        // Threads, frames, locals.
+        const STACK_LEVELS: usize = 2;
+        let command = ["thread_overview"];
+        let mut section = self.made("Threads", &command, None, STACK_LEVELS);
+        if section.not_available.is_none() && !section.rows.is_empty() {
+            section.rows.push(Line::Cut {
+                depth: 0,
+                cut: "what the locals reference is not shown".to_string(),
+            });
+        }
+        section
     }
 
     /// One section for each component, so that each can be closed.
@@ -194,7 +208,7 @@ impl<S: Snapshot> Maker<'_, S> {
                 };
                 let mut section = self.section(&name, command.clone());
                 section.columns = table.columns.iter().map(|column| column.name).collect();
-                self.add(&table, &row, 0, &mut section.rows);
+                self.add(&table, &row, 0, LEVELS, &mut section.rows);
                 section
             })
             .collect();
@@ -218,6 +232,11 @@ impl<S: Snapshot> Maker<'_, S> {
     }
 
     fn sorted(&self, title: &str, command: &[&str], sort: Option<&str>) -> Section {
+        self.made(title, command, sort, LEVELS)
+    }
+
+    /// A query's rows, with at most `levels` levels under its top rows.
+    fn made(&self, title: &str, command: &[&str], sort: Option<&str>, levels: usize) -> Section {
         let command: Vec<String> = command.iter().map(|word| word.to_string()).collect();
         let arrange = Arrange {
             sort: sort.map(str::to_string),
@@ -237,27 +256,36 @@ impl<S: Snapshot> Maker<'_, S> {
         let mut whole = 0;
         while whole < shown && section.rows.len() < TABLE_ROWS && !stop_asked() {
             let row = table.row(whole, self.snapshot, self.dominator);
-            self.add(&table, &row, 0, &mut section.rows);
+            self.add(&table, &row, 0, levels, &mut section.rows);
             whole += 1;
         }
         section.rows_cut = table.len() - whole;
         section
     }
 
-    /// `row`, and in a tree the rows under it as far as the limits allow.
-    fn add(&self, table: &QueryTable, row: &Row, depth: usize, lines: &mut Vec<Line>) {
+    /// `row`, and in a tree the rows under it as far as the limits allow. At
+    /// depth `levels` the rows stop; a level below [`LEVELS`] says so itself.
+    fn add(
+        &self,
+        table: &QueryTable,
+        row: &Row,
+        depth: usize,
+        levels: usize,
+        lines: &mut Vec<Line>,
+    ) {
         lines.push(Line::Row {
             depth,
             cells: row.cells.clone(),
         });
-        if !table.tree || !table.has_children(self.snapshot, self.dominator, row) {
+        let done = depth == levels && levels < LEVELS;
+        if done || !table.tree || !table.has_children(self.snapshot, self.dominator, row) {
             return;
         }
         let cut = |cut: String| Line::Cut {
             depth: depth + 1,
             cut,
         };
-        if depth == LEVELS || lines.len() >= TABLE_ROWS {
+        if depth == levels || lines.len() >= TABLE_ROWS {
             lines.push(cut("the rows under this are not shown".to_string()));
             return;
         }
@@ -271,7 +299,7 @@ impl<S: Snapshot> Maker<'_, S> {
         let mut shown = 0;
         while shown < below.len().min(LEVEL_ROWS) && lines.len() < TABLE_ROWS && !stop_asked() {
             let row = below.row(shown, self.snapshot, self.dominator);
-            self.add(&below, &row, depth + 1, lines);
+            self.add(&below, &row, depth + 1, levels, lines);
             shown += 1;
         }
         if shown < below.len() {
@@ -468,9 +496,17 @@ mod tests {
     #[test]
     fn what_cannot_be_answered_says_so() {
         let made = report(ReportKind::Overview, "a.hprof", "com/example/Leak");
-        let threads = made.sections.iter().find(|s| s.title == "Threads").unwrap();
-        assert_eq!(threads.not_available.as_deref(), Some(NO_THREADS));
-        assert!(made.to_html().contains("not available: the thread queries"));
+        // This dump holds no java.lang.System.
+        let properties = made
+            .sections
+            .iter()
+            .find(|s| s.title == "System properties")
+            .unwrap();
+        let why = properties.not_available.as_deref().unwrap();
+        assert!(why.contains("not available"), "{why}");
+        assert!(made
+            .to_html()
+            .contains(&format!("not available: {}", safe(why))));
     }
 
     #[test]
