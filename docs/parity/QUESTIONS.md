@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q96 (2027-01-02) merge of parity/b: two ways to write an argument's value
+Both branches added arguments that take a value, written differently:
+`immediate_dominators -skip X` and `path2gc -excludes X -numberOfPaths 5` (the
+next argument), and `big_drops_in_dominator_tree -skip=X` and
+`find_leaks -threshold=5` (joined by `=`).
+Choice: the merge keeps both, each query as it was; the other form is refused
+with a message that says how to write it.
+Reason: scripts, tests and MCP already use both, and one form for all can still
+be chosen later.
+Answer:
+
 ## Q95 (2027-01-01) P2-17: the look of the paths view, and four differences from MAT
 Choices: (a) paths are the shared tree with a bar below it (Find next path, how
 many were found, what was left out), not the chain of dots in design/Paths.png:
@@ -55,6 +66,53 @@ P2-23 or later).
 Reason: spec and design with the smallest change; each is easy to change.
 Answer:
 
+## QB5 (2027-01-02) P4-06: collection layouts of IBM JVMs and of MAT's own classes
+**Question:** MAT's table also reads IBM J9 class layouts and MAT's internal
+collections. Do we need them?
+**Choice:** no, HotSpot and OpenJDK layouts only. To undo, add rows to the table.
+**Reason:** no reference dump has them, so they could not be proved equal to MAT.
+Answer:
+
+## QB4 (2027-01-01) P4-01 to P4-03: which stacks belong to a heap in a file of several
+**Question:** on two-heaps.hprof, with the first heap read, MAT shows the stack of the
+second dump (TwoHeaps.java line 26; the first dump was taken at line 19). Copy MAT?
+**Choice:** no. We show the stack records read up to the chosen heap, as P1-12 does for
+names. The harness allows this one line. To undo, let later records replace earlier
+ones in `read_stack_frame` and `read_stack_trace` (`binary_parser.rs`).
+**Reason:** MAT's line is from another moment than the objects shown with it.
+Answer:
+
+## QB3 (2027-01-01) P3-08: how the HTML report is asked for
+**Question:** a report is a file, not a table of rows, so it does not fit a named
+query. How should the CLI and MCP offer it?
+**Choice:** a new command `mnemosyne html-report <dump> <suspects|overview|top_components>
+-o FILE` (`--json` writes the same data as JSON), and a new MCP tool `html_report`
+that returns the page as text and writes no file. Everything in the report comes
+from named queries. Long tables show 100 rows, a tree level 25, six levels.
+**Reason:** both only add something, so they are easy to undo.
+Answer:
+
+## QB2 (2027-01-01) P3-05, P3-06: MAT's `-aggressive` argument is left out
+**Question:** the spec says that `aggressive` takes weakly held objects out of a component.
+In the installed MAT it changes no number on any of 22 reference dumps, not even for a
+component whose objects all have finalizers. Should we have it?
+**Choice:** no such argument. To undo, add a flag to both queries in
+`core/src/query/registry.rs` and pass it to `Report::new`.
+**Reason:** there is no MAT answer to compare with, and our reading of the spec gave
+numbers MAT does not.
+Answer:
+
+## QB1 (2027-01-01) The nested rows of big drops are not compared with MAT
+**Question:** `big_drops_in_dominator_tree` is a tree, and MAT run headless prints
+only its top rows. The top rows are equal on all 22 reference dumps with three
+skip patterns. The rows under a drop rest on the spec's rule and a unit test. Is
+P3-03 verified?
+**Choice:** yes, verified, with the limit in the row's notes. To undo, set it to
+built.
+**Reason:** the rows under a drop come from the same walk as the top rows, on the
+dominator tree that is already compared with MAT, and no headless way to get them
+from MAT was found. To check by hand: run the query in MAT's window on
+target/parity-dumps/leaky.hprof, open the first row, and compare.
 ## Q91 (2027-01-01) P2-13: the inspector's query
 Choices: (a) a new registry query, `object_info <object>` (CLI `run` and an MCP
 tool), which takes exactly one object and backs the inspector. (b) A class lists

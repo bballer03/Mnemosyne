@@ -73,6 +73,7 @@ fn build_thread_graph() -> ObjectGraph {
     graph.insert_stack_frame(StackFrame {
         frame_id: 1000,
         method_name: "run".into(),
+        signature: String::new(),
         class_name: "com.example.Worker".into(),
         source_file: Some("Worker.java".into()),
         line_number: 10,
@@ -80,6 +81,7 @@ fn build_thread_graph() -> ObjectGraph {
     graph.insert_stack_frame(StackFrame {
         frame_id: 1001,
         method_name: "helper".into(),
+        signature: String::new(),
         class_name: "com.example.Worker".into(),
         source_file: None,
         line_number: -1,

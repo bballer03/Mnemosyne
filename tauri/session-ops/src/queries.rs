@@ -12,9 +12,9 @@ use std::{
 };
 
 use mnemosyne_core::hprof::ObjectGraph;
-use mnemosyne_core::query::{PathsFound, 
-    run_query_on, About, Arrange, CellValue, Column, ObjectSet, Objects, QueryTable, Retained, Row,
-    QUERIES,
+use mnemosyne_core::query::{
+    run_query_on, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, PathsFound,
+    QueryTable, Retained, Row, QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -253,10 +253,20 @@ pub fn list_queries() -> Value {
                     Objects::Required => "required",
                     Objects::One => "one",
                 },
+                // The page's dialog has only on/off arguments; those that take
+                // a value can be typed (P3-501).
                 "flags": query
                     .flags
                     .iter()
-                    .map(|flag| json!({ "name": flag.name, "help": flag.help, "default": flag.value }))
+                    .filter_map(|flag| {
+                        let default = match flag.value {
+                            FlagValue::Switch => None,
+                            FlagValue::Text(default) => Some(default),
+                            // The page has no input for `-name=value`.
+                            FlagValue::Number | FlagValue::Pattern => return None,
+                        };
+                        Some(json!({ "name": flag.name, "help": flag.help, "default": default }))
+                    })
                     .collect::<Vec<_>>(),
                 "columns": query.columns,
                 "tree": query.has_levels(),
@@ -666,14 +676,15 @@ mod tests {
         let (state, ..) = loaded();
         let listed = call(&state, "list_queries", json!({})).unwrap();
         assert_eq!(listed.as_array().unwrap().len(), QUERIES.len());
-        let queries = listed.as_array().unwrap();
-        let histogram = queries
-            .iter()
-            .find(|query| query["name"] == "histogram")
-            .unwrap();
+        let named = |name: &str| {
+            let mut queries = listed.as_array().unwrap().iter();
+            queries.find(|query| query["name"] == name).unwrap()
+        };
+        let histogram = named("histogram");
         assert_eq!(histogram["objects"], "optional");
         assert_eq!(histogram["tree"], true);
         assert!(histogram["flags"].as_array().unwrap().len() > 3);
+        assert_eq!(named("find_leaks")["flags"], json!([]));
     }
 
     #[test]

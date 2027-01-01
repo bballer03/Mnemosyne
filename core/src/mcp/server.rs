@@ -1,3 +1,5 @@
+use crate::graph::DominatorTree;
+use crate::hprof::ObjectGraph;
 use crate::snapshot::Snapshot as _;
 use crate::{
     analysis::{
@@ -28,8 +30,8 @@ use crate::{
         OperationProgressSnapshot,
     },
     query::{
-        execute_query_building, execute_query_capped, expand, open_row, parse_query, run_query,
-        Arrange, Objects, QuerySpec, QUERIES,
+        execute_query_building, execute_query_capped, expand, html_report, open_row, parse_query,
+        run_query, Arrange, FlagValue, Objects, QuerySpec, ReportKind, QUERIES,
     },
     report::flamegraph::{
         collapse, render, CollapseOptions, FlameFormat, FlameRoot, FRAME_CEILING,
@@ -42,7 +44,7 @@ use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex, MutexGuard, PoisonError,
@@ -1862,6 +1864,17 @@ fn tool_catalog() -> Value {
                 "output_schema": "{ removed: true, key: string }"
             },
             {
+                "name": "html_report",
+                "description": "Make a report of the heap as one self-contained HTML page (mirrors `mnemosyne html-report`). The page is returned as text; no file is written.",
+                "params": [
+                    { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
+                    { "name": "report", "type": "string", "required": true, "enum": ["suspects", "overview", "top_components"] },
+                    { "name": "snapshot", "type": "string", "required": false },
+                    { "name": "keep_unreachable", "type": "boolean", "required": false }
+                ],
+                "output_schema": "{ report: string, html: string }"
+            },
+            {
                 "name": "generate_flamegraph",
                 "description": "Render a deep-only flamegraph into a managed artifact; inline artifacts are returned only up to 256 KiB.",
                 "params": [
@@ -1986,8 +1999,10 @@ fn query_tools() -> impl Iterator<Item = Value> {
         }
         params.extend(query.flags.iter().map(|flag| {
             match flag.value {
-                None => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
-                Some(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
+                FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
+                FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
+                FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
             }
         }));
         params.extend([
@@ -2055,22 +2070,35 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                 command.extend(objects);
             }
             flag if query.flags.iter().any(|spec| spec.name == flag) => {
-                let spec = query.flags.iter().find(|spec| spec.name == flag);
-                if spec.is_some_and(|spec| spec.value.is_some()) {
-                    // A number is its text; a list gives the argument again.
-                    let values = match value {
-                        Value::Array(values) => values,
-                        value => vec![value],
-                    };
-                    for value in values {
-                        command.push(format!("-{flag}"));
-                        command.push(match value {
-                            Value::Number(number) => number.to_string(),
-                            value => serde_json::from_value(value)?,
-                        });
+                let kind = query.flags.iter().find(|spec| spec.name == flag);
+                match kind.map(|spec| spec.value) {
+                    Some(FlagValue::Number) => {
+                        let number: u32 = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={number}"));
                     }
-                } else if serde_json::from_value(value)? {
-                    command.push(format!("-{flag}"));
+                    Some(FlagValue::Pattern) => {
+                        let text: String = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={text}"));
+                    }
+                    Some(FlagValue::Text(_)) => {
+                        // A number is its text; a list gives the argument again.
+                        let values = match value {
+                            Value::Array(values) => values,
+                            value => vec![value],
+                        };
+                        for value in values {
+                            command.push(format!("-{flag}"));
+                            command.push(match value {
+                                Value::Number(number) => number.to_string(),
+                                value => serde_json::from_value(value)?,
+                            });
+                        }
+                    }
+                    _ => {
+                        if serde_json::from_value(value)? {
+                            command.push(format!("-{flag}"));
+                        }
+                    }
                 }
             }
             other => {
@@ -2082,22 +2110,7 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         }
     }
     let heap_path = heap_path.ok_or_else(|| invalid("heap_path is required".into()))?;
-    reject_kept_snapshot(keep_unreachable, &snapshot)?;
-    let (graph, dominator) = if let Some(key) = &snapshot {
-        let payload = snapshot_store().load_checked(key, &heap_path)?;
-        (payload.object_graph, payload.dominator_tree)
-    } else {
-        let graph = crate::hprof::parse_hprof_file_with_options(
-            &heap_path,
-            ParseOptions {
-                keep_unreachable,
-                ..Default::default()
-            },
-        )?;
-        let dominator =
-            crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
-        (graph, dominator)
-    };
+    let (graph, dominator) = load_graph(&heap_path, snapshot.as_deref(), keep_unreachable)?;
     let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
     table
         .arrange(&arrange, &graph, &dominator)
@@ -2152,6 +2165,54 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     Ok(result)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HtmlReportParams {
+    heap_path: String,
+    report: String,
+    #[serde(default)]
+    snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
+}
+
+/// The report as text: the server writes no file for its caller.
+fn run_html_report(params: HtmlReportParams) -> CoreResult<Value> {
+    let kind: ReportKind = params.report.parse().map_err(CoreError::InvalidInput)?;
+    let (graph, dominator) = load_graph(
+        &params.heap_path,
+        params.snapshot.as_deref(),
+        params.keep_unreachable,
+    )?;
+    let name = Path::new(&params.heap_path)
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let report = html_report(kind, &name, &graph, &dominator);
+    Ok(json!({ "report": report.report, "html": report.to_html() }))
+}
+
+/// The graph and dominator tree of a dump, or of its kept snapshot.
+fn load_graph(
+    heap_path: &str,
+    snapshot: Option<&str>,
+    keep_unreachable: bool,
+) -> CoreResult<(ObjectGraph, DominatorTree)> {
+    reject_kept_snapshot(keep_unreachable, &snapshot.map(str::to_string))?;
+    if let Some(key) = snapshot {
+        let payload = snapshot_store().load_checked(key, heap_path)?;
+        return Ok((payload.object_graph, payload.dominator_tree));
+    }
+    let graph = crate::hprof::parse_hprof_file_with_options(
+        heap_path,
+        ParseOptions {
+            keep_unreachable,
+            ..Default::default()
+        },
+    )?;
+    let dominator = crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
+    Ok((graph, dominator))
+}
+
 async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Value> {
     let tool = packet.method.strip_prefix(QUERY_TOOL_PREFIX);
     if let Some(query) = QUERIES.iter().find(|query| Some(query.name) == tool) {
@@ -2159,6 +2220,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
     }
     match packet.method.as_str() {
         "list_tools" => Ok(tool_catalog()),
+        "html_report" => run_html_report(serde_json::from_value(packet.params)?),
         "open_snapshot" => {
             let params: OpenSnapshotParams = serde_json::from_value(packet.params)?;
             let store = snapshot_store();
@@ -5215,7 +5277,7 @@ mod tests {
                 .path()
                 .join(format!("{}.mnidx", manifest.heap_sha256)),
             &format!("\"schema_version\":{version}"),
-            &format!("\"schema_version\":{}", version - 1),
+            &format!("\"schema_version\":{}", version + 1),
         );
 
         let err = handle_request(

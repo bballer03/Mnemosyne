@@ -11,7 +11,8 @@ Labels as in P3-01. Source (derived): `inspections/TopConsumers2Query` (`top_con
    - package tree: package | retained | % | # top dominators, root `<all>`, split at `.`.
 5. **Rules:** the base is the set's *top dominators* (whole heap: the children of the virtual root,
    total = used heap; a set: the dominators of its members not dominated by another member, total =
-   sum of their retained). T = t × total / 100; a row is listed only if retained > T, in every part.
+   sum of their retained). T = t × total / 100, whole bytes; a row is listed only if retained > T, in the package
+   tree if retained ≥ T (observed: `HashSet`, 200 of 20,040, sun_jdk6_31_hprofagent).
    Classes and loaders group the top dominators by class and by the class's loader and add up their
    retained. A class object counts under `java.lang.Class` in the class part, and in the package
    tree under its own name (observed: `DumpSet`), an instance under its class's name. An empty part

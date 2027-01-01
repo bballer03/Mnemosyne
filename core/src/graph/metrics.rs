@@ -71,6 +71,9 @@ pub struct UnreachableSet {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnreachableClassEntry {
+    /// The class of the objects, which may be gone from the graph itself.
+    #[serde(default)]
+    pub class_id: ClassId,
     pub class_name: String,
     pub count: u64,
     pub shallow_size: u64,
@@ -347,19 +350,21 @@ fn distinct_targets(graph: &impl Snapshot, number: u32, targets: &mut Vec<u32>) 
 }
 
 fn summarize_objects(graph: &impl Snapshot, ids: &[ObjectId]) -> UnreachableSet {
-    let mut grouped: HashMap<String, UnreachableClassEntry> = HashMap::new();
+    // By class, not by name: two classes of one name are two entries.
+    let mut grouped: HashMap<ClassId, UnreachableClassEntry> = HashMap::new();
     let mut total_shallow_size = 0_u64;
 
     for id in ids {
         let obj = graph.object(*id).expect("listed by the caller");
-        let class_name = graph
-            .class_name(obj.class_id())
-            .unwrap_or("<unknown>")
-            .to_string();
+        let class_id = obj.class_id();
         let entry = grouped
-            .entry(class_name.clone())
-            .or_insert(UnreachableClassEntry {
-                class_name,
+            .entry(class_id)
+            .or_insert_with(|| UnreachableClassEntry {
+                class_id,
+                class_name: graph
+                    .class_name(class_id)
+                    .unwrap_or("<unknown>")
+                    .to_string(),
                 count: 0,
                 shallow_size: 0,
             });
@@ -374,6 +379,7 @@ fn summarize_objects(graph: &impl Snapshot, ids: &[ObjectId]) -> UnreachableSet 
             .cmp(&a.shallow_size)
             .then_with(|| b.count.cmp(&a.count))
             .then_with(|| a.class_name.cmp(&b.class_name))
+            .then_with(|| a.class_id.cmp(&b.class_id))
     });
 
     UnreachableSet {

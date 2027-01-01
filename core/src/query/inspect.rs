@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::links::root_name;
-use super::registry::{Row, RowOf, Section};
+use super::registry::{Heading, Row, RowOf};
 use super::synth::synth_to_string;
 use super::CellValue;
 use crate::analysis::string_analysis::TEXT_CLASSES;
@@ -144,7 +144,7 @@ pub(super) fn element_row(snapshot: &impl Snapshot, number: u32, at: usize) -> R
 /// A section: a row that opens to `rows`, with their number as its value.
 fn section(name: &str, rows: Vec<Row>) -> Row {
     let mut head = row(name, "", CellValue::Int(rows.len() as i64), None);
-    head.of = RowOf::Section(Section::Rows(Arc::new(rows)));
+    head.of = RowOf::Heading(Heading::Rows(Arc::new(rows)));
     head
 }
 
@@ -167,7 +167,7 @@ fn attributes(snapshot: &impl Snapshot, number: u32, id: ObjectId) -> Row {
             return unavailable(NAME);
         }
         let mut head = row(NAME, "", CellValue::Int(length as i64), None);
-        head.of = RowOf::Section(Section::Elements(number, length));
+        head.of = RowOf::Heading(Heading::Elements(number, length));
         return head;
     }
     if !snapshot.values_available() {

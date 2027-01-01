@@ -102,7 +102,7 @@ use std::path::Path;
 /// of `ObjectGraph`/`DominatorTree` (or `SnapshotPayload` itself) changes in
 /// a wire-incompatible way. `mnemosyne_version` is informational only --
 /// `schema_version` is the enforced compatibility contract.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 9;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 11;
 
 /// Hash of the parser, graph and snapshot source this binary was built from
 /// (see `build.rs`). A snapshot written by other code may hold wrong numbers,
@@ -743,7 +743,7 @@ mod tests {
                 .path()
                 .join(format!("{}.mnidx", manifest.heap_sha256)),
             &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
-            &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION - 1),
+            &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
         );
 
         let err = store

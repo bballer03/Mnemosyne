@@ -1,23 +1,32 @@
+mod basics;
+mod component_report;
+mod consumers;
 mod executor;
+mod html_report;
 mod inspect;
+mod leaks;
 mod links;
+mod loaders;
 mod overview;
 mod parser;
 mod paths;
+mod reference_leak;
 mod registry;
 mod synth;
+mod threads;
 mod types;
 
 pub use executor::{
     answer_query, execute_query, execute_query_building, execute_query_capped,
     execute_query_statement, execute_query_with_full_paths, Answer, Rows,
 };
+pub use html_report::{html_report, Line, Report, ReportKind, Section};
 pub use links::About;
 pub use parser::{parse_query, parse_query_statement};
 pub use paths::PathsFound;
 pub use registry::{
-    expand, open_row, run_query, run_query_on, Arrange, Column, ColumnKind, FlagSpec, ObjectSet,
-    Objects, Page, QuerySpec, QueryTable, Retained, Row, Selection, QUERIES,
+    expand, open_row, run_query, run_query_on, Arrange, Column, ColumnKind, FlagSpec, FlagValue,
+    ObjectSet, Objects, Page, QuerySpec, QueryTable, Retained, Row, Selection, QUERIES,
 };
 pub use types::{
     BuiltInField, CellValue, ClassPattern, ComparisonOp, Condition, FieldRef, FromClause,

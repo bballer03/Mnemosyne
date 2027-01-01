@@ -12,16 +12,22 @@ use std::sync::Arc;
 use regex::Regex;
 use serde::Serialize;
 
-use super::{execute_query_statement, parse_query_statement, CellValue};
+use super::consumers::{self, Consumers};
+use super::{execute_query_statement, leaks, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo, ObjectId};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
+use super::basics;
+use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
+use super::loaders::{self, Explorer};
 use super::overview;
 use super::paths::{self, Exclude, PathTree};
+use super::reference_leak::{self, Merged};
+use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
 pub struct QuerySpec {
@@ -77,17 +83,60 @@ pub enum ColumnKind {
     Share,
 }
 
-const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
+pub(super) const fn column(name: &'static str, kind: ColumnKind, total: bool) -> Column {
     Column { name, kind, total }
 }
 
-/// An on/off argument.
+/// An argument of a query.
 pub struct FlagSpec {
     pub name: &'static str,
-    /// Set for an argument that takes a value: what it is when left out.
-    pub value: Option<&'static str>,
     pub help: &'static str,
+    pub value: FlagValue,
 }
+
+/// What an argument takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagValue {
+    /// Nothing: it is on or off.
+    Switch,
+    /// A whole number, as `-name=N`.
+    Number,
+    /// A pattern, as `-name=TEXT`.
+    Pattern,
+    /// The next argument, as `-name value`, and it may be given again. Holds
+    /// what it is when left out.
+    Text(&'static str),
+}
+
+/// An argument that is on or off.
+const fn flag(name: &'static str, help: &'static str) -> FlagSpec {
+    FlagSpec {
+        name,
+        help,
+        value: FlagValue::Switch,
+    }
+}
+
+const THRESHOLD: &str = "threshold";
+const THRESHOLD_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: THRESHOLD,
+    help: "a suspect retains more than this percent of the heap (default 20)",
+    value: FlagValue::Number,
+}];
+
+const TOP_COMPONENT_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: THRESHOLD,
+    help: "report on the class loaders that retain this percent of the heap (default 1)",
+    value: FlagValue::Number,
+}];
+
+const SKIP: &str = "skip";
+const SKIP_FLAGS: &[FlagSpec] = &[FlagSpec {
+    name: SKIP,
+    help: "the dominator named is the first whose name (X @ 0x..., class X @ 0x...) does not match this pattern (default: the JDK's packages)",
+    value: FlagValue::Pattern,
+}];
 
 const INCLUDE_SUBCLASSES: &str = "include_subclasses";
 const INCLUDE_CLASS_INSTANCE: &str = "include_class_instance";
@@ -100,38 +149,72 @@ const BY_SUPERCLASS: &str = "by_superclass";
 const BY_CLASS_LOADER: &str = "by_class_loader";
 const BY_PACKAGE: &str = "by_package";
 
-/// The flags that make a histogram or a dominator tree a tree of groups.
-const SKIP: &str = "skip";
 const EXCLUDES: &str = "excludes";
 const NUMBER_OF_PATHS: &str = "numberOfPaths";
 const PATH2GC: &str = "path2gc";
 /// The dominators `immediate_dominators` looks past unless told otherwise.
 const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\..*";
+/// The flags that make a histogram or a dominator tree a tree of groups.
 const GROUPINGS: [&str; 4] = [BY_CLASS, BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
 
 /// What the bootstrap loader, which is no object, is called.
 const BOOTSTRAP: &str = "<bootstrap>";
 
-const INCLUDE_SUBCLASSES_FLAG: FlagSpec = FlagSpec {
-    name: INCLUDE_SUBCLASSES,
-    value: None,
-    help: "a class name also stands for the instances of its subclasses",
-};
-const INCLUDE_CLASS_INSTANCE_FLAG: FlagSpec = FlagSpec {
-    name: INCLUDE_CLASS_INSTANCE,
-    value: None,
-    help: "a class name also stands for the class object itself",
-};
-const INCLUDE_LOADED_INSTANCES_FLAG: FlagSpec = FlagSpec {
-    name: INCLUDE_LOADED_INSTANCES,
-    value: None,
-    help: "a class loader also stands for the classes it defined and their instances",
-};
-const RETAINED_FLAG: FlagSpec = FlagSpec {
-    name: RETAINED,
-    value: None,
-    help: "take the retained set: the objects and all they alone keep alive",
-};
+const INCLUDE_SUBCLASSES_FLAG: FlagSpec = flag(
+    INCLUDE_SUBCLASSES,
+    "a class name also stands for the instances of its subclasses",
+);
+const INCLUDE_CLASS_INSTANCE_FLAG: FlagSpec = flag(
+    INCLUDE_CLASS_INSTANCE,
+    "a class name also stands for the class object itself",
+);
+const INCLUDE_LOADED_INSTANCES_FLAG: FlagSpec = flag(
+    INCLUDE_LOADED_INSTANCES,
+    "a class loader also stands for the classes it defined and their instances",
+);
+const RETAINED_FLAG: FlagSpec = flag(
+    RETAINED,
+    "take the retained set: the objects and all they alone keep alive",
+);
+
+const TOP_CONSUMERS: &str = "top_consumers";
+const CONSUMER_FLAGS: &[FlagSpec] = &[
+    flag(BY_CLASS, "add up the biggest objects by class"),
+    flag(
+        BY_CLASS_LOADER,
+        "add up the biggest objects by the loader of their class",
+    ),
+    flag(
+        BY_PACKAGE,
+        "a tree of packages with what their objects retain",
+    ),
+    FlagSpec {
+        name: THRESHOLD,
+        help: "list what retains more than this percent of the total (default 1)",
+        value: FlagValue::Number,
+    },
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+];
+
+/// The columns of `top_consumers` by class and by class loader. Each of the top
+/// dominators is counted in one row.
+const CONSUMER_GROUP_COLUMNS: &[Column] = &[
+    column("name", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+];
+
+const PACKAGE_COLUMNS: &[Column] = &[
+    column("package", ColumnKind::Text, false),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+    column("top_dominators", ColumnKind::Count, true),
+];
 
 /// The flags that change which objects the values stand for.
 const SET_FLAGS: &[FlagSpec] = &[
@@ -146,11 +229,10 @@ const LIST_FLAGS: &[FlagSpec] = &[
     INCLUDE_CLASS_INSTANCE_FLAG,
     INCLUDE_LOADED_INSTANCES_FLAG,
     RETAINED_FLAG,
-    FlagSpec {
-        name: INBOUND,
-        value: None,
-        help: "open a row to the objects that reference it, not those it references",
-    },
+    flag(
+        INBOUND,
+        "open a row to the objects that reference it, not those it references",
+    ),
 ];
 
 const REFERENCE_FLAGS: &[FlagSpec] = &[
@@ -158,11 +240,10 @@ const REFERENCE_FLAGS: &[FlagSpec] = &[
     INCLUDE_CLASS_INSTANCE_FLAG,
     INCLUDE_LOADED_INSTANCES_FLAG,
     RETAINED_FLAG,
-    FlagSpec {
-        name: INBOUND,
-        value: None,
-        help: "follow the references to the objects, not those they hold",
-    },
+    flag(
+        INBOUND,
+        "follow the references to the objects, not those they hold",
+    ),
 ];
 
 const HISTOGRAM_FLAGS: &[FlagSpec] = &[
@@ -170,26 +251,16 @@ const HISTOGRAM_FLAGS: &[FlagSpec] = &[
     INCLUDE_CLASS_INSTANCE_FLAG,
     INCLUDE_LOADED_INSTANCES_FLAG,
     RETAINED_FLAG,
-    FlagSpec {
-        name: MIN_RETAINED_SIZE,
-        value: None,
-        help: "add the size each row retains at least",
-    },
-    FlagSpec {
-        name: BY_SUPERCLASS,
-        value: None,
-        help: "a tree by inheritance: a class counts its subclasses' objects too",
-    },
-    FlagSpec {
-        name: BY_CLASS_LOADER,
-        value: None,
-        help: "a tree of class loaders and the classes each defined",
-    },
-    FlagSpec {
-        name: BY_PACKAGE,
-        value: None,
-        help: "a tree of packages and their classes",
-    },
+    flag(MIN_RETAINED_SIZE, "add the size each row retains at least"),
+    flag(
+        BY_SUPERCLASS,
+        "a tree by inheritance: a class counts its subclasses' objects too",
+    ),
+    flag(
+        BY_CLASS_LOADER,
+        "a tree of class loaders and the classes each defined",
+    ),
+    flag(BY_PACKAGE, "a tree of packages and their classes"),
 ];
 
 const HISTOGRAM_COLUMNS: &[Column] = &[
@@ -231,6 +302,57 @@ pub struct Retained {
 }
 
 const LIST_OBJECTS: &str = "list_objects";
+
+const UNREACHABLE_OBJECTS: &str = "unreachable_objects";
+
+const UNREACHABLE_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+];
+
+const SYSTEM_PROPERTIES: &str = "system_properties";
+
+const SYSTEM_PROPERTY_COLUMNS: &[Column] = &[
+    column("collection", ColumnKind::Text, false),
+    column("key", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+];
+
+const THREAD_OVERVIEW: &str = "thread_overview";
+const THREAD_DETAILS: &str = "thread_details";
+const THREAD_STACK: &str = "thread_stack";
+
+const THREAD_COLUMNS: &[Column] = &[
+    column("object", ColumnKind::Text, false),
+    column("name", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("max_locals_retained", ColumnKind::Bytes, false),
+    column("context_class_loader", ColumnKind::Text, false),
+    column("is_daemon", ColumnKind::Text, false),
+    column("priority", ColumnKind::Count, false),
+    column("state", ColumnKind::Text, false),
+    column("state_value", ColumnKind::Text, false),
+];
+
+const THREAD_DETAIL_COLUMNS: &[Column] = &[
+    column("name", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+];
+
+const THREAD_STACK_COLUMNS: &[Column] = &[column("stack", ColumnKind::Text, false)];
+
+const CLASS_LOADER_EXPLORER: &str = "class_loader_explorer";
+const TREE: &str = "tree";
+const LOADER_FLAGS: &[FlagSpec] = &[flag(TREE, "nest class loaders under their parents")];
+
+/// A level of loaders, or of one loader's classes, adds up.
+const LOADER_COLUMNS: &[Column] = &[
+    column("class_name", ColumnKind::Text, false),
+    column("defined_classes", ColumnKind::Count, true),
+    column("instances", ColumnKind::Count, true),
+];
 
 const CLASS_REFERENCES: &str = "class_references";
 
@@ -277,6 +399,26 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: OVERVIEW_COLUMNS,
         tree: false,
         rows: heap_dump_overview,
+    },
+    QuerySpec {
+        name: UNREACHABLE_OBJECTS,
+        category: "Overview",
+        help: "Count the objects no GC root reaches, by class",
+        flags: &[],
+        objects: Objects::None,
+        columns: UNREACHABLE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SYSTEM_PROPERTIES,
+        category: "Overview",
+        help: "List the system properties of the JVM that wrote the dump",
+        flags: &[],
+        objects: Objects::None,
+        columns: SYSTEM_PROPERTY_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: "biggest_objects",
@@ -378,6 +520,129 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: true,
         rows: dominator_tree,
     },
+    QuerySpec {
+        name: TOP_CONSUMERS,
+        category: "Leaks",
+        help: "List what retains the most: objects, classes, class loaders or packages",
+        flags: CONSUMER_FLAGS,
+        objects: Objects::Optional,
+        columns: TREE_COLUMNS,
+        tree: false,
+        rows: top_consumers,
+    },
+    QuerySpec {
+        name: "find_leaks",
+        category: "Leaks",
+        help: "List the leak suspects: what retains most of the heap and where it piles up",
+        flags: THRESHOLD_FLAGS,
+        objects: Objects::None,
+        columns: LEAK_COLUMNS,
+        tree: false,
+        rows: find_leaks,
+    },
+    QuerySpec {
+        name: "reference_leak",
+        category: "Leaks",
+        help:
+            "List references whose referent they keep alive themselves, so that it is never cleared",
+        flags: SET_FLAGS,
+        objects: Objects::Required,
+        columns: reference_leak::COLUMNS,
+        tree: true,
+        rows: reference_leaks,
+    },
+    QuerySpec {
+        name: "component_report",
+        category: "Leaks",
+        help: "Say what a set of objects keeps alive and whether it wastes it",
+        flags: SET_FLAGS,
+        objects: Objects::Required,
+        columns: component_report::COLUMNS,
+        tree: true,
+        rows: component_report,
+    },
+    QuerySpec {
+        name: "component_report_top",
+        category: "Leaks",
+        help: "Report on the component of each class loader that retains much of the heap",
+        flags: TOP_COMPONENT_FLAGS,
+        objects: Objects::None,
+        columns: component_report::COLUMNS,
+        tree: true,
+        rows: component_report_top,
+    },
+    QuerySpec {
+        name: "big_drops_in_dominator_tree",
+        category: "Leaks",
+        help: "List where a large structure splits into many small parts",
+        flags: SKIP_FLAGS,
+        objects: Objects::None,
+        columns: DROP_COLUMNS,
+        tree: true,
+        rows: big_drops,
+    },
+    QuerySpec {
+        name: THREAD_OVERVIEW,
+        category: "Threads",
+        help: "List the threads with their stacks, and what each frame holds",
+        flags: &[],
+        objects: Objects::Optional,
+        columns: THREAD_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: THREAD_DETAILS,
+        category: "Threads",
+        help: "Say what each of some threads is and where it was",
+        flags: &[],
+        objects: Objects::Required,
+        columns: THREAD_DETAIL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: THREAD_STACK,
+        category: "Threads",
+        help: "Write the stack of each of some threads",
+        flags: &[],
+        objects: Objects::Required,
+        columns: THREAD_STACK_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: CLASS_LOADER_EXPLORER,
+        category: "Class Loaders",
+        help: "List the class loaders, what each defined and how they are related",
+        flags: LOADER_FLAGS,
+        objects: Objects::Optional,
+        columns: LOADER_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+];
+
+const DROP_COLUMNS: &[Column] = &[
+    column("accumulation_point", ColumnKind::Address, false),
+    column("accumulation_class", ColumnKind::Text, false),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("children", ColumnKind::Count, true),
+    column("dominator", ColumnKind::Address, false),
+    column("dominator_class", ColumnKind::Text, false),
+    column("dominator_retained_size", ColumnKind::Bytes, false),
+];
+
+const LEAK_COLUMNS: &[Column] = &[
+    column("suspect", ColumnKind::Text, false),
+    column("address", ColumnKind::Address, false),
+    column("objects", ColumnKind::Count, true),
+    column("retained_size", ColumnKind::Bytes, true),
+    column("retained_share", ColumnKind::Share, false),
+    column("accumulation_point", ColumnKind::Address, false),
+    column("accumulation_class", ColumnKind::Text, false),
+    column("accumulation_retained_size", ColumnKind::Bytes, false),
+    column("accumulation_share", ColumnKind::Share, false),
 ];
 
 const DOMINATOR_TREE: &str = "dominator_tree";
@@ -392,21 +657,21 @@ const ROOT: &str = "<ROOT>";
 
 const IMMEDIATE_FLAGS: &[FlagSpec] = &[FlagSpec {
     name: SKIP,
-    value: Some(SKIPPED_BY_DEFAULT),
+    value: FlagValue::Text(SKIPPED_BY_DEFAULT),
     help: "look past dominators whose class matches this pattern; empty skips none",
 }];
 
 const PATH_FLAGS: &[FlagSpec] = &[
     FlagSpec {
         name: EXCLUDES,
-        value: Some(paths::DEFAULT_EXCLUDES),
+        value: FlagValue::Text(paths::DEFAULT_EXCLUDES),
         help: "references not to follow, as class:field,field; a class stands for its \
                subclasses too, and without fields for all of its references; empty \
                leaves out none",
     },
     FlagSpec {
         name: NUMBER_OF_PATHS,
-        value: Some("30"),
+        value: FlagValue::Text("30"),
         help: "how many paths to find at most, shortest first",
     },
 ];
@@ -430,17 +695,17 @@ const IMMEDIATE_COLUMNS: &[Column] = &[
 const DOMINATOR_FLAGS: &[FlagSpec] = &[
     FlagSpec {
         name: BY_CLASS,
-        value: None,
+        value: FlagValue::Switch,
         help: "group the objects by class, and what they dominate likewise",
     },
     FlagSpec {
         name: BY_CLASS_LOADER,
-        value: None,
+        value: FlagValue::Switch,
         help: "class loaders, then their classes, then the objects",
     },
     FlagSpec {
         name: BY_PACKAGE,
-        value: None,
+        value: FlagValue::Switch,
         help: "packages, then their classes, then the objects",
     },
 ];
@@ -497,18 +762,29 @@ impl ObjectSet {
 /// What a row stands for. A group's members are found only when asked for.
 #[derive(Debug, Clone)]
 pub(super) enum RowOf {
+    /// An object a stack frame holds, or one it references: it opens to what
+    /// it references.
+    Local(u32),
     Object(u32),
     /// A fact or field of `object_info`, and the object it names.
     Value(Option<u32>),
     /// A row of `object_info` that opens to more of them.
-    Section(Section),
+    Heading(Heading),
     Class(ClassId),
     Group(Arc<Group>),
+    Section(Arc<Section>),
+    /// An object with its rows already found.
+    Node(u32, Arc<Vec<Row>>),
+    /// Objects at one place of merged paths; the places under it are found
+    /// when asked for, so a long path is no deep structure.
+    Paths(Arc<Merged>, Arc<Vec<u32>>),
     Members(Arc<Members>),
     Dominators(Arc<Dominators>),
     Keepers(Arc<Keepers>),
     /// A place in the paths to GC roots.
     Path(Arc<PathTree>, usize),
+    /// A class loader, by its place among them all.
+    Loader(Arc<Explorer>, usize),
 }
 
 /// A row of `immediate_dominators`: dominators of one class and the members of
@@ -556,8 +832,9 @@ impl Dominators {
     }
 }
 
+/// A row of `object_info` that opens to more of them.
 #[derive(Debug, Clone)]
-pub(super) enum Section {
+pub(super) enum Heading {
     Rows(Arc<Vec<Row>>),
     /// The elements of the array with this number, and how many it has.
     Elements(u32, usize),
@@ -572,6 +849,15 @@ pub(super) struct Members {
     /// The rows under it are the objects that reference these.
     inbound: bool,
     above: Option<Arc<Members>>,
+}
+
+/// A row that stands for objects found when it was made.
+#[derive(Debug)]
+pub(super) struct Section {
+    pub what: String,
+    pub set: ObjectSet,
+    /// The rows under it in a tree.
+    pub rows: Vec<Row>,
 }
 
 /// A row of a grouped histogram with rows under it.
@@ -600,12 +886,17 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
                 rows.extend(&group.rows);
             }
             RowOf::Object(_)
+            | RowOf::Value(_)
+            | RowOf::Heading(_)
+            | RowOf::Section(_)
+            | RowOf::Node(..)
+            | RowOf::Paths(..)
             | RowOf::Members(_)
+            | RowOf::Loader(..)
+            | RowOf::Local(_)
             | RowOf::Dominators(_)
             | RowOf::Keepers(_)
-            | RowOf::Path(..)
-            | RowOf::Value(_)
-            | RowOf::Section(_) => {}
+            | RowOf::Path(..) => {}
         }
     }
     classes
@@ -687,22 +978,27 @@ impl Row {
     /// The one object or class the row stands for, if it stands for one.
     pub fn subject(&self, snapshot: &impl Snapshot) -> Option<ObjectId> {
         let address = |number: u32| snapshot.object_ids().0[number as usize];
+        let only = |numbers: &[u32]| match *numbers {
+            [number] => Some(address(number)),
+            _ => None,
+        };
         match &self.of {
-            &RowOf::Object(number) | &RowOf::Value(Some(number)) => Some(address(number)),
+            &RowOf::Object(number)
+            | &RowOf::Node(number, _)
+            | &RowOf::Local(number)
+            | &RowOf::Value(Some(number)) => Some(address(number)),
             &RowOf::Class(class) => snapshot.number_of(class).map(|_| class),
-            RowOf::Members(members) => match members.numbers[..] {
-                [number] => Some(address(number)),
-                _ => None,
-            },
+            RowOf::Members(members) => only(&members.numbers),
+            RowOf::Section(section) => only(&section.set.0),
+            RowOf::Paths(_, nodes) => only(nodes),
+            RowOf::Loader(explorer, at) => explorer.object(*at).map(address),
             RowOf::Dominators(group) => match &group.under {
-                Under::ByClass(own) | Under::Objects(own) if own.len() == 1 => {
-                    Some(address(own[0]))
-                }
-                _ => None,
+                Under::ByClass(own) | Under::Objects(own) => only(own),
+                Under::Groups(_) => None,
             },
             RowOf::Keepers(row) => row.class.filter(|&id| snapshot.number_of(id).is_some()),
             RowOf::Path(tree, at) => Some(address(tree.nodes[*at].number)),
-            RowOf::Group(_) | RowOf::Section(_) | RowOf::Value(None) => None,
+            RowOf::Group(_) | RowOf::Heading(_) | RowOf::Value(None) => None,
         }
     }
 }
@@ -1236,10 +1532,7 @@ impl QueryTable {
             Body::Made(rows) => Cow::Borrowed(&rows[at]),
             Body::Objects(objects) => {
                 let number = objects[at];
-                let source = Source {
-                    snapshot,
-                    dominator,
-                };
+                let source = Source::new(snapshot, dominator);
                 Cow::Owned(source.row_under(self.columns, number))
             }
             &Body::Elements(number, _) => Cow::Owned(inspect::element_row(snapshot, number, at)),
@@ -1340,10 +1633,7 @@ impl QueryTable {
         dominator: &DominatorTree,
     ) -> Result<(), String> {
         let ordering = Ordered::parse(self.columns, arrange)?;
-        let source = Source {
-            snapshot,
-            dominator,
-        };
+        let source = Source::new(snapshot, dominator);
         // Sorting or filtering the elements of an array needs them all.
         if let Body::Elements(number, length) = self.body {
             if !ordering.is_none() {
@@ -1376,10 +1666,7 @@ impl QueryTable {
         dominator: &DominatorTree,
     ) -> Result<Vec<u32>, String> {
         let ordering = Ordered::parse(self.columns, arrange)?;
-        let source = Source {
-            snapshot,
-            dominator,
-        };
+        let source = Source::new(snapshot, dominator);
         let places = (0..self.len() as u32).take_while(|_| !stop_asked());
         let of_made = |places: &mut dyn Iterator<Item = u32>, rows: &[Row]| {
             let mut order: Vec<u32> = places
@@ -1455,10 +1742,7 @@ impl QueryTable {
         snapshot: &impl Snapshot,
         dominator: &DominatorTree,
     ) -> Result<Vec<Retained>, String> {
-        let source = Source {
-            snapshot,
-            dominator,
-        };
+        let source = Source::new(snapshot, dominator);
         let row = |at: usize| {
             self.made()
                 .get(at)
@@ -1537,10 +1821,7 @@ impl QueryTable {
         if !self.tree {
             return Err("this result is not a tree".to_string());
         }
-        let source = Source {
-            snapshot,
-            dominator,
-        };
+        let source = Source::new(snapshot, dominator);
         if let (Some(walk), &RowOf::Object(parent)) = (self.walk, &row.of) {
             let mut level = QueryTable::new(
                 self.query,
@@ -1555,7 +1836,7 @@ impl QueryTable {
             });
             return Ok(level);
         }
-        if let RowOf::Section(Section::Elements(number, length)) = row.of {
+        if let RowOf::Heading(Heading::Elements(number, length)) = row.of {
             return Ok(QueryTable::new(
                 self.query,
                 self.columns,
@@ -1593,8 +1874,8 @@ impl QueryTable {
             return Ok(level);
         }
         let rows = match &row.of {
-            RowOf::Section(Section::Rows(rows)) => rows.to_vec(),
-            RowOf::Section(Section::Elements(..)) | RowOf::Value(_) => Vec::new(),
+            RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
+            RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
                 return Ok(objects(source.dominated(parent).collect(), Some(parent)));
             }
@@ -1607,11 +1888,24 @@ impl QueryTable {
                 }
             },
             RowOf::Group(group) => group.rows.clone(),
+            RowOf::Node(_, rows) => rows.to_vec(),
+            RowOf::Section(section) => section.rows.clone(),
+            RowOf::Paths(merged, nodes) => {
+                let rows = merged.rows_under(snapshot, merged, nodes);
+                if self.columns == component_report::COLUMNS {
+                    let rows = rows.into_iter();
+                    rows.map(component_report::from_reference_leak).collect()
+                } else {
+                    rows
+                }
+            }
             RowOf::Members(above) => {
                 let set = referenced_by_any(snapshot, &above.numbers, above.inbound);
                 source.by_class(&set, above.inbound, Some(above))
             }
             RowOf::Class(_) | RowOf::Keepers(_) | RowOf::Path(..) => Vec::new(),
+            RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
+            &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
         Ok(QueryTable::new(
             self.query,
@@ -1644,8 +1938,13 @@ impl QueryTable {
                 Under::Objects(own) => !own.is_empty(),
                 Under::Groups(rows) => !rows.is_empty(),
             },
-            RowOf::Section(Section::Rows(rows)) => !rows.is_empty(),
-            &RowOf::Section(Section::Elements(_, length)) => length > 0,
+            &RowOf::Local(number) => links::any(snapshot, number, false),
+            RowOf::Node(_, rows) => !rows.is_empty(),
+            RowOf::Section(section) => !section.rows.is_empty(),
+            RowOf::Paths(merged, nodes) => merged.has_rows_under(nodes),
+            RowOf::Loader(explorer, at) => explorer.has_rows_under(*at),
+            RowOf::Heading(Heading::Rows(rows)) => !rows.is_empty(),
+            &RowOf::Heading(Heading::Elements(_, length)) => length > 0,
             RowOf::Members(members) => members.numbers.iter().any(|&number| {
                 if members.inbound {
                     snapshot.incoming_numbers(number).next().is_some()
@@ -1691,6 +1990,11 @@ impl QueryTable {
             }
             RowOf::Group(group) => (group.what.clone(), None),
             RowOf::Dominators(group) => (group.what.clone(), None),
+            RowOf::Section(section) => (section.what.clone(), None),
+            RowOf::Paths(..) => (
+                "objects on the paths to the leaking referents".to_string(),
+                None,
+            ),
             RowOf::Members(members) => {
                 let name = |of: &Members| snapshot.class_name(of.class).unwrap_or(UNKNOWN);
                 let mut what = format!("instances of {}", name(members));
@@ -1704,10 +2008,18 @@ impl QueryTable {
                 }
                 (what, None)
             }
-            RowOf::Value(None) | RowOf::Section(_) => ("no object".to_string(), None),
-            RowOf::Object(_) | RowOf::Value(Some(_)) | RowOf::Path(..) => {
+            RowOf::Value(None) | RowOf::Heading(_) => ("no object".to_string(), None),
+            RowOf::Loader(explorer, at) => (explorer.label(*at).to_string(), None),
+            RowOf::Object(_)
+            | RowOf::Node(..)
+            | RowOf::Local(_)
+            | RowOf::Value(Some(_))
+            | RowOf::Path(..) => {
                 let at = match &row.of {
-                    &RowOf::Object(at) | &RowOf::Value(Some(at)) => at,
+                    &RowOf::Object(at)
+                    | &RowOf::Node(at, _)
+                    | &RowOf::Local(at)
+                    | &RowOf::Value(Some(at)) => at,
                     RowOf::Path(tree, node) => tree.nodes[*node].number,
                     _ => unreachable!("matched above"),
                 };
@@ -1800,10 +2112,16 @@ impl QueryTable {
         let (mut numbers, mut classes) = (Vec::new(), HashSet::new());
         for row in rows {
             match &row.of {
-                &RowOf::Object(number) | &RowOf::Value(Some(number)) => numbers.push(number),
-                RowOf::Value(None) | RowOf::Section(_) => {}
-                RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
+                &RowOf::Object(number)
+                | &RowOf::Node(number, _)
+                | &RowOf::Local(number)
+                | &RowOf::Value(Some(number)) => numbers.push(number),
+                RowOf::Value(None) | RowOf::Heading(_) => {}
                 RowOf::Members(members) => numbers.extend(&members.numbers),
+                RowOf::Section(section) => numbers.extend(&section.set.0),
+                RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
+                RowOf::Loader(explorer, at) => numbers.extend(explorer.object(*at)),
+                RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
                 RowOf::Dominators(group) => group.add_to(&mut numbers),
                 RowOf::Keepers(keepers) => numbers.extend(&keepers.dominators),
                 _ => classes.extend(classes_under(row)),
@@ -1841,10 +2159,7 @@ fn select_from(name: &str) -> Option<String> {
 
 /// `list_objects` of a set already at hand, such as the one a row stands for.
 fn list_set(set: ObjectSet, snapshot: &impl Snapshot, dominator: &DominatorTree) -> QueryTable {
-    let source = Source {
-        snapshot,
-        dominator,
-    };
+    let source = Source::new(snapshot, dominator);
     let body = source.list_objects(&set);
     let mut table = QueryTable::new("list_objects", LIST_COLUMNS, true, body, Some(set));
     table.walk = Some(Walk {
@@ -1939,28 +2254,56 @@ pub fn run_query_on(
 
     let mut flags = HashSet::new();
     let mut values = Vec::new();
-    let mut skip = SKIPPED_BY_DEFAULT;
+    let mut skipped = SKIPPED_BY_DEFAULT;
     let mut excludes = Vec::new();
     let mut wanted = None;
+    let mut threshold = None;
+    let mut skip = None;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.strip_prefix('-') {
             Some(flag) => {
+                let (flag, number) = match flag.split_once('=') {
+                    Some((flag, number)) => (flag, Some(number)),
+                    None => (flag, None),
+                };
                 let spec = query
                     .flags
                     .iter()
                     .find(|spec| spec.name == flag)
                     .ok_or_else(|| format!("query '{name}' has no argument '{flag}'"))?;
-                if spec.value.is_none() {
-                    flags.insert(flag);
-                } else {
-                    let value = arguments
-                        .next()
-                        .ok_or_else(|| format!("-{flag} needs a value"))?;
-                    match spec.name {
-                        SKIP => skip = value,
-                        EXCLUDES => excludes.push(value.as_str()),
-                        _ => wanted = Some(value.as_str()),
+                match (spec.value, number) {
+                    (FlagValue::Switch, None) => {
+                        flags.insert(flag);
+                    }
+                    (FlagValue::Switch, Some(_)) => return Err(format!("-{flag} takes no value")),
+                    (FlagValue::Number, Some(number)) => {
+                        let percent = number.parse().ok().filter(|p| (1..=100).contains(p));
+                        threshold = Some(percent.ok_or_else(|| {
+                            format!("-{flag} takes a whole number from 1 to 100, not '{number}'")
+                        })?);
+                    }
+                    (FlagValue::Number, None) => {
+                        return Err(format!("-{flag} takes a number: -{flag}=N"));
+                    }
+                    (FlagValue::Pattern, Some(pattern)) => {
+                        skip = Some(class_name_regex(pattern)?);
+                    }
+                    (FlagValue::Pattern, None) => {
+                        return Err(format!("-{flag} takes a pattern: -{flag}=TEXT"));
+                    }
+                    (FlagValue::Text(_), None) => {
+                        let value = arguments
+                            .next()
+                            .ok_or_else(|| format!("-{flag} needs a value"))?;
+                        match spec.name {
+                            SKIP => skipped = value,
+                            EXCLUDES => excludes.push(value.as_str()),
+                            _ => wanted = Some(value.as_str()),
+                        }
+                    }
+                    (FlagValue::Text(_), Some(_)) => {
+                        return Err(format!("-{flag} takes its value as the next argument"));
                     }
                 }
             }
@@ -2001,8 +2344,8 @@ pub fn run_query_on(
     if query.objects == Objects::One && input.as_ref().is_some_and(|set| set.0.len() != 1) {
         return Err(format!("query '{name}' needs exactly one object"));
     }
-    let skip = (query.name == IMMEDIATE_DOMINATORS)
-        .then(|| class_name_regex(skip))
+    let keeper_skip = (query.name == IMMEDIATE_DOMINATORS)
+        .then(|| class_name_regex(skipped))
         .transpose()?;
     let path_options = (query.name == PATH2GC)
         .then(|| path_options(&excludes, wanted))
@@ -2010,18 +2353,52 @@ pub fn run_query_on(
     let source = Source {
         snapshot,
         dominator,
+        threshold,
+        skip,
+        part: groupings.first().copied(),
     };
     let shows_tree = matches!(query.name, DOMINATOR_TREE | SHOW_DOMINATOR_TREE);
     let mut columns = query.columns;
-    let mut body = (query.rows)(&source, input.as_ref());
+    if query.name == TOP_CONSUMERS {
+        columns = match source.part {
+            Some(BY_PACKAGE) => PACKAGE_COLUMNS,
+            Some(_) => CONSUMER_GROUP_COLUMNS,
+            None => columns,
+        };
+    }
+    let mut body = match query.name {
+        UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
+        SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
+        THREAD_OVERVIEW => Body::Made(threads::thread_overview(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )?),
+        THREAD_DETAILS | THREAD_STACK => {
+            // These take objects, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            let set = input.as_ref().unwrap_or(&none);
+            let names: Vec<&str> = THREAD_COLUMNS.iter().map(|column| column.name).collect();
+            Body::Made(if name.as_str() == THREAD_STACK {
+                threads::thread_stack(snapshot, set)?
+            } else {
+                threads::thread_details(snapshot, dominator, set, &names)?
+            })
+        }
+        CLASS_LOADER_EXPLORER => Body::Made(loaders::class_loader_explorer(
+            snapshot,
+            input.as_ref(),
+            flags.contains(TREE),
+        )?),
+        _ => (query.rows)(&source, input.as_ref()),
+    };
+    // A set says which loaders to list; each row's classes stay whole.
+    let input = input.filter(|_| query.name != CLASS_LOADER_EXPLORER);
     // Only a histogram takes these flags, and its rows are made.
     if let Body::Made(rows) = &mut body {
         if flags.contains(MIN_RETAINED_SIZE) {
             columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
             source.add_min_retained_sizes(rows, input.as_ref());
-        }
-        if let (Some(&grouping), false) = (groupings.first(), shows_tree) {
-            *rows = source.group(std::mem::take(rows), grouping);
         }
     }
     let mut dominated = None;
@@ -2044,7 +2421,7 @@ pub fn run_query_on(
     if let (CLASS_REFERENCES, Some(set)) = (query.name, &input) {
         body = Body::Made(source.by_class(set, flags.contains(INBOUND), None));
     }
-    if let (Some(skip), Some(set)) = (&skip, &input) {
+    if let (Some(skip), Some(set)) = (&keeper_skip, &input) {
         body = Body::Made(source.keepers(set, skip));
     }
     let mut found = None;
@@ -2054,7 +2431,18 @@ pub fn run_query_on(
         body = Body::Made(vec![source.path_row(&tree, 0)]);
         found = Some(tree.found);
     }
-    let tree = query.tree || !groupings.is_empty();
+    // `top_consumers` makes its groups itself; only its packages are a tree.
+    // A dominator tree is grouped above.
+    let tree = if query.name == TOP_CONSUMERS {
+        source.part == Some(BY_PACKAGE)
+    } else if let (Some(&grouping), false, Body::Made(rows)) =
+        (groupings.first(), shows_tree, &mut body)
+    {
+        *rows = source.group(std::mem::take(rows), grouping);
+        true
+    } else {
+        query.tree || !groupings.is_empty()
+    };
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
     table.dominated = dominated;
     table.paths = found;
@@ -2262,6 +2650,12 @@ fn add_instances(snapshot: &impl Snapshot, classes: &HashSet<ClassId>, numbers: 
 trait Rows {
     fn histogram(&self, input: Option<&ObjectSet>) -> Vec<Row>;
     fn list_objects(&self, input: &ObjectSet) -> Body;
+    fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row>;
+    fn find_leaks(&self) -> Vec<Row>;
+    fn big_drops(&self) -> Vec<Row>;
+    fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row>;
+    fn component_report(&self, input: &ObjectSet) -> Vec<Row>;
+    fn component_report_top(&self) -> Vec<Row>;
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
     fn object_info(&self, input: Option<&ObjectSet>) -> Body;
@@ -2270,6 +2664,12 @@ trait Rows {
 struct Source<'a, S> {
     snapshot: &'a S,
     dominator: &'a DominatorTree,
+    /// `-threshold`, if given.
+    threshold: Option<u32>,
+    /// `-skip`, if given.
+    skip: Option<Regex>,
+    /// The grouping flag, if one is given.
+    part: Option<&'a str>,
 }
 
 fn histogram(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
@@ -2284,6 +2684,11 @@ fn object_info(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
     rows.object_info(set)
 }
 
+/// The rows are made by [`run_query_on`], which can say why there are none.
+fn made_by_the_caller(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(Vec::new())
+}
+
 /// The rows are made by [`run_query_on`], which knows the direction.
 fn class_references(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(Vec::new())
@@ -2294,12 +2699,48 @@ fn dominator_tree(_: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(Vec::new())
 }
 
+fn top_consumers(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    Body::Made(source.top_consumers(input))
+}
+
+fn find_leaks(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.find_leaks())
+}
+
+fn big_drops(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.big_drops())
+}
+
+fn reference_leaks(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    Body::Made(input.map_or_else(Vec::new, |set| source.reference_leaks(set)))
+}
+
+fn component_report(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
+    Body::Made(input.map_or_else(Vec::new, |set| source.component_report(set)))
+}
+
+fn component_report_top(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
+    Body::Made(source.component_report_top())
+}
+
 fn heap_dump_overview(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(source.heap_dump_overview())
 }
 
 fn biggest_objects(source: &dyn Rows, _: Option<&ObjectSet>) -> Body {
     Body::Made(source.biggest_objects())
+}
+
+/// What the class loader at `id` is called: 0 is the bootstrap loader.
+pub(super) fn loader_name(snapshot: &impl Snapshot, id: u64) -> String {
+    match snapshot.number_of(id).filter(|_| id != 0) {
+        Some(number) => {
+            let class = snapshot.class_name(snapshot.class_of(number));
+            format!("{} @ 0x{id:08X}", class.unwrap_or("<unknown>"))
+        }
+        None if id == 0 => BOOTSTRAP.to_string(),
+        None => format!("<unknown> @ 0x{id:08X}"),
+    }
 }
 
 /// The objects that any of `numbers` references, or that reference any.
@@ -2354,7 +2795,18 @@ impl ClassNames {
     }
 }
 
-impl<S: Snapshot> Source<'_, S> {
+impl<'a, S: Snapshot> Source<'a, S> {
+    /// For a query without arguments, or to make more rows of a table.
+    fn new(snapshot: &'a S, dominator: &'a DominatorTree) -> Self {
+        Self {
+            snapshot,
+            dominator,
+            threshold: None,
+            skip: None,
+            part: None,
+        }
+    }
+
     /// `set` as one row of `class_references` for each class, under `above`.
     fn by_class(&self, set: &ObjectSet, inbound: bool, above: Option<&Arc<Members>>) -> Vec<Row> {
         let mut numbers: HashMap<ClassId, Vec<u32>> = HashMap::new();
@@ -2604,7 +3056,7 @@ impl<S: Snapshot> Source<'_, S> {
         let mut rows: Vec<Row> = loaders
             .into_iter()
             .map(|(id, classes)| {
-                let name = self.loader_name(id);
+                let name = loader_name(self.snapshot, id);
                 let what = format!("instances of the classes defined by {name}");
                 let mut row = group_row(name, what, None, classes);
                 if let RowOf::Group(group) = &mut row.of {
@@ -2689,17 +3141,6 @@ impl<S: Snapshot> Source<'_, S> {
         }
         largest_first(&mut top);
         top
-    }
-
-    fn loader_name(&self, id: u64) -> String {
-        match self.snapshot.number_of(id).filter(|_| id != 0) {
-            Some(number) => {
-                let class = self.snapshot.class_name(self.snapshot.class_of(number));
-                format!("{} @ 0x{id:08X}", class.unwrap_or(UNKNOWN))
-            }
-            None if id == 0 => BOOTSTRAP.to_string(),
-            None => format!("<unknown> @ 0x{id:08X}"),
-        }
     }
 
     /// The row of one object under `columns`: a list's, or a dominator tree's.
@@ -2888,7 +3329,7 @@ impl<S: Snapshot> Source<'_, S> {
         let mut rows: Vec<Row> = loaders
             .into_iter()
             .map(|(id, own)| {
-                let loader = self.loader_name(id);
+                let loader = loader_name(self.snapshot, id);
                 let mut classes: Vec<Row> = self
                     .of_each_class(own.into_iter())
                     .into_iter()
@@ -3001,6 +3442,60 @@ impl<S: Snapshot> Rows for Source<'_, S> {
         Body::Objects(set.0.clone())
     }
 
+    fn top_consumers(&self, input: Option<&ObjectSet>) -> Vec<Row> {
+        let percent = self.threshold.unwrap_or(consumers::THRESHOLD);
+        let found = Consumers::new(self.snapshot, self.dominator, input, percent);
+        match self.part {
+            Some(BY_CLASS) => found.by_class(),
+            Some(BY_CLASS_LOADER) => found.by_class_loader(),
+            Some(BY_PACKAGE) => found.by_package(),
+            _ => {
+                let ids = self.snapshot.object_ids().0;
+                found
+                    .objects()
+                    .map(|number| {
+                        let mut row = self.object_row(number, ids[number as usize]);
+                        let retained = found.retained(number);
+                        row.cells.push(CellValue::Share(retained, found.total));
+                        row
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn find_leaks(&self) -> Vec<Row> {
+        let percent = self.threshold.unwrap_or(leaks::FIND_LEAKS_THRESHOLD);
+        leaks::table(self.snapshot, self.dominator, percent)
+    }
+
+    fn big_drops(&self) -> Vec<Row> {
+        // The default pattern is a valid one.
+        let default = || class_name_regex(leaks::SKIP_PATTERN).ok();
+        match self.skip.clone().or_else(default) {
+            Some(skip) => leaks::big_drops(self.snapshot, self.dominator, &skip),
+            None => Vec::new(),
+        }
+    }
+
+    fn reference_leaks(&self, input: &ObjectSet) -> Vec<Row> {
+        reference_leak::table(
+            self.snapshot,
+            self.dominator,
+            input,
+            reference_leak::MAX_PATHS,
+        )
+    }
+
+    fn component_report(&self, input: &ObjectSet) -> Vec<Row> {
+        Report::new(self.snapshot, self.dominator).sections(input)
+    }
+
+    fn component_report_top(&self) -> Vec<Row> {
+        let percent = self.threshold.unwrap_or(consumers::THRESHOLD);
+        component_report::top_components(self.snapshot, self.dominator, percent)
+    }
+
     fn heap_dump_overview(&self) -> Vec<Row> {
         vec![plain_row("the whole heap", overview::facts(self.snapshot))]
     }
@@ -3099,14 +3594,30 @@ mod tests {
     }
 
     #[test]
+    fn a_number_argument_must_be_a_whole_percent() {
+        let graph = crate::hprof::ObjectGraph::new(8);
+        let dominator = crate::graph::build_dominator_tree(&graph);
+        let run = |argument: &str| {
+            let command = ["find_leaks".to_string(), argument.to_string()];
+            run_query(&command, &graph, &dominator).map(|table| table.len())
+        };
+        assert_eq!(run("-threshold=100"), Ok(0));
+        for bad in [
+            "-threshold",
+            "-threshold=0",
+            "-threshold=101",
+            "-threshold=2.5",
+        ] {
+            assert!(run(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_row_says_when_its_objects_were_in_a_row_of_its_class_above() {
         let graph =
             crate::hprof::parse_hprof(&crate::hprof::test_fixtures::build_graph_fixture()).unwrap();
         let dominator = crate::build_dominator_tree(&graph);
-        let source = Source {
-            snapshot: &graph,
-            dominator: &dominator,
-        };
+        let source = Source::new(&graph, &dominator);
         let count = graph.object_ids().0.len() as u32;
         let class = Snapshot::class_of(&graph, 0);
         let other = (1..count)

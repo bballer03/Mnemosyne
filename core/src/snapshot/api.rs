@@ -67,6 +67,8 @@ pub trait Snapshot: Sync {
     /// What `id` references, its class first, each once. References to
     /// addresses that have no object are left out.
     fn outbounds(&self, id: ObjectId) -> Vec<ObjectId>;
+    /// [`Self::inbounds`] by object number, without a copy.
+    fn inbound_numbers(&self, number: u32) -> &[u32];
     /// The objects that reference `id`, each once, in address order.
     fn inbounds(&self, id: ObjectId) -> Vec<ObjectId>;
     /// Whether the dump can still be read. Field values and array contents are
@@ -191,6 +193,10 @@ impl Snapshot for ObjectGraph {
 
     fn outbounds(&self, id: ObjectId) -> Vec<ObjectId> {
         ObjectGraph::outbounds(self, id)
+    }
+
+    fn inbound_numbers(&self, number: u32) -> &[u32] {
+        self.objects.inbound(number as usize)
     }
 
     fn inbounds(&self, id: ObjectId) -> Vec<ObjectId> {

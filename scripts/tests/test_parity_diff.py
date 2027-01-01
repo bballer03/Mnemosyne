@@ -31,6 +31,22 @@ class ParityDiffTest(unittest.TestCase):
     def setUp(self):
         self.mat = diff.parse_histogram(MAT_CSV)
 
+    def test_mat_starts_with_a_java_that_is_new_enough(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, version in [("old", "17.0.15"), ("new", "21.0.1")]:
+                java = Path(folder, name, "bin/java")
+                java.parent.mkdir(parents=True)
+                java.write_text(f"#!/bin/sh\necho 'openjdk version \"{version}\"' >&2\n")
+                java.chmod(0o755)
+            for first, added in [("old", f"{folder}/new/bin:"), ("new", None)]:
+                path = f"{folder}/{first}/bin:/usr/bin:/bin"
+                diff.mat_env.cache_clear()
+                with mock.patch.object(diff, "JVMS", Path(folder)), \
+                        mock.patch.dict("os.environ", PATH=path):
+                    env = diff.mat_env()
+                self.assertEqual(env and env["PATH"], added and added + path)
+            diff.mat_env.cache_clear()
+
     def test_equal_tables_report_nothing(self):
         report = ours([("byte[]", 2, 48, 48), ("java.lang.String", 1, 24, 72)])
         self.assertEqual(diff.diff_histogram(self.mat, report), [])

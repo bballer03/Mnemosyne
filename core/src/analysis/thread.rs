@@ -460,6 +460,7 @@ mod tests {
             StackFrame {
                 frame_id: 1000,
                 method_name: String::from("run"),
+                signature: String::new(),
                 class_name: String::from("com.example.WorkerThread"),
                 source_file: Some(String::from("WorkerThread.java")),
                 line_number: 123,
@@ -470,6 +471,7 @@ mod tests {
             StackFrame {
                 frame_id: 1001,
                 method_name: String::from("mainLoop"),
+                signature: String::new(),
                 class_name: String::from("com.example.WorkerThread"),
                 source_file: None,
                 line_number: -1,

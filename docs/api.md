@@ -95,7 +95,8 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
+- `html_report`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +562,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -572,13 +573,15 @@ each tool's category, columns and parameters.
 ```
 
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
-selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview` or
-`run_biggest_objects`, required for
-`run_list_objects` and `run_show_retained_set`); the query's flags as booleans
+selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview`,
+`run_biggest_objects`, `run_find_leaks`, `run_component_report_top` or `run_big_drops_in_dominator_tree`, required for
+`run_list_objects`, `run_reference_leak`, `run_component_report` and `run_show_retained_set`); the query's flags as booleans
 (`retained` takes the objects' retained set; `min_retained_size` adds that
-column to a histogram: the size each row retains at least); `row` (list the objects that
+column to a histogram: the size each row retains at least; `run_top_consumers`
+takes one of `by_class`, `by_class_loader` and `by_package`, and `threshold`, a
+whole percent, default 1); `row` (list the objects that
 row N of the result stands for); `sort` and `filter` (below); `offset`
-(default 0) and `limit` (default 100, at most 100000; read more with `offset`); `expand` (trees only, that is `run_dominator_tree` and a grouped histogram: show the level under a row, one row
+(default 0) and `limit` (default 100, at most 100000; read more with `offset`); `expand` (trees only, that is `run_dominator_tree`, a grouped histogram and `run_top_consumers` with `by_package`: show the level under a row, one row
 number per level, such as `[2, 1]`); `snapshot`; `keep_unreachable`. An unknown
 parameter is an error.
 
@@ -611,6 +614,48 @@ loader, the loader without an object is `<bootstrap>`. By package, a package's
 rows are its packages and classes, and a class without a package is at the top.
 `min_retained_size` is not available with them.
 
+`run_find_leaks` lists the leak suspects, largest first: each object at the top
+of the dominator tree that retains more than `threshold` percent of the heap (a
+whole number from 1 to 100, default 20), and each class whose other top-level
+objects together do. `accumulation_point` is where the retained memory piles up;
+where there is none it and its sizes are empty. A row stands for the suspect's
+objects. On the command line the argument is `-threshold=N` after the query name.
+
+`run_reference_leak` takes references (`objects`, such as
+`java.util.WeakHashMap$Entry`; others are skipped) and is a tree. Its first row
+counts the references checked and the referents found to be kept alive through
+their own reference object. Then come up to five examples, each with a path from
+a GC root through the reference to the referent under it, and the shortest paths
+from the roots to all such referents, merged by class (by object when there is
+one). A reference counts when one of the first 100 shortest paths to its referent
+goes through it, not following the `referent` field of the selected references'
+classes.
+
+`run_component_report` takes the objects of a component (`objects`, such as
+`com\.acme\..*`) and is a tree with one row for each section, its `finding` in
+words and its tables under it (`expand`). The component is the objects and what
+only they keep alive; an object that others hold only by a soft, weak or phantom
+reference or a finalizer still counts. The sections
+are its size, its top consumers, its classes, text held by ten or more arrays
+(every `char[]`, and the `byte[]` of strings), its soft and weak references with
+what only they keep alive and the referents they hold strongly too (a possible
+leak, shown as `run_reference_leak` does, with 10 paths tried), and the objects
+with a finalizer. The sections on empty and sparse collections and arrays say
+`not available`. The retained sizes of references by class are whole, where MAT
+shows a lower bound.
+
+`run_component_report_top` is that report for each class loader whose objects at
+the top of the dominator tree retain `threshold` percent of the heap or more (a
+whole number from 1 to 100, default 1): one row each, with the sections under it.
+
+`run_big_drops_in_dominator_tree` is a tree of the places where a large structure
+splits into many small parts: an object that keeps more than 1% of the heap
+beyond its largest child in the dominator tree. A row's rows are the drops below
+it (`expand`). `dominator` is the first of the object and its dominators whose
+name (`X @ 0x1f` or `class X @ 0x1f`, whole) does not match `skip` (default: the
+JDK's packages); it is empty, and `dominator_class` `<ROOT>`, if all match.
+On the command line the argument is `-skip=PATTERN`.
+
 With `row`, `selection` says what was opened: `objects` (how many), `description`
 (such as `instances of java.lang.String`), `query` and `row` it came from, and
 `oql`, a select of exactly those objects ending in `;` that `objects` accepts.
@@ -626,6 +671,22 @@ as `Selection:` and `OQL:` lines.
 mnemosyne run heap.hprof --filter 'objects=>1000' --sort class histogram
 mnemosyne run heap.hprof --expand 1 histogram -by_package
 ```
+
+## `html_report`
+
+The report of `mnemosyne html-report <heap> <report> -o <file>`, returned as
+text. The server writes no file.
+
+```json
+{ "id": 8, "method": "html_report",
+  "params": { "heap_path": "heap.hprof", "report": "suspects" } }
+```
+
+Params: `heap_path`; `report` (`suspects`, `overview` or `top_components`);
+optional `snapshot` and `keep_unreachable`. Result: `{ "report": ..., "html": ... }`.
+The page is self-contained: it runs no script and loads nothing. Long tables say
+how many rows they leave out, and a section that has no query yet says "not
+available". The CLI's `--json` writes the same data as JSON.
 
 ## `map_to_code`
 
