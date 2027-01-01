@@ -6,8 +6,9 @@
 use super::gzip::DumpReader;
 use super::heaps::{self, HeapCounter};
 use super::object_graph::{
-    field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, GcRoot, GcRootType,
-    LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame, StackTrace,
+    field_types, field_value_size, read_field_value, ClassId, ClassInfo, FieldDescriptor,
+    FieldValue, GcRoot, GcRootType, LoadedClass, ObjectGraph, ObjectId, ObjectKind, StackFrame,
+    StackTrace,
 };
 use super::tags::*;
 use super::values::{self, Values};
@@ -677,28 +678,45 @@ fn parse_class_dump<R: Read>(
     // Static fields
     let sf_count = reader.read_u16::<BigEndian>()?;
     let mut static_references = Vec::new();
-    let mut static_names = Vec::new();
+    let mut statics = Vec::with_capacity(usize::from(sf_count));
     let (mut static_ref_count, mut static_primitive_bytes) = (0, 0);
     for _ in 0..sf_count {
         let name_id = read_id(reader, id_size)?;
         let ty = reader.read_u8()?;
-        // java.lang.StringUTF16 says which byte order its `byte[]` strings use.
-        let is_byte_order = ty == field_types::INT
-            && state.graph.strings.get(&name_id).map(String::as_str) == Some("HI_BYTE_SHIFT");
-        if is_byte_order {
-            static_primitive_bytes += 4;
-            state.graph.utf16_big_endian = reader.read_u32::<BigEndian>()? == 8;
-        } else if ty == field_types::OBJECT {
+        let name = state
+            .graph
+            .strings
+            .get(&name_id)
+            .cloned()
+            .unwrap_or_default();
+        let value = match field_value_size(ty, id_size) {
+            Some(width) => {
+                let mut bytes = [0; 8];
+                let bytes = &mut bytes[..usize::from(width).min(8)];
+                reader.read_exact(bytes)?;
+                read_field_value(bytes, ty, id_size)
+            }
+            None => {
+                skip_field_value(reader, ty, id_size)?;
+                None
+            }
+        };
+        if ty == field_types::OBJECT {
             static_ref_count += 1;
-            let ref_id = read_id(reader, id_size)?;
-            if ref_id != 0 {
-                static_references.push(ref_id);
-                let name = state.graph.strings.get(&name_id);
-                static_names.push(name.cloned().unwrap_or_default());
+            if let Some(FieldValue::ObjectRef(Some(id))) = value {
+                static_references.push(id);
             }
         } else {
             static_primitive_bytes += u64::from(field_value_size(ty, id_size).unwrap_or(0));
-            skip_field_value(reader, ty, id_size)?;
+        }
+        // java.lang.StringUTF16 says which byte order its `byte[]` strings use.
+        if name == "HI_BYTE_SHIFT" {
+            if let Some(FieldValue::Int(shift)) = value {
+                state.graph.utf16_big_endian = shift == 8;
+            }
+        }
+        if let Some(value) = value {
+            statics.push((name, value));
         }
     }
 
@@ -724,7 +742,7 @@ fn parse_class_dump<R: Read>(
         },
     );
 
-    state.graph.static_names.insert(class_obj_id, static_names);
+    state.graph.statics.insert(class_obj_id, statics);
 
     // Also insert a preliminary ClassInfo into the graph so instance parsing
     // can look up instance_size. Names are resolved later.

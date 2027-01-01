@@ -2,6 +2,7 @@ mod component_report;
 mod consumers;
 mod executor;
 mod html_report;
+mod inspect;
 mod leaks;
 mod links;
 mod overview;

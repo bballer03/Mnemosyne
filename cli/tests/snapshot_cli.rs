@@ -723,7 +723,8 @@ fn explicit_snapshot_schema_mismatch_returns_exit_11() {
         .windows(key.len())
         .position(|window| window == key)
         .unwrap();
-    bytes[at + key.len()] = b'9';
+    let digit = &mut bytes[at + key.len()];
+    *digit = if *digit == b'1' { b'2' } else { b'1' };
     std::fs::write(&snapshot_file, bytes).unwrap();
 
     let (mut cmd, _s2) = cli_command();

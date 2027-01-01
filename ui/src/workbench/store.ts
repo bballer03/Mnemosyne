@@ -85,7 +85,7 @@ type WorkbenchState = {
   /** Ask what the overview shows, once for each heap. */
   load: () => Promise<void>;
   /** Open what the one object of `from` references and what references it. */
-  references: (from: From, inbound: boolean) => Promise<string | undefined>;
+  references: (of: From | string, inbound: boolean) => Promise<string | undefined>;
   /** Use the other result of a tab of both directions. */
   swap: (id: string) => void;
   /** Every run on selected rows has a tab of its own. Gives why a run failed. */
@@ -258,12 +258,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         update(OVERVIEW, outcome(error));
       }
     },
-    references: (from, inbound) => {
+    references: (of, inbound) => {
       runs += 1;
+      const from = typeof of === "string" ? undefined : of;
       return get().reopen({
         id: `references ${runs}${inbound ? " inbound" : ""}`,
-        title: `References ${from.subject}`.slice(0, TITLE_CHARS),
-        command: ["list_objects"],
+        title: `References ${typeof of === "string" ? of : of.subject}`.slice(0, TITLE_CHARS),
+        command: from ? ["list_objects"] : ["list_objects", of as string],
         from,
         both: true,
       });

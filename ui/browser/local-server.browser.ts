@@ -42,6 +42,9 @@
  * The fifteenth takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
  * generated-compressed.hprof; OVERVIEW_SCREENSHOT keeps pictures.
  *
+ * The one of the inspector takes DUMP (generated-compressed.hprof), OBJECTS,
+ * MNEMOSYNE_WEB and MNEMOSYNE_CLI; INSPECTOR_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -71,6 +74,25 @@ function status(url: URL, path: string, headers: Record<string, string>): Promis
       .on("error", fail)
       .end("{}");
   });
+}
+
+/** The commands the page has sent, without those the inspector makes for itself. */
+function watchCommands(page: Page): () => string[] {
+  const sent: { command: string; body: string }[] = [];
+  const inspected = new Set<string>();
+  page.on("request", (request) => {
+    const command = request.url().split("/invoke/")[1];
+    if (command) sent.push({ command, body: request.postData() ?? "" });
+  });
+  page.on("response", async (response) => {
+    if (!response.request().postData()?.includes('"object_info"')) return;
+    const id = /"resultId":"([^"]+)"/.exec(await response.text().catch(() => ""))?.[1];
+    if (id) inspected.add(id);
+  });
+  return () =>
+    sent
+      .filter(({ body }) => !body.includes('"object_info"') && ![...inspected].some((id) => body.includes(`"${id}"`)))
+      .map(({ command }) => command);
 }
 
 test("the local server serves the UI on a real dump, to its token only", async () => {
@@ -613,9 +635,8 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    const commands: string[] = [];
-    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
-    const sent = (command: string) => commands.filter((name) => name === command).length;
+    const commands = watchCommands(page);
+    const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
@@ -898,13 +919,18 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // Every query that takes objects, and no other.
     const registry = await page.evaluate(() =>
-      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string }[]> } })
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string; flags: { name: string }[] }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
     const takers = registry
-      .filter((query) => query.objects !== "none")
-      .map((query) => query.name.replace(/_/g, " "))
-      .flatMap((name) => (name === "list objects" ? [`${name}: outgoing references`, `${name}: incoming references`] : [name]));
+      // The row stands for many objects, so a query of exactly one is not offered.
+      .filter((query) => query.objects !== "none" && query.objects !== "one")
+      // A query that follows references either way has an entry for each.
+      .flatMap((query) => {
+        const name = query.name.replace(/_/g, " ");
+        const either = query.flags.some((flag) => flag.name === "inbound");
+        return either ? [`${name}: outgoing references`, `${name}: incoming references`] : [name];
+      });
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
     expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
@@ -980,9 +1006,8 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    const commands: string[] = [];
-    page.on("request", (sent) => sent.url().includes("/invoke/") && commands.push(sent.url().split("/invoke/")[1]!));
-    const sent = (command: string) => commands.filter((name) => name === command).length;
+    const commands = watchCommands(page);
+    const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
@@ -992,7 +1017,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
     const data = page.locator("tbody tr[aria-selected]");
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
-    const active = page.getByRole("tab", { selected: true });
+    const active = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     const back = page.getByRole("button", { name: "Back" });
     const forward = page.getByRole("button", { name: "Forward" });
     const history = page.getByRole("menu", { name: "History" });
@@ -1166,7 +1191,7 @@ test("the palette and the argument dialog run any query of the registry", async 
     // What was run is recent, and is shown again.
     await page.keyboard.press("Control+k");
     await option(/^Dominator tree/).first().click();
-    expect(await page.getByRole("tab", { selected: true }).innerText()).toBe("Dominator tree");
+    expect(await page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true }).innerText()).toBe("Dominator tree");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -1208,7 +1233,7 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     const selected = page.locator('tbody tr[aria-selected="true"]');
     const table = page.getByRole("group", { name: "Result rows" });
     const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
-    const current = page.getByRole("tab", { selected: true });
+    const current = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     const palette = page.getByRole("dialog", { name: "Command palette" });
     const search = page.getByRole("combobox");
     const press = (key: string) => page.keyboard.press(key);
@@ -1371,7 +1396,7 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
     await page.waitForURL("**/dashboard**", { timeout: 60_000 });
     await page.getByRole("link", { name: "New workbench" }).click();
 
-    const active = page.getByRole("tab", { selected: true });
+    const active = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     const bars = page.getByRole("table", { name: "Biggest objects by retained size" });
     await bars.waitFor({ timeout: 60_000 });
     expect(await active.innerText()).toBe("Overview");
@@ -1769,7 +1794,7 @@ test("an object list opens to what its objects reference and what references the
     await data.first().waitFor();
     await data.first().click({ button: "right" });
     await menuItem("List objects: outgoing references");
-    const tab = page.getByRole("tab", { selected: true });
+    const tab = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     expect(await tab.innerText()).toMatch(/^References /);
     const pane = (name: string) => page.getByRole("region", { name }).locator("tbody tr[aria-selected]");
     const incoming = pane("Incoming");
@@ -1847,6 +1872,254 @@ test("an object list opens to what its objects reference and what references the
     const last = cliRows(["list_objects", "java.lang.String"]).at(-1)!.split(" | ")[0]!;
     await page.locator("tbody").getByText(`@ ${last}`).waitFor();
     await shot("-strings");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("objects are shown by class, by what they reference and by what references them", async () => {
+  const { MNEMOSYNE_CLI, CLASSES_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (CLASSES_SCREENSHOT) await page.screenshot({ path: resolve(CLASSES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    const data = page.locator("tbody tr[aria-selected]");
+    /** A row's cells as the CLI writes them: class, objects, bytes, seen. */
+    const shown = async (at: number) =>
+      (await data.nth(at).innerText()).split("\t").map((cell) => cell.replace(/[▸▾\n]/g, "").trim());
+    const expected = (args: string[], at: number) => {
+      const [name, objects, , seen] = cliRows(args)[at]!.split("|").map((cell) => cell.trim());
+      return [name, Number(objects).toLocaleString("en-US"), seen];
+    };
+    const same = async (at: number, args: string[], line: number) => {
+      const [name, objects, , seen = ""] = await shown(at);
+      expect([name, objects, seen]).toEqual(expected(args, line));
+    };
+    const open = (at: number) => data.nth(at).getByRole("button", { name: "Open row" }).click();
+
+    // From the palette: what the strings hold.
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("combobox").fill("class_references java.lang.String");
+    await page.keyboard.press("Enter");
+    await data.first().waitFor();
+    expect(await data.count()).toBe(1);
+    await same(0, ["class_references", "java.lang.String"], 0);
+    await open(0);
+    await data.nth(2).waitFor();
+    const held = ["--expand", "1", "class_references", "java.lang.String"];
+    await same(1, held, 0);
+    await same(2, held, 1);
+    expect((await shown(1)).slice(0, 2)).toEqual(["byte[]", "8,230"]);
+    await shot("-outgoing");
+
+    // From the menu of a row: what holds them, level by level.
+    await data.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Class references: incoming references" }).click();
+    await page.getByRole("contentinfo").getByText("1 of 1 rows").waitFor();
+    await data.first().waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("tbody tr[aria-selected]").length === 1);
+    await open(0);
+    const holders = ["--expand", "1", "class_references", "-inbound", "java.lang.String"];
+    expect(cliRows(holders).length).toBe(81);
+    await page.getByRole("button", { name: "Show 50 more of 56" }).waitFor();
+    await same(1, holders, 0);
+    await same(2, holders, 1);
+    // The second class of holders, opened: its own class is among theirs again.
+    await open(2);
+    const again = ["--expand", "1,2", "class_references", "-inbound", "java.lang.String"];
+    await page.locator("tbody").getByText("seen above").waitFor();
+    await same(4, again, 1);
+    expect((await shown(4))[3]).toBe("seen above");
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+
+    // A row stands for its objects: listing it gives that many.
+    const held_by = (await shown(2))[1]!;
+    await data.nth(2).click();
+    await page.keyboard.press("Enter");
+    await page.getByRole("contentinfo").getByText(`${held_by} of ${held_by} rows`).waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+}, 120_000);
+
+// P2-13. Takes DUMP (generated-compressed.hprof), OBJECTS, MNEMOSYNE_WEB and
+// MNEMOSYNE_CLI; INSPECTOR_SCREENSHOT keeps pictures.
+test("the inspector says what the selected object is, and its references take the row menu", async () => {
+  const { MNEMOSYNE_CLI, INSPECTOR_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const shot = async (name: string) => {
+      if (INSPECTOR_SCREENSHOT) await page.screenshot({ path: resolve(INSPECTOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
+    };
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    const data = page.locator("tbody tr[aria-selected]:visible");
+    const openAddress = async (address: string) => {
+      await page.getByRole("button", { name: "Run a query" }).click();
+      await page.getByRole("combobox").fill(address);
+      await page.keyboard.press("Enter");
+      await data.first().filter({ hasText: address }).waitFor();
+      await data.first().click();
+      await inspector.getByText(`@ ${address}`).waitFor();
+    };
+    /** The rows of section `row` of `object_info`, as the CLI gives them. */
+    const section = (address: string, row: string) =>
+      cliRows(["--expand", row, "--limit", "100", "object_info", address]).map((line) => line.split(" | "));
+    const fields = inspector.locator(".wb-fields-table tr");
+    /** The fields shown, as type, name and value. */
+    const shown = async () =>
+      Promise.all((await fields.all()).map(async (row) => row.locator("td").allInnerTexts()));
+    const fact = (name: string) => inspector.locator(".wb-facts > div").filter({ hasText: name }).locator("dd");
+    const tab = (name: string) => inspector.getByRole("tab", { name });
+
+    await inspector.getByText("Select a row to inspect it.").waitFor();
+
+    // The spec's node.
+    await openAddress("0xF0B012C0");
+    expect(await inspector.getByRole("heading").innerText()).toBe("DumpSet$Node");
+    expect(await fact("Shallow size").innerText()).toBe("24 B");
+    expect(await fact("Retained size").innerText()).toBe("48 B");
+    expect(await fact("Superclass").textContent()).toBe("java.lang.Object");
+    expect(await fact("GC root").innerText()).toBe("not a GC root");
+    expect(await tab("Attributes").getAttribute("aria-selected")).toBe("true");
+    await fields.nth(1).waitFor();
+    // Row 8 of the CLI's answer is the attributes.
+    expect((await shown()).map(([type, name]) => [type, name])).toEqual(
+      section("0xF0B012C0", "8").map(([name, type]) => [type, name]),
+    );
+    expect((await shown()).find(([, name]) => name === "id")![2]).toBe("1");
+    const next = inspector.getByTitle("DumpSet$Node @ 0xF0800170");
+    expect(await next.count()).toBe(1);
+    await shot("");
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot("-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+
+    // Statics, hierarchy and value.
+    await tab("Statics").click();
+    await fields.first().waitFor();
+    expect((await shown()).map(([, name]) => name)).toEqual(section("0xF0B012C0", "9").map(([name]) => name!));
+    await tab("Class hierarchy").click();
+    await fields.nth(1).waitFor();
+    expect((await shown()).map(([, , value]) => value!.replace(/\n/g, ""))).toEqual(["java.lang.Object", "DumpSet$Node"]);
+    await tab("Value").click();
+    await inspector.getByText("This object has no text value.").waitFor();
+    await tab("Attributes").click();
+
+    // A reference is selected by a click and takes the row menu, also by key.
+    await next.click();
+    expect(await next.getAttribute("aria-pressed")).toBe("true");
+    await next.press("Shift+F10");
+    expect(await page.getByRole("menuitem", { name: "Object info" }).count()).toBe(1);
+    await page.keyboard.press("Escape");
+    // Enter lists the object it names.
+    await next.press("Enter");
+    await data.first().filter({ hasText: "0xF0800170" }).waitFor();
+
+    // The class object, from its link: statics first, and its instances.
+    await openAddress("0xF0B012C0");
+    await fact("Class").first().getByRole("button").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
+    await page.getByRole("tab", { name: "References 0xF08074C0" }).waitFor();
+    await data.first().click();
+    await inspector.getByText("20,000 instances").waitFor();
+    expect(await inspector.getByRole("heading").innerText()).toBe("class DumpSet$Node");
+    expect(await tab("Attributes").getAttribute("aria-selected")).toBe("true"); // picked above
+    expect(await fact("Shallow size").innerText()).toBe("0 B");
+    // The class declares no static field, so it lists none.
+    await tab("Statics").click();
+    await inspector.getByText("None.").waitFor();
+
+    // A class with statics of several types lists its own.
+    const [long] = cliRows(["--limit", "1", "list_objects", "java.lang.Long"])[0]!.split(" | ");
+    await openAddress(long!);
+    await fact("Class").first().getByRole("button").press("Enter");
+    const longClass = cliRows(["object_info", long!]).find((line) => line.startsWith("class |"))!.split(" | ")[3]!;
+    await data.first().filter({ hasText: longClass }).waitFor();
+    await data.first().click();
+    await inspector.getByText(`@ ${longClass}`).waitFor();
+    await fields.first().waitFor();
+    expect((await shown()).map(([type, name]) => [type, name])).toEqual(
+      section(longClass, "10").map(([name, type]) => [type, name]),
+    );
+    await shot("-statics");
+
+    // A long array: 25 elements, then more.
+    const [array] = cliRows(["--limit", "1", "list_objects", "byte\\[\\]"])[0]!.split(" | ");
+    await openAddress(array!);
+    await tab("Attributes").click();
+    await fields.nth(24).waitFor();
+    expect(await fields.count()).toBe(25);
+    await inspector.getByRole("button", { name: /^Show more of / }).click();
+    await fields.nth(49).waitFor();
+    expect(await fields.count()).toBe(50);
+    expect((await shown()).map(([, name, value]) => [name, value])).toEqual(
+      section(array!, "8").slice(0, 50).map(([name, , value]) => [name, value]),
+    );
+    await shot("-array");
+
+    // A string has its text.
+    const [text] = cliRows(["--limit", "1", "list_objects", "java.lang.String"])[0]!.split(" | ");
+    await openAddress(text!);
+    await tab("Value").click();
+    const value = cliRows(["object_info", text!]).find((line) => line.startsWith("value |"))!.split(" | ")[2]!;
+    await inspector.locator(".wb-text").waitFor();
+    expect(await inspector.locator(".wb-text").innerText()).toBe(value);
+
+    // A histogram row stands for its class; a group of classes says how many objects.
+    await page.getByRole("tab", { name: "Overview" }).click();
+    await page.getByRole("button", { name: "Open histogram" }).click();
+    await data.nth(1).waitFor();
+    await data.first().click();
+    await data.nth(1).click({ modifiers: ["Shift"] });
+    await inspector.getByText("Inspector · last selected of 2").waitFor();
+    const [, second] = cliRows(["--limit", "2", "histogram"]).map((line) => line.split(" | ")[0]!);
+    await inspector.getByRole("heading").filter({ hasText: "class " }).waitFor();
+    expect(await inspector.getByRole("heading").getAttribute("title")).toBe(`class ${second}`);
+    await shot("-histogram");
+    await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Package" }).click();
+    // A package row stands for all the objects under it, as the row counts them.
+    const group = data.filter({ has: page.getByText("java", { exact: true }) });
+    await group.click();
+    const counted = (await group.locator("td").nth(1).innerText()).trim();
+    await inspector.getByText(`${counted} objects`, { exact: true }).waitFor();
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

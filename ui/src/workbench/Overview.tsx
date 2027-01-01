@@ -38,7 +38,9 @@ function Bars({ tab, onMenu, onQuery }: Pick<Props, "tab" | "onMenu" | "onQuery"
   // The remainder stands for no object, so it cannot be selected.
   const objects = rows.filter((row) => row.cells[address!] !== null);
   const select = (row: QueryRow) =>
-    useWorkbenchStore.getState().select(tab.id, [{ key: String(row.id), path: [row.id], cells: row.cells }]);
+    useWorkbenchStore.getState().select(tab.id, [
+      { key: String(row.id), path: [row.id], cells: row.cells, subject: row.subject },
+    ]);
 
   function copy() {
     const picked = objects.filter((row) => selected.has(String(row.id)));

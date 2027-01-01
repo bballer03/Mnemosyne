@@ -1995,7 +1995,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
     QUERIES.iter().map(|query| {
         let mut params = vec![json!({ "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." })];
         if query.objects != Objects::None {
-            params.push(json!({ "name": "objects", "type": "array<string>", "required": query.objects == Objects::Required, "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
+            params.push(json!({ "name": "objects", "type": "array<string>", "required": matches!(query.objects, Objects::Required | Objects::One), "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
         }
         params.extend(query.flags.iter().map(|flag| {
             match flag.value {
@@ -5249,7 +5249,7 @@ mod tests {
                 .path()
                 .join(format!("{}.mnidx", manifest.heap_sha256)),
             &format!("\"schema_version\":{version}"),
-            &format!("\"schema_version\":{}", version + 1),
+            &format!("\"schema_version\":{}", version - 1),
         );
 
         let err = handle_request(

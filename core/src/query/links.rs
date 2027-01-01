@@ -155,9 +155,10 @@ fn links(snapshot: &impl Snapshot, holder: u32, targets: &[u32]) -> HashMap<u32,
     if let Some(class) = snapshot.class(id) {
         name(Some(class.super_class_id), "<super>");
         name(Some(class.class_loader_id), "<classloader>");
-        let names = snapshot.static_names(class.class_obj_id);
-        for (&target, field) in class.static_references.iter().zip(names) {
-            name(Some(target), field);
+        for (field, value) in snapshot.statics(class.class_obj_id) {
+            if let &FieldValue::ObjectRef(target) = value {
+                name(target, field);
+            }
         }
     } else if let Some(object) = snapshot.object(id) {
         for (field, value) in snapshot.fields(object) {
@@ -174,7 +175,7 @@ fn links(snapshot: &impl Snapshot, holder: u32, targets: &[u32]) -> HashMap<u32,
     labels
 }
 
-fn root_name(kind: &GcRootType) -> &'static str {
+pub(super) fn root_name(kind: &GcRootType) -> &'static str {
     match kind {
         GcRootType::JniGlobal => "JNI global",
         GcRootType::JniLocal { .. } => "JNI local",

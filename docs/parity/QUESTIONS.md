@@ -33,6 +33,15 @@ built.
 dominator tree that is already compared with MAT, and no headless way to get them
 from MAT was found. To check by hand: run the query in MAT's window on
 target/parity-dumps/leaky.hprof, open the first row, and compare.
+## Q91 (2027-01-01) P2-13: the inspector's query
+Choices: (a) a new registry query, `object_info <object>` (CLI `run` and an MCP
+tool), which takes exactly one object and backs the inspector. (b) A class lists
+no attributes: a HotSpot dump gives class objects no instance fields. (c) The
+index format is now 9, to keep static field values, so saved indexes are made
+again once. (d) The inspector shows the spec's four tabs; design/Main.png
+stacks Fields, Statics and Class without tabs. Its "Show path to GC root" button
+waits for the paths view (P2-17).
+Reason: the inspector can only show what the registry gives; easy to change.
 Answer:
 
 ## Q90 (2027-01-01) P2-10, P2-11: how reference trees open

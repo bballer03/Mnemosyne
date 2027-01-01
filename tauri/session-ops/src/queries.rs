@@ -211,6 +211,9 @@ pub struct QueryRow {
     pub id: u32,
     pub cells: Vec<Value>,
     pub has_children: bool,
+    /// The address of the one object or class the row stands for, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     /// Field names, text value and roots of a row of an object list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
@@ -240,6 +243,7 @@ pub fn list_queries() -> Value {
                     Objects::None => "none",
                     Objects::Optional => "optional",
                     Objects::Required => "required",
+                    Objects::One => "one",
                 },
                 // The page's dialog has only on/off arguments; those that take
                 // a value can be typed (P3-501).
@@ -426,6 +430,7 @@ impl QueryResult {
                 .map(|(id, row)| (*id, row))
                 .map(|(id, row)| QueryRow {
                     id,
+                    subject: row.subject(graph).map(|id| format!("0x{id:08X}")),
                     about: about.next(),
                     at_least: self
                         .retained

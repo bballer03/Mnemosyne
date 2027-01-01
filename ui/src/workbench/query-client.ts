@@ -8,7 +8,7 @@ export type QueryInfo = {
   name: string;
   category: string;
   help: string;
-  objects: "none" | "optional" | "required";
+  objects: "none" | "optional" | "required" | "one";
   /** The on/off arguments. */
   flags: { name: string; help: string }[];
 };
@@ -28,7 +28,15 @@ export type About = {
 
 /** `id` names the row within its level, however the level is sorted and filtered. */
 /** `atLeast`: the row's retained size is a lower bound. */
-export type QueryRow = { id: number; cells: QueryCell[]; hasChildren: boolean; atLeast?: boolean; about?: About };
+/** `subject`: the address of the one object or class the row stands for. */
+export type QueryRow = {
+  id: number;
+  cells: QueryCell[];
+  hasChildren: boolean;
+  atLeast?: boolean;
+  about?: About;
+  subject?: string;
+};
 
 /** The retained size of the row at `path`. */
 export type RetainedRow = { path: number[]; bytes: number; atLeast: boolean };
@@ -67,6 +75,8 @@ export type QueryBridge = {
   /** `from`: rows whose objects the query takes. */
   runQuery: (command: string[], from?: SelectedRows) => Promise<QueryPage>;
   getQueryRows: (input: RowsInput) => Promise<QueryPage>;
+  /** `object_info` of the object at `address`, beside any running query. */
+  inspect: (address: string) => Promise<QueryPage>;
   /** `precise`: measure each retained set, else a quick lower bound. */
   calculateRetained: (resultId: string, rows: number[][], precise: boolean) => Promise<RetainedRow[]>;
   closeQueryResult: (resultId: string) => Promise<void>;
