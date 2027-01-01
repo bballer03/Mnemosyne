@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q93 (2027-01-01) P2-15: one object given twice, and a typed query name
+Choices: (a) where two values give the same object (an address and its class),
+MAT's grouped dominator tree counts it twice, its ungrouped one once;
+Mnemosyne counts it once in both, as its other object sets do. (b) In the
+palette a query typed by its whole name now comes first: else "dominator_tree"
+with a row selected ran `show_dominator_tree`.
+Reason: (a) a doubled count is a wrong number; (b) smallest fix.
+Answer:
+
 ## Q92 (2027-01-01) P2-14: what the grouped dominator tree does differently
 Choices: (a) `dominator_tree` takes the flags `-by_class`, `-by_class_loader`
 and `-by_package` (CLI and MCP); grouped rows have columns address, class (the

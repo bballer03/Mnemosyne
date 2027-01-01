@@ -329,9 +329,20 @@ pub const QUERIES: &[QuerySpec] = &[
         tree: true,
         rows: dominator_tree,
     },
+    QuerySpec {
+        name: SHOW_DOMINATOR_TREE,
+        category: "Dominators",
+        help: "Show the dominator tree under the objects of a set that none of the set dominates",
+        flags: DOMINATOR_FLAGS,
+        objects: Objects::Required,
+        columns: TREE_COLUMNS,
+        tree: true,
+        rows: dominator_tree,
+    },
 ];
 
 const DOMINATOR_TREE: &str = "dominator_tree";
+const SHOW_DOMINATOR_TREE: &str = "show_dominator_tree";
 
 const UNKNOWN: &str = "<unknown>";
 
@@ -1779,6 +1790,7 @@ pub fn run_query_on(
         snapshot,
         dominator,
     };
+    let shows_tree = matches!(query.name, DOMINATOR_TREE | SHOW_DOMINATOR_TREE);
     let mut columns = query.columns;
     let mut body = (query.rows)(&source, input.as_ref());
     // Only a histogram takes these flags, and its rows are made.
@@ -1787,21 +1799,24 @@ pub fn run_query_on(
             columns = HISTOGRAM_MIN_RETAINED_COLUMNS;
             source.add_min_retained_sizes(rows, input.as_ref());
         }
-        if let (Some(&grouping), false) = (groupings.first(), query.name == DOMINATOR_TREE) {
+        if let (Some(&grouping), false) = (groupings.first(), shows_tree) {
             *rows = source.group(std::mem::take(rows), grouping);
         }
     }
     let mut dominated = None;
-    if query.name == DOMINATOR_TREE {
-        let top = source.top_dominators();
+    if shows_tree {
+        let top = match &input {
+            Some(set) => source.top_of(set),
+            None => source.top_dominators().collect(),
+        };
         match groupings.first() {
             None => {
-                body = Body::Objects(top.collect());
+                body = Body::Objects(top);
                 dominated = Some(None);
             }
             Some(&grouping) => {
                 columns = GROUPED_TREE_COLUMNS;
-                body = Body::Made(source.group_dominators(top, grouping));
+                body = Body::Made(source.group_dominators(top.into_iter(), grouping));
             }
         }
     }
@@ -2310,6 +2325,32 @@ impl<S: Snapshot> Source<'_, S> {
     /// first.
     fn top_dominators(&self) -> impl Iterator<Item = u32> + '_ {
         self.nodes(0)
+    }
+
+    /// The objects of `set` that no other object of it dominates, largest
+    /// retained first.
+    fn top_of(&self, set: &ObjectSet) -> Vec<u32> {
+        let mut member = vec![false; self.snapshot.object_ids().0.len()];
+        for &number in &set.0 {
+            member[number as usize] = true;
+        }
+        // Down the tree from its top, never below a member. Each object is
+        // seen once, however long the chains are.
+        let mut waiting: Vec<u32> = self.top_dominators().collect();
+        let mut top = Vec::new();
+        while let Some(number) = waiting.pop() {
+            if stop_asked() {
+                break;
+            }
+            if member[number as usize] {
+                top.push(number);
+            } else {
+                waiting.extend(self.dominated(number));
+            }
+        }
+        let sizes = self.dominator.retained_sizes_by_number();
+        top.sort_unstable_by_key(|&number| (std::cmp::Reverse(sizes[number as usize]), number));
+        top
     }
 
     /// The same of the objects the object `number` immediately dominates.

@@ -10,7 +10,8 @@ export function isHistogram(run: Run | undefined): string[] | undefined {
 
 /** The same of a dominator tree. */
 export function isDominators(run: Run | undefined): string[] | undefined {
-  return run?.command[0] === "dominator_tree" ? run.command : undefined;
+  const query = run?.command[0];
+  return query === "dominator_tree" || query === "show_dominator_tree" ? run?.command : undefined;
 }
 
 function ClassFilter({ tab }: { tab: Tab }) {

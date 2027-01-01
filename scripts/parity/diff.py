@@ -1208,6 +1208,98 @@ TREE_OPS = [
 ]
 
 
+def diff_grouped_top(dump, query, values, grouping):
+    """[(command, MAT, ours)]: the top level of a grouped dominator tree, whole
+    and filtered and sorted. `values` give the objects, to both."""
+    def key(name):
+        if grouping != "by_class_loader":
+            return java_name(name)
+        address = re.search(r"@ (0x[0-9a-fA-F]+)", name)
+        return int(address[1], 16) if address else 0
+
+    def ours(**arranged):
+        arguments = [query, "-" + grouping, *values]
+        return [line.split(" | ") for line in our_rows(dump, arguments, **arranged)]
+
+    rows = []
+    command = " ".join([query, *values, grouping])
+    asked = " ".join([query, *values, "-groupBy", DOMINATOR_GROUPINGS[grouping]])
+    # MAT's rows of a class loader are each one byte short of their objects'
+    # sizes: its rows add up to less than its own heap size.
+    short = 1 if grouping == "by_class_loader" else 0
+    first = ours()
+    actual = sorted((key(n), int(o), int(s), int(r)) for _, n, o, s, r, _ in first)
+    # Where a loader's objects have no shallow size at all (class objects
+    # without statics), MAT writes the loader's own size instead.
+    empty = {k for k, _, shallow, _ in actual if shallow == 0} if short else set()
+
+    def shallow_of(loader, written):
+        if loader not in empty:
+            return written + short
+        own = csv_rows(mat_query(
+            dump, f'oql "SELECT x.@usedHeapSize FROM OBJECTS {hex(loader)} x"'))
+        return 0 if int(own[0][0]) == written else written + short
+
+    expected = sorted((key(n), int(o), shallow_of(key(n), int(s)), int(r) + short)
+                      for n, o, s, r, *_ in csv_rows(mat_query(dump, asked)))
+    if expected != actual:
+        rows.append((f"{command} rows", sorted(set(expected) - set(actual))[:5],
+                     sorted(set(actual) - set(expected))[:5]))
+    sizes = [int(line[4]) for line in first]
+    if sizes != sorted(sizes, reverse=True):
+        rows.append((f"{command} order", "largest retained first", sizes[:5]))
+    mat = csv_rows(mat_query(dump, asked, options=["-filter=#1=>1", "-sort_column=#1"]))
+    kept = ours(filters=["objects=>1"], sort="objects")
+    if [int(r[1]) for r in mat] != [int(r[2]) for r in kept]:
+        rows.append((f"{command} filtered and sorted", mat[:5], kept[:5]))
+    return rows
+
+
+def diff_shown_dominators(dump, top_level):
+    """[(command, MAT, ours)]: `run show_dominator_tree` of a set has MAT's top
+    rows: the set without the members that another member dominates."""
+    threads = "SELECT * FROM java.lang.Thread;"
+    # The largest objects and the strings: arrays that a string of the set
+    # dominates drop out.
+    sets = [
+        ["java.lang.String"],
+        ["java.lang.String", "byte[]", "char[]"],
+        [hex(a) for a, _ in top_level[:3]] + ["java.lang.Integer"],
+        ["java.util.*Map"],
+        ["no.such.Class"],
+    ]
+    rows = []
+    for values in sets + [[threads]]:
+        oql = values == [threads]
+        command = " ".join(["show_dominator_tree", *values])
+        # MAT takes the OQL bare; our language wants the class name quoted.
+        our_values = ['SELECT * FROM "java.lang.Thread";'] if oql else values
+        ours = [line.split(" | ") for line in
+                our_rows(dump, ["show_dominator_tree", *our_values])]
+        text = mat_query(dump, command)
+        expected = {}
+        # A label holds the object's text, which can hold line breaks, so a
+        # record is taken to end at its sizes and share.
+        for name, address, shallow, retained in re.findall(
+                r'^"?([^\n@]+?) @ (0x[0-9a-f]+)[\s\S]*?,(\d+),(\d+),[\d.E-]+,$', text, re.M):
+            expected[int(address, 16)] = (re.sub(r"\[\d+\]", "[]", name), int(shallow), int(retained))
+        if len(expected) == 0 and csv_rows(text):
+            raise ToolError(f"no object read from MAT's answer for {command!r}")
+        actual = {int(a, 16): (name, int(shallow), int(retained))
+                  for a, name, shallow, retained, _ in ours}
+        if expected != actual:
+            differ = sorted(k for k in expected.keys() | actual.keys()
+                            if expected.get(k) != actual.get(k))
+            rows += [(f"{command}: {k}", expected.get(k), actual.get(k)) for k in differ[:5]]
+        sizes = [int(line[3]) for line in ours]
+        if sizes != sorted(sizes, reverse=True):
+            rows.append((f"{command} order", "largest retained first", sizes[:5]))
+        if not oql and expected:
+            for grouping in DOMINATOR_GROUPINGS:
+                rows += diff_grouped_top(dump, "show_dominator_tree", values, grouping)
+    return rows
+
+
 def diff_dominator_groups(dump):
     """[(command, MAT, ours)]: `run dominator_tree` grouped by class, class
     loader and package has MAT's top level. MAT's headless mode writes only that
@@ -1224,12 +1316,6 @@ def diff_dominator_groups(dump):
         kind = "java.lang.Class" if name.startswith("class ") else name
         by_name.setdefault(kind, []).append(address)
 
-    def key(grouping, name):
-        if grouping != "by_class_loader":
-            return java_name(name)
-        address = re.search(r"@ (0x[0-9a-fA-F]+)", name)
-        return int(address[1], 16) if address else 0
-
     def ours(grouping, path=()):
         lines = our_rows(dump, ["dominator_tree", "-" + grouping], expand=path)
         return [line.split(" | ") for line in lines]
@@ -1237,38 +1323,8 @@ def diff_dominator_groups(dump):
     def sums(lines):
         return tuple(sum(int(line[i]) for line in lines) for i in (2, 3, 4))
 
-    for grouping, mat_flag in DOMINATOR_GROUPINGS.items():
-        mat = csv_rows(mat_query(dump, f"dominator_tree -groupBy {mat_flag}"))
-        # MAT's rows of a class loader are each one byte short of their
-        # objects' sizes: its rows add up to less than its own heap size.
-        short = 1 if grouping == "by_class_loader" else 0
-        first = ours(grouping)
-        actual = sorted((key(grouping, n), int(o), int(s), int(r)) for _, n, o, s, r, _ in first)
-        # Where a loader's objects have no shallow size at all (class objects
-        # without statics), MAT writes the loader's own size instead.
-        empty = {k for k, _, shallow, _ in actual if shallow == 0} if short else set()
-
-        def shallow_of(loader, written):
-            if loader not in empty:
-                return written + short
-            own = csv_rows(mat_query(
-                dump, f'oql "SELECT x.@usedHeapSize FROM OBJECTS {hex(loader)} x"'))
-            return 0 if int(own[0][0]) == written else written + short
-
-        expected = sorted((key(grouping, n), int(o), shallow_of(key(grouping, n), int(s)),
-                           int(r) + short) for n, o, s, r, *_ in mat)
-        if expected != actual:
-            rows.append((f"{grouping} rows", sorted(set(expected) - set(actual))[:5],
-                         sorted(set(actual) - set(expected))[:5]))
-        sizes = [int(line[4]) for line in first]
-        if sizes != sorted(sizes, reverse=True):
-            rows.append((f"{grouping} order", "largest retained first", sizes[:5]))
-        mat = csv_rows(mat_query(dump, f"dominator_tree -groupBy {mat_flag}",
-                                 options=["-filter=#1=>1", "-sort_column=#1"]))
-        kept = [line.split(" | ") for line in our_rows(
-            dump, ["dominator_tree", "-" + grouping], filters=["objects=>1"], sort="objects")]
-        if [int(r[1]) for r in mat] != [int(r[2]) for r in kept]:
-            rows.append((f"{grouping} filtered and sorted", mat[:5], kept[:5]))
+    for grouping in DOMINATOR_GROUPINGS:
+        rows += diff_grouped_top(dump, "dominator_tree", [], grouping)
 
     # Loaders and packages: walk the whole tree of groups while it is small,
     # and else the largest groups.
@@ -2089,6 +2145,7 @@ def compare_dump(source, dump, show):
         ("inbounds and outbounds", None if no_graph else diff_references(dump, report, mat)),
         ("dominator_tree query", None if no_graph else diff_dominator_tree(dump)),
         ("grouped dominator tree", None if no_graph else diff_dominator_groups(dump)),
+        ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),

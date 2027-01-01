@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-15, P2-16, P2-17
+**Next three rows:** P2-16, P2-17, P2-18
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-15 done (show in dominator tree)
+- `show_dominator_tree` shares `dominator_tree`'s body in `run_query_on`;
+  `Source::top_of` gives its top rows. diff.py's `diff_grouped_top` compares the
+  grouped top level of either query.
+- `T` is now a live key; `G` and `D` still do nothing (P2-16, P2-17 add them,
+  and the keyboard browser test must drop each from "does nothing").
+- A new query whose name holds another's is found by the palette too.
+- Checks: target/p2-15/diff.sh, diffk.sh (about 10 minutes each), all.sh (all 22
+  browser tests, under heavy.lock).
 
 ## P2-14 done (dominator tree, grouped)
 - registry.rs: `dominator_tree` rows are `Body::Objects` (made when read), groups

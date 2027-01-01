@@ -1267,7 +1267,6 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     // A key whose query is not registered does nothing.
     await press("g");
     await press("d");
-    await press("t");
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram"]);
 
     // The row menu takes the keys and gives them back.
@@ -2258,6 +2257,69 @@ test("the dominator tree shows what keeps objects alive, as objects or grouped",
     expect(runs).toEqual([]);
     await page.emulateMedia({ colorScheme: "light" });
     await shot("-light");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("selected objects open in the dominator tree, as objects or grouped", async () => {
+  const { MNEMOSYNE_CLI, DOMINATOR_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+
+    /** The retained size of each row in view, as the page writes it. */
+    const retained = (expected: string[]) =>
+      page.waitForFunction(
+        (expected) =>
+          expected.every((size, at) => {
+            const row = document.querySelectorAll('tbody tr[aria-selected][aria-level="1"]')[at];
+            return row && [...row.querySelectorAll("td")].some((cell) => cell.textContent!.trim() === size);
+          }),
+        expected,
+        { timeout: 30_000 },
+      );
+    const sizes = (args: string[], cell: number) =>
+      cliRows(args).map((line) => sizeCell(Number(line.split(" | ")[cell])));
+
+    // The key of the menu entry, on the row of a class.
+    await rows.filter({ has: page.locator('.wb-class[title="java.lang.String"]') }).click();
+    await page.keyboard.press("t");
+    const flat = sizes(["--limit", "5", "show_dominator_tree", "java.lang.String"], 3);
+    expect(flat.slice(0, 2)).toEqual([sizeCell(1_650_040), sizeCell(1_400_040)]);
+    await retained(flat);
+    expect(await page.locator('th[aria-sort="descending"]').getAttribute("data-column")).toBe("retained_size");
+    // Rows open to what they dominate.
+    await rows.first().getByRole("button", { name: "Open row" }).click();
+    await page.locator('tbody tr[aria-level="2"]').first().waitFor({ timeout: 30_000 });
+    if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT) });
+
+    // Grouping keeps the same objects.
+    const groups = page.getByRole("group", { name: "Show as" });
+    await groups.getByRole("button", { name: "Class", exact: true }).click();
+    await retained(sizes(["show_dominator_tree", "-by_class", "java.lang.String"], 4));
+    expect(await rows.count()).toBe(1);
+    expect(await rows.first().innerText()).toContain(count(8238));
+    if (DOMINATOR_SCREENSHOT) await page.screenshot({ path: resolve(DOMINATOR_SCREENSHOT.replace(/\.png$/, "-class.png")) });
+    await groups.getByRole("button", { name: "Objects", exact: true }).click();
+    await retained(flat);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

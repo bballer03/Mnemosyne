@@ -166,6 +166,9 @@ export function Palette(props: PaletteProps) {
       run: () => props.onRun(["list_objects", found.name]),
     });
   }
+  // A query typed by its whole name comes first, before any that only holds it.
+  const named = entries.findIndex((found) => found.query && plain(found.query.name) === typed);
+  if (named > 0) entries.unshift(...entries.splice(named, 1));
   const chosen = entries[Math.min(at, entries.length - 1)];
 
   function run(picked: Entry, ask: boolean) {
