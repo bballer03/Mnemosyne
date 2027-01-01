@@ -1985,7 +1985,11 @@ fn query_tools() -> impl Iterator<Item = Value> {
             params.push(json!({ "name": "objects", "type": "array<string>", "required": query.objects == Objects::Required, "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
         }
         params.extend(query.flags.iter().map(|flag| {
-            json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
+            if flag.number {
+                json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help })
+            } else {
+                json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help })
+            }
         }));
         params.extend([
             json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for. selection then says how many they are, what they are, and an OQL text for them (null where there is none)." }),
@@ -2045,7 +2049,10 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
                 command.extend(objects);
             }
             flag if query.flags.iter().any(|spec| spec.name == flag) => {
-                if serde_json::from_value(value)? {
+                if query.flags.iter().any(|s| s.name == flag && s.number) {
+                    let number: u32 = serde_json::from_value(value)?;
+                    command.push(format!("-{flag}={number}"));
+                } else if serde_json::from_value(value)? {
                     command.push(format!("-{flag}"));
                 }
             }

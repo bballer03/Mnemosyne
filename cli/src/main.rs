@@ -1802,7 +1802,8 @@ fn run_help() -> String {
             query.name, query.category, query.help
         ));
         for flag in query.flags {
-            help.push_str(&format!("\n      -{}: {}", flag.name, flag.help));
+            let value = if flag.number { "=N" } else { "" };
+            help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
         }
     }
     help

@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+- `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`
 - `map_to_code`
 - `find_gc_path`
 - `create_ai_session`
@@ -561,7 +561,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`
+## `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_find_leaks`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -609,6 +609,13 @@ of its subclasses too, and the rows under it are its direct subclasses. By class
 loader, the loader without an object is `<bootstrap>`. By package, a package's
 rows are its packages and classes, and a class without a package is at the top.
 `min_retained_size` is not available with them.
+
+`run_find_leaks` lists the leak suspects, largest first: each object at the top
+of the dominator tree that retains more than `threshold` percent of the heap (a
+whole number from 1 to 100, default 20), and each class whose other top-level
+objects together do. `accumulation_point` is where the retained memory piles up;
+where there is none it and its sizes are empty. A row stands for the suspect's
+objects. On the command line the argument is `-threshold=N` after the query name.
 
 With `row`, `selection` says what was opened: `objects` (how many), `description`
 (such as `instances of java.lang.String`), `query` and `row` it came from, and

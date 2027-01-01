@@ -40,6 +40,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import leaks
+
 REPO = Path(__file__).resolve().parents[2]
 MAT = Path(os.environ.get("MAT_HOME", REPO.parent / "mat-app")) / "ParseHeapDump.sh"
 BIN = Path(os.environ.get("MNEMOSYNE_BIN", REPO / "target/release/mnemosyne-cli"))
@@ -1795,6 +1797,7 @@ def compare_dump(source, dump, show):
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),
         ("column operations", None if no_graph else diff_column_ops(dump)),
+        ("find_leaks query", None if no_graph else leaks.diff_find_leaks(sys.modules[__name__], dump)),
     ]
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),

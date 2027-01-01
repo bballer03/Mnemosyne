@@ -1,4 +1,5 @@
 mod executor;
+mod leaks;
 mod parser;
 mod registry;
 mod synth;

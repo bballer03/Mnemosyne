@@ -1,0 +1,130 @@
+"""diff.py's comparison of the leak suspects (P3-02).
+
+`find_leaks` against MAT's table of the same name. It takes diff.py's module as
+`d`, for its MAT runs and its cache.
+"""
+
+import json
+import re
+import shutil
+
+FIND_THRESHOLDS = (None, 5, 1)
+
+ADDRESS = re.compile(r"@ (0x[0-9a-fA-F]+)")
+
+
+def number(text):
+    digits = text.replace(",", "").replace(">=", "").strip()
+    return int(digits) if digits else None
+
+
+def address(text):
+    found = ADDRESS.search(text)
+    return int(found[1], 16) if found else None
+
+
+def mat_pages(d, dump, command):
+    """[(number, name, text)]: every text page of one MAT report, in its order."""
+    home = dump.parent / "mat"
+    command = d.shown_names(home, command)
+    answer = home / "answers" / f"{d.digest(command, 'pages')}.json"
+    if not answer.exists():
+        resolved = home.resolve()
+        for old in resolved.glob("*_Query*"):
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
+        several = (home / "several-snapshots").exists()
+        d.run([str(d.MAT), d.mat_dump(resolved), *d.KEEP_MAT, "-data",
+               str(resolved / "workspace"), f"-command={command}", "-format=txt", "-unzip",
+               *([f"-snapshot_identifier={d.FIRST_SNAPSHOT}"] if several else []),
+               "org.eclipse.mat.api:query"], home / "mat.log")
+        pages = []
+        for page in resolved.glob("*_Query/pages/*.txt"):
+            name = re.fullmatch(r"(.*?)(\d+)", page.stem)
+            pages.append((int(name[2]), name[1].rstrip("_"), page.read_text()))
+        if not pages and "Nothing" not in (home / "mat.log").read_text():
+            raise d.ToolError(f"MAT gave no pages for {command!r}:\n"
+                              + (home / "mat.log").read_text()[-2000:])
+        answer.parent.mkdir(exist_ok=True)
+        partial = answer.with_suffix(".partial")
+        partial.write_text(json.dumps(sorted(pages)))
+        partial.replace(answer)
+    return [(n, name, d.real_names(home, text)) for n, name, text in json.loads(answer.read_text())]
+
+
+def table_rows(text):
+    """The cells of each data line of a text table, its header and totals left
+    out. A tree draws with `|` too, so cells are counted from the right."""
+    lines = text.splitlines()
+    header = next((at for at, line in enumerate(lines) if "|" in line), None)
+    if header is None:
+        return []
+    columns = lines[header].count("|")
+    rows = [line.rsplit("|", columns) for line in lines[header + 1:] if line.count("|") >= columns]
+    return [row for row in rows if not row[0].lstrip("|' -").startswith("Total:")]
+
+
+def class_of_label(label):
+    """The class name in `class X @ 0x1`, `X[3] @ 0x1  value` and the like."""
+    name = ADDRESS.split(label)[0].strip().removeprefix("class ")
+    return re.sub(r"\[\d+\]", "[]", name)
+
+
+# -- our answer ---------------------------------------------------------------
+
+def ours(d, dump, query, threshold):
+    arguments = [query] + ([f"-threshold={threshold}"] if threshold else [])
+    params = {"heap_path": str(dump), "limit": 100000}
+    if threshold:
+        params["threshold"] = threshold
+    if d.KEEP_OURS:
+        params["keep_unreachable"] = True
+    out = dump.parent / "leaks.txt"
+    d.run([str(d.BIN), "run", str(dump), *d.KEEP_OURS, *arguments], out)
+    reply = d.subprocess.run(
+        [str(d.BIN), "serve"], capture_output=True, text=True, check=True,
+        input=json.dumps({"id": 1, "method": "run_" + query, "params": params}) + "\n")
+    answer = json.loads(reply.stdout.splitlines()[-1])
+    if not answer.get("success"):
+        raise d.ToolError(f"run_{query} failed: {answer}")
+    result = answer["result"]
+    rows = [[None if cell == "Null" else next(iter(cell.values())) for cell in cells]
+            for cells in result["rows"]]
+
+    def shown(cell):
+        if cell == "Null":
+            return "null"
+        kind, value = next(iter(cell.items()))
+        if kind == "Id":
+            return f"0x{value:08X}"
+        if kind == "Share":
+            return f"{value[0] * 100 / max(value[1], 1):.2f}%"
+        return str(value)
+
+    tool = [" | ".join(map(shown, cells)) for cells in result["rows"]]
+    listed = out.read_text().partition("Matched:")[2].splitlines()[1:]
+    if "\n".join(tool).splitlines() != [l for l in listed if not l.startswith("Total:")]:
+        raise d.ToolError(f"run_{query} and `run {query}` differ")
+    return rows
+
+
+# -- find_leaks ---------------------------------------------------------------
+
+def diff_find_leaks(d, dump):
+    faults = []
+    for threshold in FIND_THRESHOLDS:
+        command = "find_leaks" + (f" -threshold_percent {threshold}" if threshold else "")
+        pages = mat_pages(d, dump, command)
+        mat = []
+        for _, _, text in pages:
+            for row in table_rows(text):
+                suspect, count = row[0].strip(), number(row[1])
+                who = class_of_label(suspect) if count > 1 else address(suspect)
+                point = address(row[4])
+                # MAT writes 0 retained where it found no accumulation point.
+                kept = number(row[5]) if point else number(row[5]) or None
+                mat.append((who, count, number(row[2]), point, kept))
+        rows = ours(d, dump, "find_leaks", threshold)
+        have = [(r[0] if r[2] > 1 else r[1], r[2], r[3], r[5], r[7]) for r in rows]
+        if sorted(mat, key=str) != sorted(have, key=str):
+            faults.append((command, sorted(mat, key=str), sorted(have, key=str)))
+    return faults
