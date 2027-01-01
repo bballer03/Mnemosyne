@@ -86,12 +86,12 @@ P3-05,3,leaks,Component report for a selection,component_report,missing,verified
 P3-06,3,leaks,Top components report,component_report_top,missing,verified,"scripts/parity/diff.py ""top components query"" equal on all 23 reference dumps, also with unreachable objects kept (target/p3-05/run.py)","Query component_report_top (-threshold=N; run, run_component_report_top). Same sections and limits as P3-05. 1 GB dump: 11 s, peak 2.0 GB"
 P3-07,3,leaks,Reference leaks (referent strongly held by its own referrer),reference_leak,missing,verified,"scripts/parity/diff.py ""reference_leak query"" (four reference classes: none-found count, merged tree as MAT opens it, example paths; the object tree for a single leaking referent) equal on all 22 reference dumps, also with --keep-unreachable"," Query reference_leak (run, run_reference_leak; takes a set of references). All references are checked where MAT samples; rows with equal numbers have no order in MAT and are matched by name. New Snapshot method inbound_numbers. One pass first rules out references that do not reach their referent: 200 MB dump 57 s to 1.4 s; 1 GB dump with every Reference 8 s and 1.7 GB."
 P3-08,3,reports,Shareable single-file HTML report: suspects / overview / top components,META-INF/reports,partial,verified,"scripts/parity/diff.py ""html report"" (all three reports: the file against its JSON and against the queries, nothing loaded) equal on all 23 reference dumps, also with unreachable objects kept (target/p3-08/keep.py); core tests html_report (a <script> name is text)","html-report command and MCP tool html_report (QB3). The system properties, threads and suspect details sections say not available until P3-502"
-P3-09,3,basics,Unreachable objects histogram,unreachable_objects,wrong,todo,,Depends on P0-01 and P0-02
-P3-10,3,basics,System properties,system_properties,missing,todo,,
-P4-01,4,threads,Thread overview with stacks and locals as an expandable tree,thread_overview,partial,todo,,
-P4-02,4,threads,Thread details,thread_details,partial,todo,,
-P4-03,4,threads,Thread stacks,thread_stack,partial,todo,,
-P4-04,4,classloaders,Class loader explorer,ClassLoaderExplorerQuery,partial,todo,,Phase 0 gate 2: the classloader report puts the loader object's own retained size (19 KB) next to the shallow size of all its instances (74 KB).
+P3-09,3,basics,Unreachable objects histogram,unreachable_objects,wrong,todo,,Depends on P0-01 and P0-02 Spec: docs/parity/specs/P3-09-unreachable.md
+P3-10,3,basics,System properties,system_properties,missing,todo,,Spec: docs/parity/specs/P3-10-system-properties.md
+P4-01,4,threads,Thread overview with stacks and locals as an expandable tree,thread_overview,partial,todo,,Spec: docs/parity/specs/P4-01-03-threads.md
+P4-02,4,threads,Thread details,thread_details,partial,todo,,Spec: docs/parity/specs/P4-01-03-threads.md
+P4-03,4,threads,Thread stacks,thread_stack,partial,todo,,Spec: docs/parity/specs/P4-01-03-threads.md
+P4-04,4,classloaders,Class loader explorer,ClassLoaderExplorerQuery,partial,todo,,Phase 0 gate 2: the classloader report puts the loader object's own retained size (19 KB) next to the shallow size of all its instances (74 KB). Spec: docs/parity/specs/P4-04-class-loader-explorer.md
 P4-05,4,classloaders,Duplicate classes,duplicate_classes,exists,todo,,Not compared with MAT yet
 P4-06,4,collections,Known-collection table: how to read size and backing array per JDK and library class,inspections/collectionextract,partial,todo,,Do this first. The other collection rows depend on it
 P4-07,4,collections,Collections grouped by size,collections_grouped_by_size,missing,todo,,
