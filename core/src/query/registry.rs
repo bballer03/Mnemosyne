@@ -345,6 +345,17 @@ const LOADER_COLUMNS: &[Column] = &[
     column("instances", ColumnKind::Count, true),
 ];
 
+const DUPLICATE_CLASSES: &str = "duplicate_classes";
+
+/// `count` is how many classes have the name; the other two say what one
+/// loader defined in all, so that they do not add up.
+const DUPLICATE_COLUMNS: &[Column] = &[
+    column("class_name", ColumnKind::Text, false),
+    column("count", ColumnKind::Count, true),
+    column("defined_classes", ColumnKind::Count, false),
+    column("instances", ColumnKind::Count, false),
+];
+
 const CLASS_REFERENCES: &str = "class_references";
 
 const OBJECT_INFO: &str = "object_info";
@@ -579,6 +590,16 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: LOADER_FLAGS,
         objects: Objects::Optional,
         columns: LOADER_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: DUPLICATE_CLASSES,
+        category: "Class Loaders",
+        help: "List the class names that more than one class has, and their loaders",
+        flags: &[],
+        objects: Objects::None,
+        columns: DUPLICATE_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
     },
@@ -2034,6 +2055,7 @@ pub fn run_query_on(
                 threads::thread_details(snapshot, dominator, set, &names)?
             })
         }
+        DUPLICATE_CLASSES => Body::Made(loaders::duplicate_classes(snapshot)),
         CLASS_LOADER_EXPLORER => Body::Made(loaders::class_loader_explorer(
             snapshot,
             input.as_ref(),
