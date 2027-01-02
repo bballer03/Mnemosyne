@@ -44,6 +44,7 @@ fn main() {
             commands::pick_heap_file,
             commands::take_startup_heap_file,
             commands::load_heap_from_source,
+            commands::choose_heap,
             commands::run_desktop_analysis,
             commands::run_ci_check,
             commands::generate_desktop_flamegraph,

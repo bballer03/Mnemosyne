@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mnemosyne_core::hprof::ObjectGraph;
+use mnemosyne_core::hprof::{Heaps, ObjectGraph};
 use mnemosyne_core::query::{
     run_query_on, select_oql, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects,
     PathsFound, QueryTable, Retained, Row, QUERIES,
@@ -205,8 +205,9 @@ pub struct QueryRows {
     pub rows: Vec<QueryRow>,
     /// The rows after these and their sums; absent when there are none.
     pub more: Option<Value>,
-    /// What the dump holds that the answer leaves out.
-    pub note: Option<String>,
+    /// Set if the file holds several heaps: which one this is, and when each
+    /// starts.
+    pub heaps: Option<Heaps>,
     /// How many paths to GC roots a `path2gc` result holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paths: Option<PathsFound>,
@@ -457,7 +458,7 @@ impl QueryResult {
                 })
                 .collect(),
             more,
-            note: graph.heap_note(),
+            heaps: graph.heaps().cloned(),
             paths: table.paths,
         })
     }

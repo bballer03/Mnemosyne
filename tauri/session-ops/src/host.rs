@@ -21,7 +21,7 @@ use crate::{
     DEFAULT_DOMINATOR_CHILDREN_LIMIT,
 };
 use mnemosyne_core::graph::{build_dominator_tree_controlled, DominatorTree};
-use mnemosyne_core::hprof::ObjectGraph;
+use mnemosyne_core::hprof::{select_heap, ObjectGraph};
 use mnemosyne_core::snapshot::SnapshotStore;
 use mnemosyne_core::snapshot::{Snapshot, SnapshotManifest};
 use mnemosyne_core::workflow::WorkflowDescription;
@@ -281,16 +281,7 @@ pub async fn run_desktop_analysis(
     emit_completed(&observer, OperationPhase::Accepted, started);
     emit_indeterminate(&observer, OperationPhase::Opening, started);
 
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&input.source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &input.source_id)?;
     let display_name = display_name_for_path(&path);
     let mode = input.mode.as_deref().unwrap_or("incident");
     if mode.eq_ignore_ascii_case("overview") {
@@ -533,16 +524,7 @@ pub async fn run_ci_check(
     input: DesktopCiCheckInput,
     state: &HeapSession,
 ) -> Result<Value, String> {
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&input.source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &input.source_id)?;
 
     let baseline_path = if let Some(baseline_id) = input.baseline_source_id.as_ref() {
         let sources = state
@@ -698,16 +680,7 @@ pub async fn generate_desktop_flamegraph(
     emit_completed(&observer, OperationPhase::Accepted, started);
     emit_indeterminate(&observer, OperationPhase::Opening, started);
 
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&input.source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &input.source_id)?;
     let display_name = display_name_for_path(&path);
 
     let root = match input.root.as_deref().unwrap_or("dominator") {
@@ -902,16 +875,7 @@ pub async fn export_desktop_report(
     emit_completed(&observer, OperationPhase::Accepted, started);
     emit_indeterminate(&observer, OperationPhase::Opening, started);
 
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&input.source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &input.source_id)?;
     ensure_loaded_heap_matches(state, Some(&path))?;
     let analysis = state
         .analysis
@@ -1067,6 +1031,42 @@ pub fn cancel_operation(operation_id: String, state: &HeapSession) -> CancelOper
     state.operations.cancel(&operation_id)
 }
 
+/// The path of a picked source. The heap chosen in that file, or the usual one,
+/// is what the read that follows takes.
+fn selected_source(state: &HeapSession, source_id: &str) -> Result<String, String> {
+    let path = state
+        .selected_sources
+        .lock()
+        .map_err(|_| LOCK_ERROR.to_string())?
+        .get(source_id)
+        .cloned()
+        .ok_or_else(|| UNKNOWN_SOURCE.to_string())?;
+    select_chosen_heap(state, &path)?;
+    Ok(path)
+}
+
+fn select_chosen_heap(state: &HeapSession, path: &str) -> Result<(), String> {
+    let chosen = state
+        .chosen_heaps
+        .lock()
+        .map_err(|_| LOCK_ERROR.to_string())?;
+    // 0 is no choice.
+    select_heap(chosen.get(path).copied().unwrap_or(0));
+    Ok(())
+}
+
+/// Read heap `number` of the file of a source from now on. The caller opens the
+/// source again; a number the file has not fails there.
+pub fn choose_heap(source_id: String, number: u32, state: &HeapSession) -> Result<(), String> {
+    let path = selected_source(state, &source_id)?;
+    state
+        .chosen_heaps
+        .lock()
+        .map_err(|_| LOCK_ERROR.to_string())?
+        .insert(path, number);
+    Ok(())
+}
+
 pub async fn load_heap_from_source(
     source_id: String,
     context: Option<OperationContext>,
@@ -1074,16 +1074,7 @@ pub async fn load_heap_from_source(
     state: &HeapSession,
 ) -> Result<OperationEnvelope<HeapLoadSummary>, String> {
     let context = require_operation_context(context)?;
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &source_id)?;
 
     load_heap_internal(path, Some(source_id), context, events, state).await
 }
@@ -1098,6 +1089,7 @@ pub async fn load_heap(
     if !is_supported_heap_path(&path) {
         return Err(INVALID_HEAP_EXTENSION.to_string());
     }
+    select_chosen_heap(state, &path)?;
     load_heap_internal(path, None, context, events, state).await
 }
 
@@ -2009,16 +2001,7 @@ pub async fn save_snapshot(
         &state.operations,
     )?;
     emit_completed(&observer, OperationPhase::Accepted, started);
-    let path = {
-        let sources = state
-            .selected_sources
-            .lock()
-            .map_err(|_| LOCK_ERROR.to_string())?;
-        sources
-            .get(&input.source_id)
-            .cloned()
-            .ok_or_else(|| UNKNOWN_SOURCE.to_string())?
-    };
+    let path = selected_source(state, &input.source_id)?;
 
     let heap_path = path.clone();
     let background_observer = observer.clone();

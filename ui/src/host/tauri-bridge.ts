@@ -206,6 +206,7 @@ export async function injectHostBridges(): Promise<boolean> {
       normalizePickHeapFileResult(await call("take_startup_heap_file")),
     loadHeapFromSource: (sourceId) =>
       invokeOperation("open", (context) => call("load_heap_from_source", { sourceId, context })),
+    chooseHeap: (sourceId, number) => call("choose_heap", { sourceId, number }),
     runDesktopAnalysis: (input) =>
       invokeOperation("analyze", (context) =>
         call("run_desktop_analysis", { input: { ...input, context } }),

@@ -5,9 +5,18 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-24, P2-27, P2-28
+**Next three rows:** P2-27, P2-28, then the phase 2 gate
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-24 done (choose the heap)
+- `choose_heap(sourceId, number)` (host.rs), then the usual reopen. Every read of
+  a picked source goes through `selected_source`, which sets that file's choice.
+- `QueryRows.heaps` replaces its `note`; `HeapChooser` in Workbench.tsx.
+- Checks: target/p2-24/browser.sh (all 29 tests: `.` under heavy.lock). Rust,
+  session-ops and UI suites pass. No diff.py: no query's rows changed.
+- Seen, not touched: `cargo clippy -p mnemosyne-desktop-session` (in tauri/) fails
+  on two old lines of host.rs, and `cargo fmt --check` there on log_redact.rs.
 
 ## P2-29 done (field names in the dialog)
 - core query `reference_fields` (inspect.rs); `FieldNames` in Palette.tsx.

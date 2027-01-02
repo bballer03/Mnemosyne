@@ -146,7 +146,6 @@ function facts(heap: HeapFacts, path: string, fileSize: number | undefined): [st
     ["Taken", text("taken")],
     ["File", path],
     ["File size", fileSize === undefined ? NOT_AVAILABLE : `${count(fileSize)} bytes`],
-    ...(heap.heap === null ? [] : [["Heap", text("heap")] as [string, string]]),
   ];
 }
 

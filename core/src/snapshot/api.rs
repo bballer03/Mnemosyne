@@ -6,8 +6,8 @@
 use crate::graph::UnreachableSet;
 pub use crate::hprof::Object;
 use crate::hprof::{
-    read_all_fields, read_field, ClassId, ClassInfo, FieldValue, GcRoot, ObjectGraph, ObjectId,
-    StackFrame, StackTrace,
+    read_all_fields, read_field, ClassId, ClassInfo, FieldValue, GcRoot, Heaps, ObjectGraph,
+    ObjectId, StackFrame, StackTrace,
 };
 use crate::snapshot::column::Column;
 
@@ -22,6 +22,8 @@ pub trait Snapshot: Sync {
     fn reference_size(&self) -> u8;
     /// Which heap of the file this is, if the file holds several.
     fn heap_note(&self) -> Option<String>;
+    /// The heaps of the file, if it holds more than one.
+    fn heaps(&self) -> Option<&Heaps>;
     /// When this heap was written, in milliseconds since 1970, if the file says.
     fn taken_millis(&self) -> Option<u64>;
     /// The byte order of UTF-16 text in `byte[]` strings.
@@ -113,6 +115,10 @@ impl Snapshot for ObjectGraph {
 
     fn heap_note(&self) -> Option<String> {
         self.heaps.note()
+    }
+
+    fn heaps(&self) -> Option<&Heaps> {
+        self.heaps.several()
     }
 
     fn reference_size(&self) -> u8 {

@@ -6,12 +6,14 @@ import "@fontsource/ibm-plex-sans/600.css";
 import "./workbench.css";
 
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
+import { chooseHeap } from "../features/artifact-loader/desktop-heap-client";
 import { getRememberedDesktopHeapSource } from "../features/artifact-loader/desktop-heap-session";
 import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
 import { DesktopOpenHeapMenuHandler } from "../features/investigation/DesktopOpenHeapMenuHandler";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
+import { applyOpenedHeap, openDesktopHeapFromSource } from "../features/investigation/workspace-actions";
 import { cancelOperation } from "../host/tauri-bridge";
 import { count, NOT_AVAILABLE, size } from "./format";
 import { Inspector, useInspector } from "./Inspector";
@@ -354,6 +356,73 @@ function References({ tab, onMenu, onQuery }: Pick<ResultProps, "tab" | "onMenu"
   );
 }
 
+/** Which heap of a file of several is open, and the others to open instead. */
+function HeapChooser() {
+  const heaps = useWorkbenchStore((state) => state.heaps);
+  const navigate = useNavigate();
+  const [menu, setMenu] = useState<At>();
+  const [opening, setOpening] = useState<number>();
+  const [failed, setFailed] = useState<string>();
+  // A heap opened from a snapshot or an artifact may have no source to read again.
+  const source = getRememberedDesktopHeapSource();
+  if (opening !== undefined) {
+    return <span role="status">Opening heap {opening}…</span>;
+  }
+  if (!heaps) return null;
+  const { read, seconds } = heaps;
+  // HotSpot records no times, so they are shown only if a file has some.
+  const timed = seconds.some((at) => at > 0);
+
+  async function choose(number: number) {
+    setMenu(undefined);
+    if (number === read || !source) return;
+    setOpening(number);
+    setFailed(undefined);
+    try {
+      await chooseHeap(source.sourceId, number);
+      const result = await openDesktopHeapFromSource(source.sourceId, source.displayName);
+      if (result.status === "ready") applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
+      // A failed open can close the old heap; the home page then says why.
+      else if (!useArtifactStore.getState().artifact) navigate("/");
+      else if (result.status === "error") setFailed(result.message);
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : String(error));
+    } finally {
+      setOpening(undefined);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={menu !== undefined}
+        disabled={!source}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          const { left, bottom } = event.currentTarget.getBoundingClientRect();
+          setMenu(menu ? undefined : { x: left, y: bottom });
+        }}
+      >
+        Heap {read} of {seconds.length}<span aria-hidden> ⌄</span>
+      </button>
+      {menu ? (
+        <Menu at={menu} label="Heaps of this file" onClose={() => setMenu(undefined)}>
+          {seconds.map((at, index) => (
+            <button key={index} type="button" role="menuitem" onClick={() => void choose(index + 1)}>
+              Heap {index + 1}
+              {timed ? ` at +${at.toFixed(1)} s` : ""}
+              {index + 1 === read ? " (open)" : ""}
+            </button>
+          ))}
+        </Menu>
+      ) : null}
+      {failed ? <span role="alert" className="wb-bad">{failed}</span> : null}
+    </>
+  );
+}
+
 export function Workbench() {
   const artifact = useArtifactStore((state) => state.artifact);
   const artifactName = useArtifactStore((state) => state.artifactName);
@@ -489,6 +558,7 @@ export function Workbench() {
       <header>
         <strong>Mnemosyne</strong>
         <span className="wb-mono">{getRememberedDesktopHeapSource()?.displayName ?? artifactName}</span>
+        <HeapChooser />
         <span className="wb-muted">
           {heap
             ? `${size(Number(heap.used_heap))} heap · ${count(Number(heap.objects))} objects · ${count(Number(heap.classes))} classes`
@@ -588,7 +658,6 @@ export function Workbench() {
           </span>
         ) : null}
         {tab?.table && tab.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab)}</span> : null}
-        {table?.note ? <span>{table.note}</span> : null}
         {said ? <span role="alert">{said}</span> : null}
         <RunningStatus />
       </footer>

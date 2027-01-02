@@ -45,6 +45,11 @@ pub async fn dispatch(
             )
             .await?,
         ),
+        "choose_heap" => json(host::choose_heap(
+            arg(args, "sourceId")?,
+            arg(args, "number")?,
+            state,
+        )?),
         "unload_heap" => json(host::unload_heap(state)?),
         "get_references" => json(host::get_references(arg(args, "objectId")?, state).await?),
         "get_referrers" => json(host::get_referrers(arg(args, "objectId")?, state).await?),

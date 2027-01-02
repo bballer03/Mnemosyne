@@ -44,6 +44,9 @@
  * The one of copying takes DUMP (generated-compressed.hprof), MNEMOSYNE_WEB and
  * MNEMOSYNE_CLI; COPY_SCREENSHOT keeps a picture.
  *
+ * The one of choosing a heap takes TWO_HEAPS (two-heaps.hprof), DUMP,
+ * MNEMOSYNE_WEB and MNEMOSYNE_CLI; HEAPS_SCREENSHOT keeps pictures.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
@@ -2884,5 +2887,91 @@ test("the selected rows are copied by address, class, value, query and as shown,
     await browser.close();
     server.kill();
     await server.exited;
+  }
+}, 180_000);
+
+test("a file of several heaps says which one is open, and another is chosen", async () => {
+  const { MNEMOSYNE_CLI, TWO_HEAPS, HEAPS_SCREENSHOT } = process.env;
+  if (!DUMP || !TWO_HEAPS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, TWO_HEAPS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  // The objects of each heap, as the CLI counts them.
+  const [first, second] = ["1", "2"].map((number) => {
+    const out = Bun.spawnSync([resolve(MNEMOSYNE_CLI), "--heap-number", number, "run", resolve(TWO_HEAPS), "heap_dump_overview"]);
+    expect(out.exitCode).toBe(0);
+    const row = out.stdout.toString().split("\n").find((line) => line.includes(" | "))!;
+    return `${count(Number(row.split(" | ")[1]))} objects`;
+  });
+  expect(first).not.toBe(second);
+
+  const browser = await chromium.launch({ channel: "chrome" });
+  const open = async (dump: string) => {
+    const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(dump), "--ui", resolve(import.meta.dir, "../dist")], {
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    const line = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(line.value).trim());
+    await inWorkbench(page);
+    await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor({ timeout: 60_000 });
+    return { server, page, errors };
+  };
+  let server: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    const two = await open(TWO_HEAPS);
+    server = two.server;
+    const { page, errors } = two;
+    const header = page.locator(".wb header");
+    const chooser = header.getByRole("button", { name: /^Heap \d+ of \d+$/ });
+    expect(await chooser.innerText()).toContain("Heap 1 of 2");
+    expect(await header.innerText()).toContain(first);
+    // The header says which heap; the command line's way to choose has no place here.
+    expect(await page.locator(".wb").innerText()).not.toContain("--heap-number");
+
+    // A class that only the second heap has objects of.
+    const late = async () => {
+      await page.keyboard.press("Control+k");
+      await page.getByRole("combobox").fill("histogram");
+      await page.keyboard.press("Enter");
+      const filter = page.locator(".wb-class-filter input");
+      await filter.fill("TwoHeaps\\$Late");
+      await filter.press("Enter");
+      await page.locator("footer", { hasText: /\d of \d+ rows/ }).waitFor();
+      return page.locator(".wb-table tbody").innerText();
+    };
+
+    await chooser.click();
+    const menu = page.getByRole("menu", { name: "Heaps of this file" });
+    expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Heap 1 (open)", "Heap 2"]);
+    if (HEAPS_SCREENSHOT) await page.screenshot({ path: HEAPS_SCREENSHOT });
+    // From the keyboard.
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await header.getByRole("button", { name: "Heap 2 of 2" }).waitFor({ timeout: 60_000 });
+    await header.getByText(second).waitFor({ timeout: 60_000 });
+    if (HEAPS_SCREENSHOT) {
+      await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor();
+      await page.screenshot({ path: HEAPS_SCREENSHOT.replace(/\.png$/, "-second.png") });
+    }
+    expect(await late()).toContain("700");
+
+    await chooser.click();
+    await menu.getByRole("menuitem", { name: "Heap 1" }).click();
+    await header.getByRole("button", { name: "Heap 1 of 2" }).waitFor({ timeout: 60_000 });
+    await header.getByText(first).waitFor({ timeout: 60_000 });
+    expect(errors).toEqual([]);
+    server.kill();
+
+    // A file of one heap has nothing to choose.
+    const one = await open(DUMP);
+    server = one.server;
+    expect(await one.page.locator(".wb header").getByRole("button", { name: /^Heap/ }).count()).toBe(0);
+    expect(one.errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server?.kill();
   }
 }, 180_000);

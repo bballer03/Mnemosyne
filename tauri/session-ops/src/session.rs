@@ -27,6 +27,8 @@ pub struct HeapSession {
     pub heap_path: RwLock<Option<String>>,
     /// Opaque source IDs → absolute paths retained only on the native side.
     pub selected_sources: Mutex<HashMap<String, String>>,
+    /// The heap chosen in a file of several, by path.
+    pub chosen_heaps: Mutex<HashMap<String, u32>>,
     pub operations: OperationRegistry,
     /// Registry query results held for the UI.
     pub queries: QueryStore,
@@ -45,6 +47,7 @@ impl HeapSession {
             config: RwLock::new(AppConfig::default()),
             heap_path: RwLock::new(None),
             selected_sources: Mutex::new(HashMap::new()),
+            chosen_heaps: Mutex::new(HashMap::new()),
             operations: OperationRegistry::default(),
             queries: QueryStore::default(),
             snapshot_root: default_snapshot_store_root(),

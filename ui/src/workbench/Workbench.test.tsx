@@ -22,7 +22,6 @@ const page: QueryPage = {
   totalRows: 1,
   totals: { objects: 3, shallow_size: 48 },
   rows: [{ id: 0, cells: ["a.B", 3, 48], hasChildren: false }],
-  note: null,
 };
 
 const facts: QueryPage = {
@@ -32,7 +31,6 @@ const facts: QueryPage = {
   totalRows: 1,
   totals: {},
   rows: [{ id: 0, cells: [48, 3, 1], hasChildren: false }],
-  note: null,
 };
 
 const biggest: QueryPage = {
@@ -50,7 +48,6 @@ const biggest: QueryPage = {
     { id: 0, cells: ["0x00000010", "a.Big", 36, [36, 48]], hasChildren: false },
     { id: 1, cells: [null, "Remainder", 12, [12, 48]], hasChildren: false },
   ],
-  note: null,
 };
 
 /** Each run waits for the test to answer it. */

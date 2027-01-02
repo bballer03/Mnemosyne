@@ -36,7 +36,6 @@ export type Table = Arrange & {
   objects?: boolean;
   /** What a second set of a row is called, where rows have two. */
   otherSet?: string | null;
-  note: string | null;
   paths?: PathsFound;
   /** Top level rows before any filter. */
   allRows: number;
@@ -76,7 +75,6 @@ export function newTable(page: QueryPage): Table {
     tree: page.tree,
     objects: page.objects,
     otherSet: page.otherSet,
-    note: page.note,
     paths: page.paths,
     allRows: page.totalRows,
     arrangement: 0,

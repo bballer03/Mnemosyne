@@ -54,10 +54,13 @@ export type QueryPage = {
   /** Sums over those rows, of the columns that can be summed. */
   totals: Record<string, number>;
   rows: QueryRow[];
-  note: string | null;
+  /** Set if the file holds several heaps: the one read, from 1, and when each starts. */
+  heaps?: Heaps | null;
   /** What a result of `path2gc` holds. */
   paths?: PathsFound;
 };
+
+export type Heaps = { read: number; seconds: number[] };
 
 /** `more`: there is at least one path more. */
 /** `of` is set for the merged paths of a set: `count` of its `of` objects have a path. */

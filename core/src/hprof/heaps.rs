@@ -62,6 +62,11 @@ impl Heaps {
             .map_or(0, |seconds| (seconds * 1000.0) as u64)
     }
 
+    /// This, if the file holds more than one heap.
+    pub(crate) fn several(&self) -> Option<&Self> {
+        (self.seconds.len() > 1).then_some(self)
+    }
+
     /// Which heap this is and what else there is, if there is a choice.
     pub fn note(&self) -> Option<String> {
         if self.seconds.len() < 2 {

@@ -135,6 +135,15 @@ pub async fn load_heap_from_source(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn choose_heap(
+    source_id: String,
+    number: u32,
+    state: State<'_, HeapSession>,
+) -> Result<(), String> {
+    host::choose_heap(source_id, number, &state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn load_heap(
     path: String,
     context: Option<OperationContext>,

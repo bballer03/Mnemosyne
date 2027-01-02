@@ -4,7 +4,7 @@ import { useInvestigationStore } from "../features/investigation/investigation-s
 import { isOperationCancelledError } from "../host/operation-protocol";
 import { sentenceCase } from "./format";
 import { firstRun, MERGED, openPaths, PATHS, pathsTitle, withArguments, withPaths } from "./paths";
-import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows } from "./query-client";
+import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows, type Heaps } from "./query-client";
 import {
   CHUNK,
   message,
@@ -85,6 +85,8 @@ type WorkbenchState = {
   visits: string[];
   at: number;
   facts?: HeapFacts;
+  /** The heaps to choose from, if the file holds several. */
+  heaps?: Heaps;
   /** Retained sizes are measured, not estimated. */
   exact: boolean;
   /** The retained sizes being worked out now: rows done, of how many. */
@@ -318,7 +320,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
     },
     reset: (heap) => {
-      if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined });
+      if (heap !== get().heap) set({ heap, ...fresh(), facts: undefined, heaps: undefined });
     },
     load: async () => {
       const bridge = queryBridge();
@@ -333,7 +335,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         release(told.resultId);
         if (!wanted()) return;
         const { cells } = told.rows[0]!;
-        set({ facts: Object.fromEntries(told.columns.map((column, at) => [column.name, cells[at]!])) });
+        set({
+          facts: Object.fromEntries(told.columns.map((column, at) => [column.name, cells[at]!])),
+          heaps: told.heaps ?? undefined,
+        });
         const biggest = await bridge.runQuery(["biggest_objects"]);
         if (!wanted()) {
           release(biggest.resultId);
