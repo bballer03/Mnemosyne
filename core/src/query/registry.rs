@@ -378,6 +378,8 @@ const PATTERN: &str = "pattern";
 const FIELD: &str = "field";
 const COLLISION_RATIO: &str = "map_collision_ratio";
 const CONSTANT_ARRAYS: &str = "primitive_arrays_with_a_constant_value";
+const CHAR_WASTE: &str = "waste_in_char_arrays";
+const MINIMUM_WASTE: &str = "minimumWaste";
 const HASH_ENTRIES: &str = "hash_entries";
 const LIST_VALUES: &str = "extract_list_values";
 const SET_VALUES: &str = "hash_set_values";
@@ -677,12 +679,28 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: made_by_the_caller,
     },
     QuerySpec {
+        name: CHAR_WASTE,
+        category: "Strings",
+        help: "Find the char[] much longer than the strings that use them (Java 8 and older)",
+        flags: &[custom(
+            MINIMUM_WASTE,
+            "how many characters no string may use before an array is listed (default 50)",
+        )],
+        objects: Objects::None,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
         name: FIND_STRINGS,
         category: "Strings",
         help: "Find the strings, or other objects with text, that a pattern matches as a whole",
         flags: &[
             INCLUDE_SUBCLASSES_FLAG,
-            custom(PATTERN, "the regular expression, which must match the whole text (needed)"),
+            custom(
+                PATTERN,
+                "the regular expression, which must match the whole text (needed)",
+            ),
         ],
         objects: Objects::Optional,
         columns: FOUND_COLUMNS,
@@ -695,7 +713,10 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group objects by their text, or by what a field holds, to find what repeats",
         flags: &[
             INCLUDE_SUBCLASSES_FLAG,
-            custom(FIELD, "group by what this field holds; dots follow references"),
+            custom(
+                FIELD,
+                "group by what this field holds; dots follow references",
+            ),
         ],
         objects: Objects::Required,
         columns: GROUPED_VALUE_COLUMNS,
@@ -2616,7 +2637,7 @@ pub fn run_query_on(
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
                             CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
-                            | VALUE_ATTRIBUTE | PATTERN | FIELD => {
+                            | VALUE_ATTRIBUTE | PATTERN | FIELD | MINIMUM_WASTE => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2698,6 +2719,14 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )?),
+        CHAR_WASTE => {
+            let minimum = own.get(MINIMUM_WASTE).map_or(Ok(50), |given| {
+                given
+                    .parse()
+                    .map_err(|_| format!("-{MINIMUM_WASTE} takes a whole number, not '{given}'"))
+            })?;
+            Body::Objects(collections::char_waste::wasting_arrays(snapshot, minimum)?)
+        }
         FIND_STRINGS => {
             let pattern = own.get(PATTERN).filter(|pattern| !pattern.is_empty());
             let pattern = pattern.ok_or_else(|| format!("{FIND_STRINGS} needs -{PATTERN}"))?;
@@ -2850,6 +2879,13 @@ pub fn run_query_on(
     if matches!(query.name, LIST_OBJECTS | LIST_VALUES | SET_VALUES) {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
+            parent: None,
+        });
+    }
+    // Its rows open to the strings that use each array.
+    if query.name == CHAR_WASTE {
+        table.walk = Some(Walk {
+            inbound: true,
             parent: None,
         });
     }

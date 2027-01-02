@@ -25,6 +25,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import shared_chars
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OUT = REPO / "target/parity-dumps"
@@ -57,7 +59,14 @@ def generate():
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
             leaky(classes), component(classes),
-            duplicates(classes), lists(classes)]
+            duplicates(classes), lists(classes), shared_chars_dump()]
+
+
+def shared_chars_dump():
+    path = OUT / "shared-chars.hprof"
+    if not path.exists():
+        shared_chars.write(path)
+    return path
 
 
 def lists(classes):

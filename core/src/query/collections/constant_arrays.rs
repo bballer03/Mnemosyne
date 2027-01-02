@@ -20,7 +20,9 @@ pub(in crate::query) fn constant_arrays(
     set: Option<&ObjectSet>,
 ) -> Result<Vec<Row>, String> {
     if !snapshot.values_available() {
-        return Err("not available: the dump cannot be read, so what arrays hold is unknown".into());
+        return Err(
+            "not available: the dump cannot be read, so what arrays hold is unknown".into(),
+        );
     }
     // Class name, element type, length and the bits of the value.
     let mut groups: BTreeMap<(String, u8, u32, u64), Group> = BTreeMap::new();
