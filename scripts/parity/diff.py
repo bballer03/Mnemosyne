@@ -45,6 +45,7 @@ from xml.sax.saxutils import escape
 
 import basics
 import collection_queries
+import constant_arrays
 import components
 import consumers
 import html_report
@@ -2376,6 +2377,7 @@ def compare_dump(source, dump, show):
         ("collections grouped by size", None if no_graph else collection_queries.diff_grouped_by_size(sys.modules[__name__], dump)),
         ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
         ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
+        ("constant primitive arrays", None if no_graph else constant_arrays.diff(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),
         ("hash entries", None if no_graph else collection_queries.diff_hash_entries(sys.modules[__name__], dump)),
         ("list and set values", None if no_graph else collection_queries.diff_values(sys.modules[__name__], dump)),

@@ -373,6 +373,7 @@ const FILL_RATIO: &str = "collection_fill_ratio";
 const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
 const COLLISION_RATIO: &str = "map_collision_ratio";
+const CONSTANT_ARRAYS: &str = "primitive_arrays_with_a_constant_value";
 const HASH_ENTRIES: &str = "hash_entries";
 const LIST_VALUES: &str = "extract_list_values";
 const SET_VALUES: &str = "hash_set_values";
@@ -498,6 +499,15 @@ const COLLISION_COLUMNS: &[Column] = &[
 const ARRAYS_BY_SIZE_COLUMNS: &[Column] = &[
     column("length", ColumnKind::Count, false),
     column("instance_size", ColumnKind::Bytes, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const CONSTANT_ARRAY_COLUMNS: &[Column] = &[
+    column("class_name", ColumnKind::Text, false),
+    column("length", ColumnKind::Count, false),
+    column("value", ColumnKind::Text, false),
     column("objects", ColumnKind::Count, true),
     column("shallow_size", ColumnKind::Bytes, true),
     column("min_retained_size", ColumnKind::Bytes, false),
@@ -632,6 +642,16 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: &[INCLUDE_SUBCLASSES_FLAG],
         objects: Objects::Optional,
         columns: ARRAYS_BY_SIZE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: CONSTANT_ARRAYS,
+        category: "Collections",
+        help: "Group the primitive arrays that hold one value only, as unused buffers do",
+        flags: &[],
+        objects: Objects::Optional,
+        columns: CONSTANT_ARRAY_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
     },
@@ -2626,6 +2646,11 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )),
+        CONSTANT_ARRAYS => Body::Made(collections::constant_arrays::constant_arrays(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )?),
         COLLISION_RATIO => {
             let custom = custom_collection(query.name, &own)?;
             let (rows, left_out) = collections::collision_ratio(

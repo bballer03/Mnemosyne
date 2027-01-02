@@ -20,6 +20,7 @@ use super::overview::subclasses;
 use super::registry::{Row, RowOf, Section};
 use super::{CellValue, ObjectSet};
 
+pub(crate) mod constant_arrays;
 pub(crate) mod entries;
 pub(crate) mod values;
 
