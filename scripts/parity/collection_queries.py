@@ -1,5 +1,5 @@
 """diff.py's comparison of the collection queries with MAT's queries of the
-same names (P4-06 to P4-08).
+same names (P4-06 to P4-10).
 
 It takes diff.py's module as `d`.
 """
@@ -72,14 +72,37 @@ def diff_grouped_by_size(d, dump):
     return faults
 
 
+def diff_arrays_by_size(d, dump):
+    name, faults = "arrays_grouped_by_size", []
+    for wanted in [".*", r"int\[\]", r"java.lang.Object\[\]", "java.util.HashMap"]:
+        command = f"{name} {wanted}"
+        theirs = [tuple(row[:5]) for row in d.csv_rows(d.mat_query(dump, command))]
+        found, mine = compare(d, dump, name, "", wanted, theirs,
+                              lambda row: (-int(row[3]), int(row[0]), int(row[1])))
+        faults += found
+        if wanted == ".*":
+            faults += selections(d, dump, name, mine, 2)
+    return faults
+
+
 def diff_fill_ratio(d, dump):
-    name, faults = "collection_fill_ratio", []
     cases = [("", wanted) for wanted in SETS]
     cases += [("-segments=10", ".*"), ("-segments=3", ".*")] + own_cases(d, dump, OWN_FILL)
+    return fill_ratios(d, dump, "collection_fill_ratio", 5, cases)
+
+
+def diff_array_fill_ratio(d, dump):
+    cases = [("", wanted) for wanted in SETS]
+    cases += [("-segments=10", ".*"), ("-segments=3", ".*")]
+    return fill_ratios(d, dump, "array_fill_ratio", 1, cases)
+
+
+def fill_ratios(d, dump, name, top, cases):
+    faults = []
     for options, wanted in cases:
         command = f"{name} {options.replace('=', ' ')} {wanted}"
         # MAT bounds the range above the last one with the largest number there is.
-        theirs = [("> 5.00" if float(row[0]) > 5 else f"<= {float(row[0]):.2f}",
+        theirs = [(f"> {top:.2f}" if float(row[0]) > top else f"<= {float(row[0]):.2f}",
                    row[1], row[2], row[3], row[4])
                   for row in d.csv_rows(d.mat_query(dump, command))]
         found, mine = compare(d, dump, name, options, wanted, theirs,

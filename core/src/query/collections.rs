@@ -1,6 +1,7 @@
-//! Collections by how many elements they hold and by how full they are:
-//! `collections_grouped_by_size` and `collection_fill_ratio`. The table of the
-//! collection classes that can be read is here too.
+//! Collections and arrays by how many elements they hold and by how full they
+//! are: `collections_grouped_by_size`, `arrays_grouped_by_size`,
+//! `collection_fill_ratio` and `array_fill_ratio`. The table of the collection
+//! classes that can be read is here too.
 //! See docs/parity/specs/P4-06-known-collections.md and
 //! docs/parity/specs/P4-07-10-collection-distributions.md.
 
@@ -650,6 +651,57 @@ pub(super) fn grouped_by_size(
     Ok((rows, left_out(unread)))
 }
 
+/// The arrays grouped by their length and the size of one, primitive arrays
+/// too, largest shallow size first.
+pub(super) fn arrays_by_size(
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+    set: Option<&ObjectSet>,
+) -> Vec<Row> {
+    let mut groups: BTreeMap<(u64, u64), Group> = BTreeMap::new();
+    let ids = &snapshot.object_ids().0;
+    let count = set.map_or(ids.len() as u32, |set| set.numbers().len() as u32);
+    for at in walk(OperationPhase::Analyzing, "objects", 0..count) {
+        let number = set.map_or(at, |set| set.numbers()[at as usize]);
+        let Some(object) = snapshot.object(ids[number as usize]) else {
+            continue;
+        };
+        let (ObjectKind::ObjectArray { length } | ObjectKind::PrimitiveArray { length, .. }) =
+            object.kind
+        else {
+            continue;
+        };
+        groups
+            .entry((u64::from(length), snapshot.shallow_size(number)))
+            .or_default()
+            .add(snapshot, number);
+    }
+    let mut groups: Vec<((u64, u64), Group)> = groups.into_iter().collect();
+    // Stable, so groups of one shallow size stay by length.
+    groups.sort_by_key(|(_, group)| Reverse(group.shallow));
+    let all: Vec<&Group> = groups.iter().map(|(_, group)| group).collect();
+    let sizes = retained(snapshot, dominator, &all);
+    groups
+        .into_iter()
+        .zip(sizes)
+        .map(|(((length, instance), group), retained)| {
+            let cells = vec![
+                int(length),
+                int(instance),
+                int(group.numbers.len() as u64),
+                int(group.shallow),
+                int(retained),
+            ];
+            row(cells, format!("arrays of length {length}"), group.numbers)
+        })
+        .collect()
+}
+
+/// Where the ranges of fill ratios end. A hash table can hold more entries than
+/// it has slots; an array cannot, but a collection asked as one can.
+pub(super) const COLLECTION_TOP: f64 = 5.0;
+pub(super) const ARRAY_TOP: f64 = 1.0;
+
 /// The upper bound of the range `ratio` is in: the smallest `top - i * step`
 /// that is not below it, and 0 for an empty one. The bounds are computed as MAT
 /// computes them, since rounding moves ratios at a bound.
@@ -672,16 +724,16 @@ fn bound(ratio: f64, top: f64, segments: u32) -> f64 {
     bound
 }
 
-/// Collections and object arrays by their fill ratio, emptiest first.
+/// Collections and object arrays by their fill ratio, emptiest first. The
+/// ranges go up to `top`; one more holds what is above it.
 pub(super) fn fill_ratio(
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
     set: Option<&ObjectSet>,
+    top: f64,
     segments: u32,
     custom: Option<Custom<'_>>,
 ) -> Result<(Vec<Row>, Option<String>), String> {
-    /// A hash table can hold more entries than it has slots.
-    const TOP: f64 = 5.0;
     let slot = f64::from(snapshot.reference_size());
     // By the bound's bits, which are in the order of the numbers from 0 up.
     let mut groups: BTreeMap<u64, Group> = BTreeMap::new();
@@ -695,7 +747,7 @@ pub(super) fn fill_ratio(
             filled as f64 / capacity as f64
         };
         let group = groups
-            .entry(bound(ratio, TOP, segments).to_bits())
+            .entry(bound(ratio, top, segments).to_bits())
             .or_default();
         group.add(snapshot, number);
         if capacity > 0 {
@@ -712,7 +764,7 @@ pub(super) fn fill_ratio(
             let name = if bound.is_finite() {
                 format!("<= {bound:.2}")
             } else {
-                format!("> {TOP:.2}")
+                format!("> {top:.2}")
             };
             let cells = vec![
                 CellValue::Str(name.clone()),
@@ -721,7 +773,7 @@ pub(super) fn fill_ratio(
                 CellValue::Int(group.wasted),
                 int(retained),
             ];
-            let what = format!("collections with a fill ratio {name}");
+            let what = format!("objects with a fill ratio {name}");
             row(cells, what, group.numbers)
         })
         .collect();

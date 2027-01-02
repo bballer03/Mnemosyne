@@ -370,6 +370,8 @@ const CLASS_REFERENCES: &str = "class_references";
 
 const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
 const FILL_RATIO: &str = "collection_fill_ratio";
+const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
+const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
 
 const SEGMENTS: &str = "segments";
 const CUSTOM_CLASS: &str = "collection";
@@ -399,13 +401,17 @@ const BY_SIZE_FLAGS: &[FlagSpec] = &[
     SIZE_ATTRIBUTE_FLAG,
 ];
 
+const SEGMENTS_FLAG: FlagSpec = FlagSpec {
+    name: SEGMENTS,
+    help: "ranges for each 1.0 of fill ratio (default 5)",
+    value: FlagValue::Number,
+};
+
+const ARRAY_FILL_FLAGS: &[FlagSpec] = &[INCLUDE_SUBCLASSES_FLAG, SEGMENTS_FLAG];
+
 const FILL_FLAGS: &[FlagSpec] = &[
     INCLUDE_SUBCLASSES_FLAG,
-    FlagSpec {
-        name: SEGMENTS,
-        help: "ranges for each 1.0 of fill ratio (default 5)",
-        value: FlagValue::Number,
-    },
+    SEGMENTS_FLAG,
     CUSTOM_CLASS_FLAG,
     SIZE_ATTRIBUTE_FLAG,
     custom(
@@ -418,6 +424,15 @@ const FILL_FLAGS: &[FlagSpec] = &[
 /// so the groups' do not add up.
 const BY_SIZE_COLUMNS: &[Column] = &[
     column("length", ColumnKind::Count, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+/// An array's size goes by its length and the type of its elements.
+const ARRAYS_BY_SIZE_COLUMNS: &[Column] = &[
+    column("length", ColumnKind::Count, false),
+    column("instance_size", ColumnKind::Bytes, false),
     column("objects", ColumnKind::Count, true),
     column("shallow_size", ColumnKind::Bytes, true),
     column("min_retained_size", ColumnKind::Bytes, false),
@@ -540,6 +555,26 @@ pub const QUERIES: &[QuerySpec] = &[
         category: "Collections",
         help: "Group collections and object arrays by how full they are, with the space wasted",
         flags: FILL_FLAGS,
+        objects: Objects::Optional,
+        columns: FILL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: ARRAYS_BY_SIZE,
+        category: "Collections",
+        help: "Group arrays, primitive ones too, by their length and size",
+        flags: &[INCLUDE_SUBCLASSES_FLAG],
+        objects: Objects::Optional,
+        columns: ARRAYS_BY_SIZE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: ARRAY_FILL_RATIO,
+        category: "Collections",
+        help: "Group object arrays and collections by how full they are, in ranges up to 1",
+        flags: ARRAY_FILL_FLAGS,
         objects: Objects::Optional,
         columns: FILL_COLUMNS,
         tree: false,
@@ -2480,13 +2515,30 @@ pub fn run_query_on(
     }
     let mut note = None;
     let mut body = match query.name {
-        COLLECTIONS_BY_SIZE | FILL_RATIO => {
+        ARRAYS_BY_SIZE => Body::Made(collections::arrays_by_size(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )),
+        COLLECTIONS_BY_SIZE | FILL_RATIO | ARRAY_FILL_RATIO => {
             let custom = custom_collection(query.name, &own)?;
-            let (rows, left_out) = if query.name == FILL_RATIO {
-                let segments = threshold.unwrap_or(5);
-                collections::fill_ratio(snapshot, dominator, input.as_ref(), segments, custom)?
-            } else {
+            let (rows, left_out) = if query.name == COLLECTIONS_BY_SIZE {
                 collections::grouped_by_size(snapshot, dominator, input.as_ref(), custom)?
+            } else {
+                let top = if query.name == FILL_RATIO {
+                    collections::COLLECTION_TOP
+                } else {
+                    collections::ARRAY_TOP
+                };
+                let segments = threshold.unwrap_or(5);
+                collections::fill_ratio(
+                    snapshot,
+                    dominator,
+                    input.as_ref(),
+                    top,
+                    segments,
+                    custom,
+                )?
             };
             note = left_out;
             Body::Made(rows)

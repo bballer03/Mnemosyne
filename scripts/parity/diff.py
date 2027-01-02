@@ -2374,6 +2374,8 @@ def compare_dump(source, dump, show):
         ("duplicate classes query", None if no_graph else loaders.diff_duplicate_classes(sys.modules[__name__], dump)),
         ("collections grouped by size", None if no_graph else collection_queries.diff_grouped_by_size(sys.modules[__name__], dump)),
         ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
+        ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
+        ("array fill ratio", None if no_graph else collection_queries.diff_array_fill_ratio(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
         ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),
     ]
