@@ -8,6 +8,7 @@ mod inspect;
 mod leaks;
 mod links;
 mod loaders;
+mod names;
 mod overview;
 mod parser;
 mod paths;

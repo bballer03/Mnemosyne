@@ -1121,7 +1121,8 @@ LAST = threading.local()
 
 
 # The flags of `run` whose value is the next argument.
-VALUED = {"-skip", "-collection", "-size_attribute", "-array_attribute"}
+VALUED = {"-skip", "-collection", "-size_attribute", "-array_attribute",
+          "-key_attribute", "-value_attribute"}
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -2376,6 +2377,7 @@ def compare_dump(source, dump, show):
         ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
         ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),
+        ("hash entries", None if no_graph else collection_queries.diff_hash_entries(sys.modules[__name__], dump)),
         ("array fill ratio", None if no_graph else collection_queries.diff_array_fill_ratio(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
         ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),

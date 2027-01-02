@@ -51,7 +51,7 @@ fn class_name(snapshot: &impl Snapshot, class: ClassId) -> &str {
 }
 
 /// As Java writes a `float` or `double`, but for the exponent's `e`.
-fn decimal(value: impl std::fmt::Debug) -> String {
+pub(super) fn decimal(value: impl std::fmt::Debug) -> String {
     let text = format!("{value:?}");
     text.replace("inf", "Infinity")
 }

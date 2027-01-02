@@ -373,8 +373,11 @@ const FILL_RATIO: &str = "collection_fill_ratio";
 const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
 const COLLISION_RATIO: &str = "map_collision_ratio";
+const HASH_ENTRIES: &str = "hash_entries";
 
 const SEGMENTS: &str = "segments";
+const KEY_ATTRIBUTE: &str = "key_attribute";
+const VALUE_ATTRIBUTE: &str = "value_attribute";
 const CUSTOM_CLASS: &str = "collection";
 const SIZE_ATTRIBUTE: &str = "size_attribute";
 const ARRAY_ATTRIBUTE: &str = "array_attribute";
@@ -423,6 +426,29 @@ const COLLISION_FLAGS: &[FlagSpec] = &[
         ARRAY_ATTRIBUTE,
         "the field of -collection that holds its table",
     ),
+];
+
+const ENTRIES_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    custom(
+        CUSTOM_CLASS,
+        "a map class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+    custom(KEY_ATTRIBUTE, "the field of an entry that holds its key"),
+    custom(
+        VALUE_ATTRIBUTE,
+        "the field of an entry that holds its value",
+    ),
+];
+
+const ENTRIES_COLUMNS: &[Column] = &[
+    column("collection", ColumnKind::Text, false),
+    column("key", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
 ];
 
 const ARRAY_FILL_FLAGS: &[FlagSpec] = &[INCLUDE_SUBCLASSES_FLAG, SEGMENTS_FLAG];
@@ -612,6 +638,16 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: COLLISION_FLAGS,
         objects: Objects::Optional,
         columns: COLLISION_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: HASH_ENTRIES,
+        category: "Collections",
+        help: "List the key and value of each entry of maps and hash sets",
+        flags: ENTRIES_FLAGS,
+        objects: Objects::Optional,
+        columns: ENTRIES_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
     },
@@ -2478,7 +2514,8 @@ pub fn run_query_on(
                         match spec.name {
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
-                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE => {
+                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
+                            | VALUE_ATTRIBUTE => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2564,6 +2601,13 @@ pub fn run_query_on(
                 threshold.unwrap_or(5),
                 custom,
             )?;
+            note = left_out;
+            Body::Made(rows)
+        }
+        HASH_ENTRIES => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) =
+                collections::entries::hash_entries(snapshot, input.as_ref(), custom)?;
             note = left_out;
             Body::Made(rows)
         }
@@ -2750,10 +2794,35 @@ fn custom_collection<'a>(
     }
     let named = |name: &str| given.get(name).copied().filter(|value| !value.is_empty());
     let array = named(ARRAY_ATTRIBUTE);
+    if query == HASH_ENTRIES {
+        return match (
+            named(CUSTOM_CLASS),
+            array,
+            named(KEY_ATTRIBUTE),
+            named(VALUE_ATTRIBUTE),
+        ) {
+            (Some(class), Some(array), Some(key), Some(value)) => Ok(Some(collections::Custom {
+                class,
+                // Entries are read from the table itself.
+                size: "",
+                array: Some(array),
+                entry: Some(collections::entries::Names { key, value }),
+            })),
+            _ => Err(format!(
+                "give -{CUSTOM_CLASS}, -{ARRAY_ATTRIBUTE}, -{KEY_ATTRIBUTE} and \
+                 -{VALUE_ATTRIBUTE} together, or none"
+            )),
+        };
+    }
     let wants_array = matches!(query, FILL_RATIO | COLLISION_RATIO);
     match (named(CUSTOM_CLASS), named(SIZE_ATTRIBUTE)) {
         (Some(class), Some(size)) if !wants_array || array.is_some() => {
-            Ok(Some(collections::Custom { class, size, array }))
+            Ok(Some(collections::Custom {
+                class,
+                size,
+                array,
+                entry: None,
+            }))
         }
         _ if wants_array => Err(format!(
             "give -{CUSTOM_CLASS}, -{SIZE_ATTRIBUTE} and -{ARRAY_ATTRIBUTE} together, or none"

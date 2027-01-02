@@ -2,12 +2,11 @@
 //! `unreachable_objects` and `system_properties`.
 //! See docs/parity/specs/P3-09-unreachable.md and P3-10-system-properties.md.
 
-use std::collections::HashSet;
-
 use crate::analysis::string_analysis::{extract_string_value, TEXT_CLASSES};
 use crate::hprof::{FieldValue, GcRootType, ObjectId};
 use crate::snapshot::Snapshot;
 
+use super::collections::entries::{chains, Entry};
 use super::overview::{subclasses, NOT_AVAILABLE};
 use super::registry::{Row, RowOf};
 use super::CellValue;
@@ -108,10 +107,6 @@ fn reference(snapshot: &impl Snapshot, id: ObjectId, field: &str) -> Option<Obje
     }
 }
 
-/// The key and value of one entry of a map, each of which a damaged dump may
-/// lack.
-type Entry = (Option<ObjectId>, Option<ObjectId>);
-
 /// The entries of a `Properties`, bucket by bucket and down each chain: of its
 /// `map` since Java 9, of its own `table` before. `None` if it has no table.
 fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<Entry>> {
@@ -120,29 +115,7 @@ fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<Entry>> {
         .or_else(|| reference(snapshot, map, "table"))?;
     let table = snapshot.number_of(table)?;
     let mut found = Vec::new();
-    // A damaged chain may go round.
-    let mut seen = HashSet::new();
-    for slot in snapshot.elements(table) {
-        let mut entry = slot;
-        while let Some(id) = entry.filter(|&id| seen.insert(id)) {
-            // A bin that is a tree has no key: its entries hang from `first`.
-            // A `ConcurrentHashMap` calls the value `val` and holds no null,
-            // so its nodes without a key are no entries.
-            let field = |name| snapshot.field(snapshot.object(id)?, name);
-            let object = |value| match value {
-                FieldValue::ObjectRef(to) => to,
-                _ => None,
-            };
-            if let Some(key) = field("key").map(object) {
-                match field("val") {
-                    Some(value) if key.is_some() => found.push((key, object(value))),
-                    Some(_) => {}
-                    None => found.push((key, field("value").and_then(object))),
-                }
-            }
-            entry = reference(snapshot, id, "next").or_else(|| reference(snapshot, id, "first"));
-        }
-    }
+    chains(snapshot, table, None, &mut found);
     Some(found)
 }
 

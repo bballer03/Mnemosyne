@@ -20,6 +20,8 @@ use super::overview::subclasses;
 use super::registry::{Row, RowOf, Section};
 use super::{CellValue, ObjectSet};
 
+pub(crate) mod entries;
+
 /// How the size and the backing array of a collection class are read. A path
 /// names a field, or a field of the object a field holds.
 #[derive(Debug, Clone, Copy)]
@@ -237,6 +239,8 @@ pub(super) struct Custom<'a> {
     pub class: &'a str,
     pub size: &'a str,
     pub array: Option<&'a str>,
+    /// The fields of an entry, for `hash_entries`.
+    pub entry: Option<entries::Names<'a>>,
 }
 
 struct Reader<'a, S> {

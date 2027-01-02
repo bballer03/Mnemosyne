@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB7 (2027-01-02) P4-12: enum sets, and map order in hash_entries
+(a) MAT's hash_entries lists every constant of a RegularEnumSet that holds the first one and
+nothing of one that does not, whatever its bits say (sets with bits 7 and 3 show all three;
+4, 6 and 2 show none). Choices: copy it, or list what the bits say. Chosen: the bits.
+(b) With several classes MAT lists maps class by class; Mnemosyne in object order (spec).
+Reason: (a) copying would show elements a set does not hold; diff.py checks these sets
+against the bit field MAT reports. (b) only the order of maps differs.
+Answer:
+
 ## QB6 (2027-01-02) P4-06 to P4-08: what the collection queries say, and where MAT is followed
 Choices: (a) new queries `collections_grouped_by_size` and `collection_fill_ratio`
 (flags `-segments=N`, `-collection`, `-size_attribute`, `-array_attribute`,
