@@ -5,9 +5,16 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-29, P2-24, P2-27
+**Next three rows:** P2-24, P2-27, P2-28
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-29 done (field names in the dialog)
+- core query `reference_fields` (inspect.rs); `FieldNames` in Palette.tsx.
+- Build the web server with `cd tauri && cargo build --release
+  -p mnemosyne-desktop-session --bin mnemosyne-web`, after `cd ui && bun run build`.
+- Checks: target/p2-29/browser.sh (all 28 pass: `.` under heavy.lock). Rust,
+  session-ops, UI suites and lint pass. No diff.py: no existing rows changed.
 
 ## P2-23 done (copy and save value)
 - ui/src/workbench/copy.ts and `CopyMenu` in RowMenu.tsx (`Submenu` is shared

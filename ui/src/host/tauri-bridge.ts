@@ -288,6 +288,7 @@ export async function injectHostBridges(): Promise<boolean> {
     closeQueryResult: (resultId) => call("close_query_result", { resultId }),
     getSelection: (from) => call("get_query_selection", { input: from }),
     objectValues: (from, limit) => beside("run_query", { command: ["object_values"], from, limit }),
+    referenceFields: (args, from, limit) => beside("run_query", { command: ["reference_fields", ...args], from, limit }),
   };
 
   hostWindow.__MNEMOSYNE_COMPARISON_BRIDGE__ = {

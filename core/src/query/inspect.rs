@@ -2,7 +2,7 @@
 //!
 //! See docs/parity/specs/P2-13-inspector.md.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::links::root_name;
@@ -17,6 +17,8 @@ use crate::hprof::{
 use crate::snapshot::Snapshot;
 
 const NOT_AVAILABLE: &str = "not available";
+/// The HPROF type of a field that holds a reference.
+const OBJECT_FIELD: u8 = 2;
 /// Subclasses are listed this many levels down.
 const SUBCLASS_LEVELS: usize = 3;
 
@@ -135,6 +137,51 @@ pub(super) fn object_values(snapshot: &impl Snapshot, set: &ObjectSet) -> Vec<Ro
                 bytes.map_or(CellValue::Null, CellValue::Str),
             ];
             Row::new(cells, RowOf::Object(number))
+        })
+        .collect()
+}
+
+/// The fields through which objects of `set` can reference others, by class:
+/// a row for each class name and field, with how many objects of the set are of
+/// that class. For a class in the set the fields are its static ones. The names
+/// are what `-f` and `-x` of the retained sets take.
+pub(super) fn reference_fields(snapshot: &impl Snapshot, set: &ObjectSet) -> Vec<Row> {
+    let mut instances: HashMap<ClassId, u64> = HashMap::new();
+    let mut found: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let ids = snapshot.object_ids().0;
+    for &number in set.numbers() {
+        let id = ids[number as usize];
+        if let Some(class) = snapshot.class(id) {
+            for (field, value) in snapshot.statics(class.class_obj_id) {
+                if matches!(value, FieldValue::ObjectRef(_)) {
+                    let name = class_name(snapshot, class.class_obj_id).to_string();
+                    *found.entry((name, field.clone())).or_default() += 1;
+                }
+            }
+        } else {
+            *instances.entry(snapshot.class_of(number)).or_default() += 1;
+        }
+    }
+    for (&class_id, &objects) in &instances {
+        let mut fields = BTreeSet::new();
+        let mut class = snapshot.class(class_id);
+        while let Some(info) = class {
+            let references = info.instance_fields.iter();
+            let references = references.filter(|field| field.field_type == OBJECT_FIELD);
+            fields.extend(references.filter_map(|field| field.name.as_deref()));
+            class = snapshot.class(info.super_class_id);
+        }
+        // Classes of one name, from different loaders, are one to `-x`.
+        for field in fields {
+            let name = class_name(snapshot, class_id).to_string();
+            *found.entry((name, field.to_string())).or_default() += objects;
+        }
+    }
+    found
+        .into_iter()
+        .map(|((class, field), objects)| {
+            let cells = vec![text(class), text(field), CellValue::Int(objects as i64)];
+            Row::new(cells, RowOf::Value(None))
         })
         .collect()
 }

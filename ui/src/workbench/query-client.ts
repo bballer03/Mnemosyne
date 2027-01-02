@@ -93,6 +93,8 @@ export type QueryBridge = {
   getSelection: (from: SelectedRows) => Promise<{ objects: number; oql: string | null }>;
   /** `object_values` of the selected rows' objects, beside any running query. */
   objectValues: (from: SelectedRows, limit: number) => Promise<QueryPage>;
+  /** `reference_fields` of a set (objects as typed, or selected rows), beside any running query. */
+  referenceFields: (args: string[], from: SelectedRows | undefined, limit: number) => Promise<QueryPage>;
 };
 
 declare global {

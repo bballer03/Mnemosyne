@@ -260,6 +260,65 @@ export function Palette(props: PaletteProps) {
   );
 }
 
+const NAMES_ASKED = 200;
+
+/** The names the fields of a set's classes give to `-f`, or to `-x` with the class. */
+function FieldNames({ flag, args, from, value, onChange }: {
+  flag: "f" | "x";
+  /** The set as the query takes it, after the command's name. */
+  args: string[];
+  from?: From;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [found, setFound] = useState<{ names: string[]; rows: number; of: number } | { error: string }>();
+  const key = JSON.stringify([args, from]);
+  useEffect(() => {
+    let wanted = true;
+    setFound(undefined);
+    const bridge = queryBridge();
+    if (!bridge || (!from && args.every((arg) => arg.startsWith("-")))) return;
+    // The set may still be typed.
+    const timer = setTimeout(() => {
+      bridge.referenceFields(args, from, NAMES_ASKED).then(
+        (page) => {
+          void bridge.closeQueryResult(page.resultId).catch(() => undefined);
+          if (!wanted) return;
+          const names = page.rows.map((row) => (flag === "f" ? `${row.cells[1]}` : `${row.cells[0]}:${row.cells[1]}`));
+          setFound({ names: [...new Set(names)], rows: page.rows.length, of: page.totalRows });
+        },
+        (error: unknown) => wanted && setFound({ error: error instanceof Error ? error.message : String(error) }),
+      );
+    }, 300);
+    return () => {
+      wanted = false;
+      clearTimeout(timer);
+    };
+  }, [key, flag]);
+  if (!found) return null;
+  if ("error" in found) return <p className="wb-muted">Field names are not available: {found.error}</p>;
+  if (found.names.length === 0) return <p className="wb-muted">The set's classes have no field that references.</p>;
+  const chosen = value.split(flag === "f" ? /[,\s]+/ : /\s+/).filter(Boolean);
+  const toggle = (name: string) =>
+    onChange((chosen.includes(name) ? chosen.filter((other) => other !== name) : [...chosen, name]).join(" "));
+  return (
+    <>
+      <div className="wb-names" role="group" aria-label={`Field names for -${flag}`}>
+        {found.names.map((name) => (
+          <button key={name} type="button" className="wb-mono" aria-pressed={chosen.includes(name)} onClick={() => toggle(name)}>
+            {name}
+          </button>
+        ))}
+      </div>
+      {found.of > found.rows ? (
+        <p className="wb-muted">
+          Names from the first {count(found.rows)} of {count(found.of)} class fields. Any other can be typed.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 export type Asked = {
   /** The tab of paths to GC roots that the run takes the place of. */
   replaces?: string;
@@ -295,6 +354,9 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
   }, []);
   // The field names the selection until it is written over.
   const selected = from !== undefined && text === asked.named;
+  const typed = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  // The flags that change what the set holds, which its field names follow.
+  const setArguments = [...(selected ? [] : typed), ...flags.map((flag) => `-${flag}`)];
 
   function submit() {
     if (busy) return;
@@ -368,6 +430,15 @@ export function ArgumentDialog({ asked, busy, onRun, onClose }: ArgumentsProps) 
                   onChange={(event) => setWritten({ ...written, [flag.name]: event.target.value })}
                 />
                 <p className="wb-muted">{sentenceCase(flag.help)}</p>
+                {flag.name === "f" || flag.name === "x" ? (
+                  <FieldNames
+                    flag={flag.name}
+                    args={setArguments}
+                    from={selected ? from : undefined}
+                    value={written[flag.name] ?? ""}
+                    onChange={(value) => setWritten({ ...written, [flag.name]: value })}
+                  />
+                ) : null}
               </div>
             </Fragment>
           ) : (

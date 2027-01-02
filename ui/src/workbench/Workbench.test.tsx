@@ -94,6 +94,7 @@ function fakeHost() {
     calculateRetained: async () => [],
     getSelection: () => new Promise(() => {}),
     objectValues: () => new Promise(() => {}),
+    referenceFields: () => new Promise(() => {}),
     closeQueryResult: async (resultId) => void closed.push(resultId),
   };
   window.__MNEMOSYNE_QUERY_BRIDGE__ = bridge;

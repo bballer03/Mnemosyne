@@ -496,6 +496,21 @@ const VALUE_COLUMNS: &[Column] = &[
     column("bytes_hex", ColumnKind::Text, false),
 ];
 
+const REFERENCE_FIELDS: &str = "reference_fields";
+
+const FIELD_NAME_COLUMNS: &[Column] = &[
+    column("class", ColumnKind::Text, false),
+    column("field", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+];
+
+/// The arguments of `reference_fields`: those that change what the set holds.
+const REFERENCE_FIELD_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+];
+
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 const CUSTOMIZED_RETAINED_SET: &str = "customized_retained_set";
@@ -702,6 +717,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: VALUE_COLUMNS,
         tree: false,
         rows: object_values,
+    },
+    QuerySpec {
+        name: REFERENCE_FIELDS,
+        category: "Objects",
+        help: "Name the fields through which the objects of a set can reference others",
+        flags: REFERENCE_FIELD_FLAGS,
+        objects: Objects::Required,
+        columns: FIELD_NAME_COLUMNS,
+        tree: false,
+        rows: reference_fields,
     },
     QuerySpec {
         name: SHOW_RETAINED_SET,
@@ -3234,6 +3259,7 @@ trait Rows {
     fn biggest_objects(&self) -> Vec<Row>;
     fn object_info(&self, input: Option<&ObjectSet>) -> Body;
     fn object_values(&self, input: &ObjectSet) -> Vec<Row>;
+    fn reference_fields(&self, input: &ObjectSet) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -3261,6 +3287,10 @@ fn object_info(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
 
 fn object_values(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
     Body::Made(set.map_or_else(Vec::new, |set| rows.object_values(set)))
+}
+
+fn reference_fields(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
+    Body::Made(set.map_or_else(Vec::new, |set| rows.reference_fields(set)))
 }
 
 /// The rows are made by [`run_query_on`], which can say why there are none.
@@ -4019,6 +4049,10 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 
     fn object_values(&self, set: &ObjectSet) -> Vec<Row> {
         inspect::object_values(self.snapshot, set)
+    }
+
+    fn reference_fields(&self, set: &ObjectSet) -> Vec<Row> {
+        inspect::reference_fields(self.snapshot, set)
     }
 
     fn list_objects(&self, set: &ObjectSet) -> Body {

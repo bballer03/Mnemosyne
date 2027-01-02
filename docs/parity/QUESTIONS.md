@@ -2,6 +2,15 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q102 (2027-01-02) P2-29: a new query for the field names
+Choice: a query `reference_fields <set>` (class, field, objects), which `run`,
+MCP and the row menu therefore list too. It names the reference fields declared
+by the set's classes and their superclasses, and the statics of class objects in
+the set. It does not name `<class>`, `<super>`, `<classloader>` or array places,
+which can still be typed.
+Reason: a dialog can read the heap only through a query; removing it is easy.
+Answer:
+
 ## Q101 (2027-01-02) P2-23: copy and save value — choices
 Choices: (a) the values come from a new query, `object_values` (address, value,
 bytes_hex), so `run` and MCP have it too, as new features go through the

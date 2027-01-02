@@ -2685,7 +2685,12 @@ test("the retained set of selected objects, plain and with references left out",
     await dialog.getByRole("button", { name: "Run" }).click();
     await dialog.getByRole("alert").getByText("no class matches 'no.Such:field'").waitFor();
 
-    await excluded.fill("java.util.ArrayList:elementData");
+    // The fields of the set's classes are offered, and a press writes one.
+    await excluded.fill("");
+    const named = dialog.getByRole("group", { name: "Field names for -x" });
+    await named.getByRole("button", { name: "java.util.ArrayList:elementData" }).click();
+    expect(await excluded.inputValue()).toBe("java.util.ArrayList:elementData");
+    await shot("-names");
     await dialog.getByRole("button", { name: "Run" }).click();
     const custom = await ran(["customized_retained_set", list, "-x", "java.util.ArrayList:elementData"]);
     const bytes = custom.find((row) => row.startsWith("byte[] |"))!.split(" | ")[1]!;
@@ -2694,8 +2699,18 @@ test("the retained set of selected objects, plain and with references left out",
     await page.getByRole("tab", { name: /^Customized retained set .*excluding.*ArrayList:elementData/ }).waitFor();
     await shot("-excluded");
 
-    // Only what hangs from one field of each node.
-    await runQuery(page, "show_retained_set DumpSet$Node -f next");
+    // Only what hangs from one field of each node, with the set typed in the dialog.
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox", { name: "Search queries, commands and classes" });
+    await search.fill("show_retained_set");
+    await search.press("Shift+Enter");
+    const through = page.getByRole("dialog", { name: "Show retained set" });
+    await through.getByRole("textbox", { name: /^Objects/ }).fill("DumpSet$Node");
+    const next = through.getByRole("group", { name: "Field names for -f" }).getByRole("button", { name: "next" });
+    await next.click();
+    expect(await next.getAttribute("aria-pressed")).toBe("true");
+    await shot("-field-names");
+    await through.getByRole("button", { name: "Run" }).click();
     await ran(["show_retained_set", "DumpSet$Node", "-f", "next"]);
     await data.filter({ hasText: "DumpSet$Node" }).getByText("19,999", { exact: true }).waitFor();
     await page.getByRole("tab", { name: /^Show retained set .*only through next/ }).waitFor();

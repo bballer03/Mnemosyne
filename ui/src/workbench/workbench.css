@@ -144,6 +144,9 @@
 }
 .wb-fields > label { padding-top: 8px; }
 .wb-fields p { margin: 6px 0 0; font-size: 12px; }
+.wb-names { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 110px; overflow-y: auto; }
+.wb .wb-names button { padding: 2px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 4px; }
+.wb .wb-names button[aria-pressed="true"] { background: var(--acc); border-color: var(--acc); color: var(--bg); }
 .wb-fields > p { grid-column: 1 / -1; margin: 0; }
 .wb .wb-fields input.wb-mono,
 .wb .wb-fields textarea {
