@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB11 (2027-01-02) P4-16: what the found strings look like
+MAT's find_strings gives an object list, each row named with its text and
+opening to its references. Mnemosyne's object lists have no text column (P4-501).
+Choices: the plain object list, which shows no text, or a table with a `value`
+column whose rows do not open. Chosen: the `value` column.
+Reason: the text is what was searched for; the list can become a tree again once
+every table names objects (P4-501). Also: MAT matches only the first 1024
+characters of a text; Mnemosyne matches all of it, so it can find more.
+Answer:
+
 ## QB10 (2027-01-02) P4-13, P4-14: where MAT refuses and Mnemosyne answers
 MAT refuses `hash_set_values` of a CopyOnWriteArraySet, and fails on a list with
 an element the dump does not hold. Choices: refuse as MAT does, or list what is

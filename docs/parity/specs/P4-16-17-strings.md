@@ -18,7 +18,8 @@ The output also has a `value` column with the whole text; rows do not open to re
 7. **Headless:** `-command="find_strings java.lang.String -pattern \".*java.*\""`. Without
    a class this MAT build fails with a NullPointerException (observed).
    MAT's list cuts a name after 256 characters of its escaped CSV; Mnemosyne's `value` column is
-   whole and the check compares the start.
+   whole and the check compares the start. MAT also matches only the first 1024 characters
+   (observed: a class path with `java` at 3479); Mnemosyne matches the whole text.
 8. **Acceptance** (observed, generated-compressed): `java` on String: 1, 0xffe6cd30.
    `1..` on `java.lang.Integer`: 172. `.*java.*` on String: compare the CSV.
 
@@ -41,5 +42,5 @@ The output also has a `value` column with the whole text; rows do not open to re
    `true` 6 / 144, `UTF-8` 4 / 96, `false` 4 / 96. Integer: first `1024` 6 / 96. HashMap:
    one row, 278 / 13,344, average 678, `>= 159,728`. `java.util.ArrayList -field size`:
    8 groups, 14 objects / 336 (`0` 5 / 120, `1` 3 / 72).
-9. **Better:** null and the empty string are told apart; no silent row limit.
+9. **Better:** null is written as `null`, apart from the empty string; no silent row limit.
 10. **Seen in answers:** MAT writes a float that is whole without its point (`1`); Mnemosyne `1.0`.

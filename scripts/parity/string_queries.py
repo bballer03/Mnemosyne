@@ -72,6 +72,12 @@ def diff_find_strings(d, dump):
         mine = [(row[0], row[1], starts[row[0]] if row[0] in starts
                  and row[2].startswith(starts[row[0]]) else row[2], row[3], row[4])
                 for row in rows]
+        # MAT matches the first MAT_MATCHED characters and "..." only, so a
+        # match further on is ours alone.
+        found_by_both = {row[0] for row in theirs}
+        cut = {row[0] for row in rows if len(row[2]) > collection_queries.MAT_TEXT
+               and not re.fullmatch(pattern, row[2][:collection_queries.MAT_TEXT] + "...", re.DOTALL)}
+        mine = [row for row in mine if row[0] in found_by_both or row[0] not in cut]
         what = f"{name} {wanted} {pattern}"
         if sorted(theirs) != sorted(mine):
             faults.append((what, sorted(set(theirs) - set(mine))[:3],
@@ -95,13 +101,13 @@ def diff_group_by_value(d, dump):
                         for row in d.csv_rows(d.mat_query(dump, command)))
         arguments = [name, *wanted.split(), *option]
         rows = ours(d, dump, arguments)
-        # MAT writes the objects without a value like those of the empty text;
-        # ours are two rows, whose sizes then add up only in part.
+        # MAT writes the objects without a value like those of the empty text.
+        # Where it has one row for both, their counts and shallow sizes add up.
         mine = [("" if row[0] is None else text(row[0]), *row[1:]) for row in rows]
         if field == "loadFactor":  # MAT writes a whole float without its point
             mine = [(row[0].removesuffix(".0"), *row[1:]) for row in mine]
         empty = [row for row in mine if row[0] == ""]
-        if len(empty) == 2:
+        if len(empty) == 2 and sum(row[0] == "" for row in theirs) == 1:
             mine = [row for row in mine if row[0] != ""]
             both = [row for row in theirs if row[0] == ""]
             summed = tuple(sum(row[at] for row in empty) for at in (1, 2))
