@@ -2701,3 +2701,60 @@ test("the retained set of selected objects, plain and with references left out",
     await server.exited;
   }
 }, 120_000);
+
+// DUMP is generated-compressed.hprof. ROOTS_SCREENSHOT keeps pictures.
+test("the GC roots open from a type to its classes, their objects and what they reference", async () => {
+  const { MNEMOSYNE_CLI, ROOTS_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await inWorkbench(page);
+    await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const open = (at: number) => data.nth(at).getByRole("button", { name: "Open row" }).click();
+    const text = async (at: number) => (await data.nth(at).innerText()).replace(/[▸▾]/g, "").replace(/\s+/g, " ").replace(/\. /g, ".").trim();
+
+    await page.getByRole("button", { name: "Run a query" }).click();
+    await page.getByRole("combobox").fill("gc_roots");
+    await page.keyboard.press("Enter");
+    await data.nth(2).waitFor();
+    // MAT's types and counts of this dump.
+    expect(await data.count()).toBe(3);
+    expect(await text(0)).toStartWith("system class 773 ");
+    expect(await text(1)).toStartWith("JNI global 56 ");
+    expect(await text(2)).toStartWith("thread 7 ");
+
+    await open(2);
+    await data.nth(6).waitFor();
+    expect(await text(3)).toStartWith("java.lang.Thread 4 ");
+    await open(3);
+    await data.nth(10).waitFor();
+    // An object row says its address and its kinds of root.
+    const [, , address] = cliRows(["--expand", "3,1", "gc_roots"])[0]!.match(/^(\s*)(0x[0-9A-F]+)/)!;
+    expect(await text(4)).toContain(address!);
+    expect(await text(4)).toContain("thread");
+    await open(4);
+    await data.nth(11).waitFor();
+    expect(await text(5)).toContain("<class>");
+    // Only object rows have a retained size, and nothing offers to calculate one.
+    expect(await page.locator("tbody .wb-calculate").count()).toBe(0);
+    expect(await text(3)).toBe("java.lang.Thread 4 416 B");
+    if (ROOTS_SCREENSHOT) await page.screenshot({ path: resolve(ROOTS_SCREENSHOT) });
+    await page.emulateMedia({ colorScheme: "light" });
+    if (ROOTS_SCREENSHOT) await page.screenshot({ path: resolve(ROOTS_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+}, 120_000);

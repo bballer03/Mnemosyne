@@ -443,14 +443,106 @@ MAT_ROOT_TYPES = {
 }
 
 
-def diff_root_kinds(dump):
-    """[(address, MAT types, ours)] for every object MAT has as a root: ours has
-    no path to it but itself, from a type of root MAT gives it."""
+def mat_roots(dump):
+    """{address: types} of every object MAT has as a GC root, one type for each
+    root record."""
     columns = ", ".join(f"s.@GCRootInfo[{i}].getType()" for i in range(8))
     text = mat_query(dump, f'oql "SELECT s.@objectAddress, {columns} FROM INSTANCEOF '
                            'java.lang.Object s WHERE (s.@GCRootInfo != null)"')
-    mat = {int(row[0]): {MAT_ROOT_TYPES.get(int(v), v) for v in row[1:] if v}
-           for row in csv_rows(text)}
+    return {int(row[0]): [MAT_ROOT_TYPES.get(int(v), v) for v in row[1:] if v]
+            for row in csv_rows(text)}
+
+
+# Our names of the types of root, as the names in MAT_ROOT_KINDS.
+OUR_ROOT_KINDS = {
+    "system class": "stickyclass", "JNI global": "jniglobal", "JNI local": "jnilocal",
+    "Java frame": "javaframe", "thread": "threadobject", "busy monitor": "monitorused",
+    "thread block": "threadblock", "native stack": "nativestack", "unknown root": "unknown",
+    "unreachable": "unreachable",
+}
+
+
+def our_root_level(dump, *expand):
+    """The rows of one level of `run gc_roots`, as {column: text}."""
+    out = dump.parent / "query.txt"
+    opened = ["--expand", ",".join(map(str, expand))] if expand else []
+    run([str(BIN), "run", str(dump), *KEEP_OURS, *opened, "gc_roots"], out)
+    text = out.read_text()
+    columns = re.search(r"^Columns: (.*)$", text, re.M)[1].split(", ")
+    rows = []
+    for line in text.partition("Matched:")[2].splitlines()[1:]:
+        cells = [cell.strip() for cell in line.split("|")]
+        if len(cells) >= len(columns):
+            row = dict(zip(columns, cells))
+            if "gc_roots" in row:  # an object row ends with its root kinds
+                row["roots"] = {OUR_ROOT_KINDS.get(n, n) for n in row["gc_roots"].split(", ")}
+            if row["class"].startswith("class "):  # a class object names itself
+                row["class"] = "java.lang.Class"
+            rows.append(row)
+    return rows
+
+
+def diff_gc_roots(dump):
+    """[(what, MAT, ours)]: `run gc_roots` has the types of MAT's gc_roots page,
+    and under each the classes and objects that follow from the roots MAT's OQL
+    lists, with MAT's class and sizes of each object. MAT's page counts root
+    records, so an object with two of one type twice; ours counts objects."""
+    page = mat_page(dump, "gc_roots")
+    types = {MAT_ROOT_KINDS.get(n.strip(), n.strip()): int(count.replace(",", ""))
+             for n, count in re.findall(r"^([A-Za-z][^|]*?)\s*\|\s*([\d,]+) \|", page, re.M)
+             if not n.startswith("Total")}
+    text = mat_query(dump, 'oql "SELECT s.@objectAddress, classof(s).getName(), s.@usedHeapSize, '
+                           's.@retainedHeapSize FROM INSTANCEOF java.lang.Object s '
+                           'WHERE (s.@GCRootInfo != null)"')
+    objects = {int(row[0]): (java_name(row[1]), int(row[2]), int(row[3])) for row in csv_rows(text)}
+    roots = mat_roots(dump)
+
+    records = Counter(itertools.chain.from_iterable(roots.values()))
+    # The page's counts are MAT's records, which is what explains the totals.
+    rows = [(f"MAT's page against its records of type {name}", types.get(name), records.get(name))
+            for name in sorted(types.keys() | records.keys())
+            if types.get(name) != records.get(name)]
+    distinct = Counter(itertools.chain.from_iterable(map(set, roots.values())))
+
+    top = our_root_level(dump)
+    names = [OUR_ROOT_KINDS.get(row["class"], row["class"]) for row in top]
+    ours = {name: int(row["objects"]) for name, row in zip(names, top)}
+    rows += [(f"objects of type {name}", distinct.get(name), ours.get(name))
+             for name in sorted(distinct.keys() | ours.keys()) if distinct.get(name) != ours.get(name)]
+    for place, name in enumerate(names, 1):
+        members = {a for a, kinds in roots.items() if name in kinds}
+        expected = {}
+        for address in members:
+            cls, shallow, _ = objects[address]
+            total = expected.setdefault(cls, [0, 0])
+            total[0] += 1
+            total[1] += shallow
+        classes = our_root_level(dump, place)
+        found = {}
+        for row in classes:  # two loaders can give one name two rows
+            total = found.setdefault(java_name(row["class"]), [0, 0])
+            total[0] += int(row["objects"])
+            total[1] += int(row["shallow_size"])
+        rows += [(f"{name} class {cls}", expected.get(cls), found.get(cls))
+                 for cls in sorted(expected.keys() | found.keys())
+                 if expected.get(cls) != found.get(cls)]
+        seen = {}
+        for at, row in enumerate(classes, 1):
+            for child in our_root_level(dump, place, at):
+                seen[int(child["address"], 16)] = (java_name(child["class"]),
+                                                   int(child["shallow_size"]),
+                                                   int(child["retained_size"]),
+                                                   child.get("roots"))
+        expect = {a: (*objects[a], set(roots[a])) for a in members}
+        rows += [(f"{name} object {a:#x}", expect.get(a), seen.get(a))
+                 for a in sorted(expect.keys() | seen.keys()) if expect.get(a) != seen.get(a)]
+    return rows
+
+
+def diff_root_kinds(dump):
+    """[(address, MAT types, ours)] for every object MAT has as a root: ours has
+    no path to it but itself, from a type of root MAT gives it."""
+    mat = mat_roots(dump)
     ours = {}
     addresses = sorted(mat)
 
@@ -2541,6 +2633,7 @@ def compare_dump(source, dump, show):
         ("star patterns", None if no_graph else diff_star_patterns(dump, mat)),
         ("flame graph sizes", None if no_graph or KEEP_OURS else diff_flame_totals(dump, mat)),
         ("kind of every GC root", None if no_graph else diff_root_kinds(dump)),
+        ("GC roots by type", None if no_graph else diff_gc_roots(dump)),
     ]
     if KEEP_OURS:
         show("  policy rules: not compared (ci-check cannot keep unreachable objects)")

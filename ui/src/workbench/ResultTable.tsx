@@ -582,7 +582,8 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                 )}
               </span>
             ) : n === retained ? (
-              <Retained value={item.row.cells[n]!} atLeast={item.row.atLeast} busy={busy} onAsk={() => ask(item.path)} />
+              // A group in a tree of objects has no size, and nothing to calculate one.
+              joined && item.row.cells[n] === null ? null : <Retained value={item.row.cells[n]!} atLeast={item.row.atLeast} busy={busy} onAsk={() => ask(item.path)} />
             ) : (
               <ResultValue column={column} value={item.row.cells[n]!} />
             )}

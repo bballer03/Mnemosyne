@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-22, P2-23, P2-29
+**Next three rows:** P2-23, P2-29, P2-24
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-22 done (GC roots by type)
+- core/src/query/roots.rs: type rows are `RowOf::Section`, class rows
+  `RowOf::Roots`, whose level is an object list (opens to references).
+- A joined tree draws a blank, not "Calculate", where a group has no retained
+  size (ResultTable.tsx).
+- Order rows fully: a `HashMap` order changed `--row` from run to run.
+- Checks: target/p2-22/run.py [--keep-unreachable] DUMPS (this section alone),
+  diff.sh, browser.sh (all 27 tests: `.` under heavy.lock), time.py.
+- Full diff.py: only the known gate10 and gate11 differences below.
 
 ## P2-30 done (workbench is the default)
 - A heap opened anywhere goes to /workbench (`destination` in

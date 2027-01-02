@@ -28,6 +28,7 @@ use super::merged_paths::{self, Merge, Place};
 use super::overview;
 use super::paths::{self, Exclude, Grouping, PathTree};
 use super::reference_leak::{self, Merged};
+use super::roots;
 use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -423,6 +424,15 @@ const OVERVIEW_COLUMNS: &[Column] = &[
     column("heap", ColumnKind::Text, false),
 ];
 
+const GC_ROOTS: &str = "gc_roots";
+const ROOT_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, false),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
 /// What the row after the biggest objects is called.
 const REMAINDER: &str = "Remainder";
 
@@ -456,6 +466,16 @@ pub const QUERIES: &[QuerySpec] = &[
         objects: Objects::None,
         columns: SYSTEM_PROPERTY_COLUMNS,
         tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: GC_ROOTS,
+        category: "Overview",
+        help: "List what the heap is reached from, by type of GC root and class",
+        flags: &[],
+        objects: Objects::None,
+        columns: ROOT_COLUMNS,
+        tree: true,
         rows: made_by_the_caller,
     },
     QuerySpec {
@@ -862,6 +882,9 @@ pub(super) enum RowOf {
     /// A row of `object_info` that opens to more of them.
     Heading(Heading),
     Class(ClassId),
+    /// GC roots of one type and class: it opens to the objects, which open to
+    /// what they reference.
+    Roots(Arc<Section>),
     Group(Arc<Group>),
     Section(Arc<Section>),
     /// An object with its rows already found.
@@ -982,6 +1005,7 @@ fn classes_under(row: &Row) -> HashSet<ClassId> {
             | RowOf::Value(_)
             | RowOf::Heading(_)
             | RowOf::Section(_)
+            | RowOf::Roots(_)
             | RowOf::Node(..)
             | RowOf::Paths(..)
             | RowOf::Members(_)
@@ -1083,7 +1107,7 @@ impl Row {
             | &RowOf::Value(Some(number)) => Some(address(number)),
             &RowOf::Class(class) => snapshot.number_of(class).map(|_| class),
             RowOf::Members(members) => only(&members.numbers),
-            RowOf::Section(section) => only(&section.set.0),
+            RowOf::Section(section) | RowOf::Roots(section) => only(&section.set.0),
             RowOf::Paths(_, nodes) => only(nodes),
             RowOf::Merged(_, place) => only(&place.nodes),
             RowOf::Loader(explorer, at) => explorer.object(*at).map(address),
@@ -1615,7 +1639,8 @@ impl QueryTable {
     /// Whether the rows also say how they are linked and whether they are
     /// roots: those of paths to GC roots that stand for one object each.
     pub fn names_links(&self) -> bool {
-        self.referrers_of.is_some() || self.merged_under.is_some()
+        let of_roots = self.walk.is_some() && self.columns == ROOT_COLUMNS;
+        self.referrers_of.is_some() || self.merged_under.is_some() || of_roots
     }
 
     /// Whether this is a result of `path2gc` or a level of one.
@@ -1971,6 +1996,20 @@ impl QueryTable {
             level.dominated = Some(parent);
             level
         };
+        if let RowOf::Roots(roots) = &row.of {
+            let mut level = QueryTable::new(
+                self.query,
+                self.columns,
+                self.tree,
+                Body::Objects(roots.set.0.clone()),
+                self.input.clone(),
+            );
+            level.walk = Some(Walk {
+                inbound: false,
+                parent: None,
+            });
+            return Ok(level);
+        }
         if let RowOf::Path(tree, at) = &row.of {
             let rows = tree.nodes[*at]
                 .next
@@ -2018,6 +2057,7 @@ impl QueryTable {
             RowOf::Group(group) => group.rows.clone(),
             RowOf::Node(_, rows) => rows.to_vec(),
             RowOf::Section(section) => section.rows.clone(),
+            RowOf::Roots(_) => Vec::new(), // answered above
             RowOf::Paths(merged, nodes) => {
                 let rows = merged.rows_under(snapshot, merged, nodes);
                 if self.columns == component_report::COLUMNS {
@@ -2070,6 +2110,7 @@ impl QueryTable {
             &RowOf::Local(number) => links::any(snapshot, number, false),
             RowOf::Node(_, rows) => !rows.is_empty(),
             RowOf::Section(section) => !section.rows.is_empty(),
+            RowOf::Roots(_) => true,
             RowOf::Paths(merged, nodes) => merged.has_rows_under(nodes),
             RowOf::Loader(explorer, at) => explorer.has_rows_under(*at),
             RowOf::Heading(Heading::Rows(rows)) => !rows.is_empty(),
@@ -2133,7 +2174,7 @@ impl QueryTable {
                 (what, None)
             }
             RowOf::Dominators(group) => (group.what.clone(), None),
-            RowOf::Section(section) => (section.what.clone(), None),
+            RowOf::Section(section) | RowOf::Roots(section) => (section.what.clone(), None),
             RowOf::Paths(..) => (
                 "objects on the paths to the leaking referents".to_string(),
                 None,
@@ -2268,7 +2309,9 @@ impl QueryTable {
                 | &RowOf::Value(Some(number)) => numbers.push(number),
                 RowOf::Value(None) | RowOf::Heading(_) => {}
                 RowOf::Members(members) => numbers.extend(&members.numbers),
-                RowOf::Section(section) => numbers.extend(&section.set.0),
+                RowOf::Section(section) | RowOf::Roots(section) => {
+                    numbers.extend(&section.set.0);
+                }
                 RowOf::Paths(_, nodes) => numbers.extend(nodes.iter()),
                 RowOf::Loader(explorer, at) => numbers.extend(explorer.object(*at)),
                 RowOf::Path(tree, at) => numbers.push(tree.nodes[*at].number),
@@ -2568,6 +2611,7 @@ pub fn run_query_on(
                 threads::thread_details(snapshot, dominator, set, &names)?
             })
         }
+        GC_ROOTS => Body::Made(roots::gc_roots(snapshot)),
         DUPLICATE_CLASSES => Body::Made(loaders::duplicate_classes(snapshot)),
         CLASS_LOADER_EXPLORER => Body::Made(loaders::class_loader_explorer(
             snapshot,
@@ -3401,7 +3445,7 @@ impl<S: Snapshot> Source<'_, S> {
             let retained = self.dominator.retained_size(id);
             row.cells.push(CellValue::Share(retained, heap));
         }
-        if columns == GROUPED_TREE_COLUMNS {
+        if columns == GROUPED_TREE_COLUMNS || columns == ROOT_COLUMNS {
             row.cells.insert(2, CellValue::Int(1));
         }
         row

@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q100 (2027-01-02) P2-22: an object with two records of one type of GC root
+MAT counts it twice: on sun_jdk6_18_x64.hprof its System Class total is 1143
+and its JNI Global total 30, for 1076 and 24 objects. Mnemosyne counts each
+object once under a type, as Q93 did for the dominator tree. diff.py checks that
+MAT's totals are exactly its records and ours exactly the objects under them.
+Also: type and class rows show shallow sizes (MAT leaves them empty), and MAT's
+batch pages show only the top level, so the levels under it are compared with
+what MAT's OQL says of each root object.
+Choice: count objects. Reason: a doubled count is a wrong number.
+Answer:
+
 ## Q99 (2027-01-02) P2-30: what "default screen" means, and which old pages stay
 Choices: (a) `/` stays the start screen (open a dump or import a JSON artifact);
 an opened heap goes to the workbench, which has "Open or close" and "Old views"
