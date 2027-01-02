@@ -173,22 +173,16 @@ fn by_fields(snapshot: &impl Snapshot, id: ObjectId, class: &str) -> Option<Opti
         "java.lang.StackTraceElement" => stack_frame(&read()?),
         "java.math.BigInteger" => big_integer(&read()?),
         "java.math.BigDecimal" => big_decimal(&read()?),
+        // As MAT: only the holder is read, so the classes of Java 6, which
+        // have the fields themselves, give no name.
         "java.net.Inet6Address" => {
-            let fields = read()?;
-            match fields.reference("holder6") {
-                Some(holder) => ipv6(&self::fields(snapshot, holder)?),
-                None => ipv6(&fields),
-            }
+            let holder = read()?.reference("holder6");
+            holder.and_then(|holder| object_name(snapshot, holder))
         }
         "java.net.Inet6Address$Inet6AddressHolder" => ipv6(&read()?),
         "java.net.InetAddress" | "java.net.InetSocketAddress" => {
-            let fields = read()?;
-            // Older classes have the fields of the holder themselves.
-            match fields.reference("holder") {
-                Some(holder) => object_name(snapshot, holder),
-                None if class == "java.net.InetAddress" => ipv4(&fields),
-                None => socket_address(&fields),
-            }
+            let holder = read()?.reference("holder");
+            holder.and_then(|holder| object_name(snapshot, holder))
         }
         "java.net.InetAddress$InetAddressHolder" => ipv4(&read()?),
         "java.net.InetSocketAddress$InetSocketAddressHolder" => socket_address(&read()?),
