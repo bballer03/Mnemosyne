@@ -235,7 +235,10 @@ impl OperationProgressCoalescer {
                 (Some(previous), Some(next)) => next < previous,
                 _ => false,
             };
-            if same_phase && moved_backward {
+            // A count that reached its total is over: the next one of the same
+            // operation, such as a search after its set is made, starts anew.
+            let over = previous.total.is_some() && previous.completed == previous.total;
+            if same_phase && moved_backward && !over {
                 return None;
             }
         }

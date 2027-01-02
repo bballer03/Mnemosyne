@@ -2,6 +2,16 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q104 (2027-01-02) P2-28: which merged paths are kept, and for how long
+
+Choice: the session keeps the paths of the last search only, for its set and
+exclusions, until another merge or until the dump or heap changes, also after
+its tabs are closed (about 25 bytes for each object of the dump). Another
+grouping of an older set searches again.
+Reason: one slot has a fixed memory cost and needs no bookkeeping of tabs.
+
+Answer:
+
 ## Q103 (2027-01-02) P2-27: the keys for a row that is not next to the selection
 
 The design gives Up, Down, Shift and Ctrl+click, and no key for the last one.

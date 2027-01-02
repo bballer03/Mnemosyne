@@ -2673,6 +2673,80 @@ test("the shortest paths of a set are merged, shown three ways, and give the obj
   }
 }, 120_000);
 
+test("merged paths count their search, and another grouping does not search again", async () => {
+  const { MERGE_CLASS, MERGE_SCREENSHOT } = process.env;
+  if (!BIG || !MNEMOSYNE_WEB || !MERGE_CLASS) throw new Error("set BIG, MNEMOSYNE_WEB and MERGE_CLASS");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(BIG), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    // Every percentage the running query shows, recorded in the page.
+    await page.addInitScript(() => {
+      const seen: number[] = [];
+      Object.assign(window, { runningSeen: seen });
+      new MutationObserver(() => {
+        const percent = /(\d+)%/.exec(document.querySelector(".wb-running")?.textContent ?? "")?.[1];
+        if (percent && Number(percent) !== seen.at(-1)) seen.push(Number(percent));
+      }).observe(document, { subtree: true, childList: true, characterData: true });
+    });
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await inWorkbench(page, 300_000);
+    await openHistogram(page);
+    const row = page.locator("tbody tr[aria-selected]").filter({ has: page.getByTitle(MERGE_CLASS, { exact: true }) });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const bar = page.locator(".wb-paths").getByText(/objects have a path/);
+    // The percentages of one run, and how long it took.
+    const timed = async (start: () => Promise<void>, done: () => Promise<void>) => {
+      await page.evaluate(() => ((window as any).runningSeen.length = 0));
+      const from = performance.now();
+      await start();
+      await done();
+      const ms = Math.round(performance.now() - from);
+      return { ms, seen: (await page.evaluate(() => (window as any).runningSeen)) as number[] };
+    };
+
+    await row.click({ button: "right" });
+    const searched = await timed(
+      async () => {
+        await menu.getByRole("menuitem", { name: "Merge shortest paths" }).click();
+        if (MERGE_SCREENSHOT) {
+          await page.waitForFunction(
+            () => /Merge.* \d\d%/.test(document.querySelector(".wb-running")?.textContent ?? ""),
+            undefined,
+            { timeout: 60_000 },
+          );
+          await page.screenshot({ path: resolve(MERGE_SCREENSHOT) });
+        }
+      },
+      () => bar.waitFor({ timeout: 120_000 }),
+    );
+    const show = page.getByRole("group", { name: "Show as" });
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
+    const regrouped = await timed(
+      () => show.getByRole("button", { name: "Classes from roots" }).click(),
+      async () => {
+        await tabs.last().filter({ hasText: "by class" }).waitFor({ timeout: 120_000 });
+        await bar.waitFor({ timeout: 120_000 });
+      },
+    );
+    console.log(`searched ${searched.ms} ms ${searched.seen}; regrouped ${regrouped.ms} ms ${regrouped.seen}`);
+    expect(new Set(searched.seen).size).toBeGreaterThan(50);
+    // Grouping again takes none of the search: it is over many times sooner.
+    expect(regrouped.ms * 3).toBeLessThan(searched.ms);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 600_000);
+
 test("the retained set of selected objects, plain and with references left out", async () => {
   const { MNEMOSYNE_CLI, RETAINED_SET_SCREENSHOT } = process.env;
   if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {

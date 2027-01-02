@@ -4,14 +4,14 @@
 //! paths of a whole set, merged.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use regex::Regex;
 
 use super::leaks::Heap;
 use super::links;
 use crate::graph::DominatorTree;
-use crate::operation::stop_asked;
+use crate::operation::{stop_asked, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
 /// The references left out unless `-excludes` says otherwise: those that do not
@@ -281,6 +281,54 @@ impl Shortest {
     }
 }
 
+/// The merged paths searched last, so that another grouping of the same set does
+/// not search again. It holds for one heap: drop it with that heap.
+#[derive(Default)]
+pub struct KeptPaths(Mutex<Option<Kept>>);
+
+struct Kept {
+    /// What the search was for: its set, and the exclusions as given.
+    members: Vec<u32>,
+    excludes: String,
+    tree: Arc<Shortest>,
+}
+
+impl KeptPaths {
+    /// The paths kept for this set and these exclusions, else those of `search`.
+    /// A search that was told to stop is only part of one, and is not kept.
+    pub(super) fn get_or_search(
+        &self,
+        members: &[u32],
+        excludes: &str,
+        search: impl FnOnce() -> Arc<Shortest>,
+    ) -> Arc<Shortest> {
+        if let Ok(kept) = self.0.lock() {
+            if let Some(kept) = &*kept {
+                if kept.excludes == excludes && kept.members == members {
+                    return Arc::clone(&kept.tree);
+                }
+            }
+        }
+        // The last one is let go first: two are never held for the slot.
+        self.clear();
+        let tree = search();
+        if let (false, Ok(mut kept)) = (stop_asked(), self.0.lock()) {
+            *kept = Some(Kept {
+                members: members.to_vec(),
+                excludes: excludes.to_string(),
+                tree: Arc::clone(&tree),
+            });
+        }
+        tree
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut kept) = self.0.lock() {
+            *kept = None;
+        }
+    }
+}
+
 /// The paths to `members`, without the references of `excluded`.
 pub(super) fn merge<S: Snapshot>(
     snapshot: &S,
@@ -293,7 +341,7 @@ pub(super) fn merge<S: Snapshot>(
     // The targets left out of the references of the object asked about last.
     let mut left_out: (u32, Option<HashSet<u64>>) = (NONE, None);
     let targets: HashSet<u32> = members.iter().copied().collect();
-    let (order, parent) = Heap::new(snapshot, dominator).search_without(&targets, |from, to| {
+    let skip = |from, to: u32| {
         if excluded.is_empty() {
             return false;
         }
@@ -304,7 +352,12 @@ pub(super) fn merge<S: Snapshot>(
             .1
             .as_ref()
             .is_none_or(|skipped| skipped.contains(&ids[to as usize]))
-    });
+    };
+    // The search ends when the set is found, often well before the last object.
+    let mut progress = Progress::new(OperationPhase::Analyzing, "objects", ids.len());
+    let (order, parent) =
+        Heap::new(snapshot, dominator).search_without(&targets, skip, || progress.step());
+    progress.finish();
 
     let len = ids.len();
     let mut member = vec![false; len];

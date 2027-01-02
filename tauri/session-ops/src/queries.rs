@@ -13,8 +13,8 @@ use std::{
 
 use mnemosyne_core::hprof::{Heaps, ObjectGraph};
 use mnemosyne_core::query::{
-    run_query_on, select_oql, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects,
-    PathsFound, QueryTable, Retained, Row, QUERIES,
+    run_query_on, select_oql, About, Arrange, CellValue, Column, FlagValue, KeptPaths, ObjectSet,
+    Objects, PathsFound, QueryTable, Retained, Row, QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -32,6 +32,7 @@ const STORE_ERROR: &str = "Query result lock poisoned";
 pub struct QueryStore {
     results: Mutex<HashMap<String, Arc<Mutex<QueryResult>>>>,
     running: Mutex<Vec<String>>,
+    merged: KeptPaths,
 }
 
 impl QueryStore {
@@ -66,6 +67,7 @@ impl QueryStore {
 
     /// Drop every result: their rows number the objects of one heap.
     pub(crate) fn clear(&self) {
+        self.merged.clear();
         if let Ok(mut results) = self.results.lock() {
             results.clear();
         }
@@ -323,7 +325,7 @@ impl QueryResult {
             }
             None => None,
         };
-        let mut base = run_query_on(&input.command, given, graph, dominator)?;
+        let mut base = run_query_on(&input.command, given, graph, dominator, &store.merged)?;
         base.add_retained_column();
         let mut result = Self {
             base,
@@ -860,6 +862,36 @@ mod tests {
         assert!(state.queries.is_empty());
         let error = rows(&state, json!({ "resultId": id })).unwrap_err();
         assert_eq!(error, "No heap loaded");
+    }
+
+    /// The search of merged paths reports how far it is; another grouping of the
+    /// same set uses what it found.
+    #[test]
+    fn merged_paths_are_searched_once_for_a_set_and_its_exclusions() {
+        let (state, ..) = loaded();
+        // How many counts a run starts: one for making the set, one for a search.
+        let counts = |words: &[&str]| {
+            let started: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+            let seen = Arc::clone(&started);
+            let events: EventSink = Arc::new(move |progress| {
+                if progress.unit.as_deref() == Some("objects") && progress.completed == Some(0) {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            });
+            let command = [&["merge_shortest_paths", ".*"], words].concat();
+            let input = json!({ "input": { "command": command, "context": context() } });
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(dispatch("run_query", &input, &state, &events))
+                .unwrap();
+            started.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(counts(&[]), 2);
+        assert_eq!(counts(&["-groupBy", "FROM_GC_ROOTS_BY_CLASS"]), 1);
+        assert_eq!(counts(&["-groupBy", "FROM_OBJECTS_BY_CLASS"]), 1);
+        assert_eq!(counts(&["-excludes", "java.lang.Object:none"]), 2);
     }
 
     #[test]

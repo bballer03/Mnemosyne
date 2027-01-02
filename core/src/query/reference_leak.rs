@@ -333,7 +333,7 @@ pub(super) fn table<S: Snapshot>(
     }
     if !leaking.is_empty() {
         let targets = leaking.iter().copied().collect();
-        let tree = heap.search_without(&targets, &mut skipped);
+        let tree = heap.search_without(&targets, &mut skipped, || {});
         let Paths {
             roots,
             below,

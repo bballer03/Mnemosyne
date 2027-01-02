@@ -30,7 +30,7 @@ use super::links::{self, About};
 use super::loaders::{self, Explorer};
 use super::merged_paths::{self, Merge, Place};
 use super::overview;
-use super::paths::{self, Exclude, Grouping, PathTree};
+use super::paths::{self, Exclude, Grouping, KeptPaths, PathTree};
 use super::reference_leak::{self, Merged};
 use super::roots;
 use super::threads;
@@ -2666,16 +2666,17 @@ pub fn run_query(
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
 ) -> Result<QueryTable, String> {
-    run_query_on(command, None, snapshot, dominator)
+    run_query_on(command, None, snapshot, dominator, &KeptPaths::default())
 }
 
 /// [`run_query`] with `given` objects, such as those of selected rows, joined
-/// to the values' objects.
+/// to the values' objects, for a caller that keeps merged paths between runs.
 pub fn run_query_on(
     command: &[String],
     given: Option<ObjectSet>,
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
+    kept: &KeptPaths,
 ) -> Result<QueryTable, String> {
     let names = || {
         QUERIES
@@ -2810,6 +2811,7 @@ pub fn run_query_on(
     let keeper_skip = (query.name == IMMEDIATE_DOMINATORS)
         .then(|| class_name_regex(skipped))
         .transpose()?;
+    let given_excludes = &excludes;
     let path_options = matches!(query.name, PATH2GC | MERGE_PATHS)
         .then(|| path_options(&excludes, wanted))
         .transpose()?;
@@ -2939,8 +2941,13 @@ pub fn run_query_on(
     let mut found = None;
     let mut merged_under = None;
     if let (MERGE_PATHS, Some((excludes, _)), Some(set)) = (query.name, &path_options, &input) {
-        let excluded = excluded_classes(snapshot, excludes);
-        let tree = paths::merge(snapshot, dominator, &set.0, &excluded);
+        // What was typed, or the default, whatever its spacing.
+        let words = excludes_given(given_excludes).flat_map(str::split_whitespace);
+        let words = words.collect::<Vec<_>>().join(" ");
+        let tree = kept.get_or_search(&set.0, &words, || {
+            let excluded = excluded_classes(snapshot, excludes);
+            paths::merge(snapshot, dominator, &set.0, &excluded)
+        });
         found = Some(paths::PathsFound {
             count: tree.reached,
             more: false,
@@ -2990,16 +2997,19 @@ pub fn run_query_on(
     Ok(table)
 }
 
+/// The values of `-excludes`, or the default when there are none.
+fn excludes_given<'a>(values: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+    let default: &[&str] = match values {
+        [] => &[paths::DEFAULT_EXCLUDES],
+        _ => values,
+    };
+    default.iter().copied()
+}
+
 /// `-excludes` and `-numberOfPaths` as given, or what they are when left out.
 fn path_options(excludes: &[&str], wanted: Option<&str>) -> Result<(Vec<Exclude>, usize), String> {
-    let given = if excludes.is_empty() {
-        vec![paths::DEFAULT_EXCLUDES]
-    } else {
-        excludes.to_vec()
-    };
-    let excludes = given
-        .iter()
-        .flat_map(|value| value.split_whitespace())
+    let excludes = excludes_given(excludes)
+        .flat_map(str::split_whitespace)
         .map(exclusion)
         .collect::<Result<_, String>>()?;
     let wanted = wanted.unwrap_or("30");

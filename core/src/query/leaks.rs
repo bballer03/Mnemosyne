@@ -171,7 +171,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
     /// finalize, all of it. See [`Self::search_without`].
     fn search(&self, targets: &HashSet<u32>, exclude: bool) -> (Vec<u32>, Vec<u32>) {
         if !exclude {
-            return self.search_without(targets, |_, _| false);
+            return self.search_without(targets, |_, _| false, || {});
         }
         let finalizer_class = self
             .snapshot
@@ -180,15 +180,19 @@ impl<'a, S: Snapshot> Heap<'a, S> {
             .and_then(|class| self.snapshot.number_of(class.class_obj_id));
         let mut references = HashMap::new();
         let mut last = (NONE, None);
-        self.search_without(targets, |from, to| {
-            if last.0 != from {
-                last = (from, self.excluded(from, &mut references));
-            }
-            // The static `unfinalized` is the only Finalizer the class holds.
-            last.1 == Some(to)
-                || Some(from) == finalizer_class
-                    && self.class_name_of(to) == "java.lang.ref.Finalizer"
-        })
+        self.search_without(
+            targets,
+            |from, to| {
+                if last.0 != from {
+                    last = (from, self.excluded(from, &mut references));
+                }
+                // The static `unfinalized` is the only Finalizer the class holds.
+                last.1 == Some(to)
+                    || Some(from) == finalizer_class
+                        && self.class_name_of(to) == "java.lang.ref.Finalizer"
+            },
+            || {},
+        )
     }
 
     /// The breadth-first tree of the heap from the GC roots, as the order of
@@ -199,6 +203,8 @@ impl<'a, S: Snapshot> Heap<'a, S> {
         &self,
         targets: &HashSet<u32>,
         mut skip: impl FnMut(u32, u32) -> bool,
+        // Called for each object whose references have been looked at.
+        mut done: impl FnMut(),
     ) -> (Vec<u32>, Vec<u32>) {
         let mut parent = vec![NONE; self.ids.0.len()];
         let mut roots: Vec<u32> = self
@@ -231,6 +237,7 @@ impl<'a, S: Snapshot> Heap<'a, S> {
                 order.push(to);
                 left -= usize::from(targets.contains(&to));
             }
+            done();
         }
         (order, parent)
     }

@@ -1,13 +1,20 @@
 STATE: RUN
-NEXT: BUILD phase=2
+NEXT: GATE phase=2
 
 # Now
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-28, then the phase 2 gate
+**Next three rows:** the phase 2 gate (all 30 rows of phase 2 are verified)
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-28 done (merged paths keep their search)
+- core `KeptPaths` (paths.rs), one slot in `QueryStore`, cleared with it. The
+  progress coalescer lets a new count start after a finished one.
+- Checks: target/p2-28/diff.sh, browser.sh (all 30 tests: `.` under heavy.lock,
+  with MERGE_CLASS=java.lang.String exported). Rust, session-ops
+  (--features test-fixtures), UI suites and lint pass.
 
 ## P2-27 done (keyboard row cursor)
 - ResultTable.tsx: `cursor` holds the selection it was made with; any other

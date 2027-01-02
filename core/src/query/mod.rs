@@ -26,7 +26,7 @@ pub use executor::{
 pub use html_report::{html_report, Line, Report, ReportKind, Section};
 pub use links::About;
 pub use parser::{parse_query, parse_query_statement};
-pub use paths::PathsFound;
+pub use paths::{KeptPaths, PathsFound};
 pub use registry::{
     expand, open_row, run_query, run_query_on, select_oql, Arrange, Column, ColumnKind, FlagSpec,
     FlagValue, ObjectSet, Objects, Page, QuerySpec, QueryTable, Retained, Row, Selection, QUERIES,
