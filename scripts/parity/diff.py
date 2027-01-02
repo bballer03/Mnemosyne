@@ -47,6 +47,7 @@ import basics
 import collection_queries
 import constant_arrays
 import string_queries
+import reference_statistics
 import char_waste
 import components
 import consumers
@@ -1126,7 +1127,7 @@ LAST = threading.local()
 # The flags of `run` whose value is the next argument.
 VALUED = {"-skip", "-collection", "-size_attribute", "-array_attribute",
           "-key_attribute", "-value_attribute", "-pattern", "-field",
-          "-minimumWaste"}
+          "-minimumWaste", "-referent_attribute"}
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -2384,6 +2385,7 @@ def compare_dump(source, dump, show):
         ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
         ("constant primitive arrays", None if no_graph else constant_arrays.diff(sys.modules[__name__], dump)),
         ("waste in char arrays", None if no_graph else char_waste.diff(sys.modules[__name__], dump)),
+        ("reference statistics", None if no_graph else reference_statistics.diff(sys.modules[__name__], dump)),
         ("find strings", None if no_graph else string_queries.diff_find_strings(sys.modules[__name__], dump)),
         ("group by value", None if no_graph else string_queries.diff_group_by_value(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),

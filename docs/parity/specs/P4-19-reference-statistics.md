@@ -17,7 +17,8 @@ Labels as in P3-01. Source: `inspections/{Reference,Soft..,Weak..,Phantom..,Fina
    as usual) minus (b). A null referent counts nothing; a referent not in the dump is a
    warning with a count. No field of that name on a `java.lang.ref.*Reference` or
    `Finalizer` (some agent dumps): take the outgoing object that is not its class, a
-   Reference or a ReferenceQueue. No matching class is an error. The plain
+   Reference or a ReferenceQueue. A heap without the class gives three empty
+   histograms (observed on shared-chars.hprof). The plain
    `references_statistics java.lang.ref.WeakReference` takes that class only (observed:
    2 referents, against 112 with subclasses).
 6. **Next actions:** a class row is its set of objects.

@@ -13,6 +13,7 @@ mod overview;
 mod parser;
 mod paths;
 mod reference_leak;
+mod reference_statistics;
 mod registry;
 mod synth;
 mod threads;

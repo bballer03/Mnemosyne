@@ -28,6 +28,7 @@ use super::loaders::{self, Explorer};
 use super::overview;
 use super::paths::{self, Exclude, PathTree};
 use super::reference_leak::{self, Merged};
+use super::reference_statistics;
 use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -382,6 +383,28 @@ const CHAR_WASTE: &str = "waste_in_char_arrays";
 const MINIMUM_WASTE: &str = "minimumWaste";
 const HASH_ENTRIES: &str = "hash_entries";
 const LIST_VALUES: &str = "extract_list_values";
+const REFERENCES_STATISTICS: &str = "references_statistics";
+/// Each query for one strength of reference, with the class it takes.
+const STRENGTHS: [(&str, &str); 4] = [
+    ("soft_references_statistics", "java.lang.ref.SoftReference"),
+    ("weak_references_statistics", "java.lang.ref.WeakReference"),
+    (
+        "phantom_references_statistics",
+        "java.lang.ref.PhantomReference",
+    ),
+    ("finalizer_references_statistics", "java.lang.ref.Finalizer"),
+];
+const REFERENT_ATTRIBUTE: &str = "referent_attribute";
+const REFERENT_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+    custom(
+        REFERENT_ATTRIBUTE,
+        "the field that holds the referent; referent if left out",
+    ),
+];
 const SET_VALUES: &str = "hash_set_values";
 
 const SET_VALUES_FLAGS: &[FlagSpec] = &[
@@ -873,6 +896,56 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: reference_leak::COLUMNS,
         tree: true,
         rows: reference_leaks,
+    },
+    QuerySpec {
+        name: REFERENCES_STATISTICS,
+        category: "References",
+        help: "Say what the referents of these references are and what only they keep alive",
+        flags: REFERENT_FLAGS,
+        objects: Objects::Required,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[0].0,
+        category: "References",
+        help: "Say what the soft references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[1].0,
+        category: "References",
+        help: "Say what the weak references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[2].0,
+        category: "References",
+        help: "Say what the phantom references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[3].0,
+        category: "References",
+        help: "Say what the finalizer references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: "component_report",
@@ -2637,7 +2710,8 @@ pub fn run_query_on(
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
                             CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
-                            | VALUE_ATTRIBUTE | PATTERN | FIELD | MINIMUM_WASTE => {
+                            | VALUE_ATTRIBUTE | PATTERN | FIELD | MINIMUM_WASTE
+                            | REFERENT_ATTRIBUTE => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2719,6 +2793,17 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )?),
+        name if name == REFERENCES_STATISTICS || STRENGTHS.iter().any(|s| s.0 == name) => {
+            let references = match STRENGTHS.iter().find(|s| s.0 == name) {
+                Some(&(_, class)) => reference_statistics::instances(snapshot, dominator, class),
+                None => input.as_ref().map_or_else(Vec::new, |set| set.0.clone()),
+            };
+            let attribute = own.get(REFERENT_ATTRIBUTE).copied().unwrap_or("referent");
+            let (rows, missing) =
+                reference_statistics::table(snapshot, dominator, &references, attribute)?;
+            note = missing;
+            Body::Made(rows)
+        }
         CHAR_WASTE => {
             let minimum = own.get(MINIMUM_WASTE).map_or(Ok(50), |given| {
                 given
