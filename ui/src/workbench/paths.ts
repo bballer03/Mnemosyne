@@ -128,7 +128,7 @@ export async function openPaths(
       const key = keyOf(here);
       if (!row.hasChildren) {
         if (!end || (before && !known.has(row.id))) {
-          end = { key, path: here, cells: row.cells, subject: row.subject };
+          end = { key, path: here, cells: row.cells, subject: row.subject, about: row.about };
         }
         continue;
       }

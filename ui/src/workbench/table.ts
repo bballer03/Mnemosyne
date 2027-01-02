@@ -5,6 +5,7 @@
  */
 import {
   queryBridge,
+  type About,
   type PathsFound,
   type QueryCell,
   type QueryPage,
@@ -52,7 +53,14 @@ export type Table = Arrange & {
   cancelled?: number;
 };
 
-export type Selected = { key: string; path: number[]; cells: QueryCell[]; atLeast?: boolean; subject?: string };
+export type Selected = {
+  key: string;
+  path: number[];
+  cells: QueryCell[];
+  atLeast?: boolean;
+  subject?: string;
+  about?: About;
+};
 
 export const keyOf = (path: number[]) => path.join(".");
 
@@ -252,6 +260,52 @@ function objectLines(table: Table): Lines {
       return places;
     },
   };
+}
+
+/** Rows asked at once while the places of selected rows are looked for. */
+const SEARCH = 10_000;
+
+/**
+ * `rows` in the order `table` shows them, each before the rows under it. A row
+ * may not be held any more, as after a sort: the host is then asked for it.
+ */
+export async function inShownOrder(table: Table, rows: Selected[]): Promise<Selected[]> {
+  // The ids looked for in each level.
+  const levels = new Map<string, { path: number[]; ids: Set<number> }>();
+  for (const { path } of rows) {
+    path.forEach((id, depth) => {
+      const above = path.slice(0, depth);
+      const level = levels.get(keyOf(above)) ?? { path: above, ids: new Set<number>() };
+      levels.set(keyOf(above), level.ids.add(id) && level);
+    });
+  }
+  const places = new Map<string, number>();
+  for (const [key, { path, ids }] of levels) {
+    const level = table.levels[key];
+    let left = ids.size;
+    const note = (found: QueryRow[], offset: number) =>
+      found.forEach((row, n) => {
+        const of = keyOf([...path, row.id]);
+        if (!ids.has(row.id) || places.has(of)) return;
+        places.set(of, offset + n);
+        left -= 1;
+      });
+    for (const [chunk, held] of Object.entries(level?.chunks ?? {})) note(held, Number(chunk) * CHUNK);
+    for (let offset = 0, total = level?.total ?? 1; left > 0 && offset < total; offset += SEARCH) {
+      const page = await queryBridge()!.getQueryRows(rowsInput(table, table, path, offset, SEARCH));
+      note(page.rows, offset);
+      total = page.totalRows;
+    }
+  }
+  // A row that a filter hides has no place, and comes last.
+  const placesOn = (path: number[]) => path.map((_, depth) => places.get(keyOf(path.slice(0, depth + 1))) ?? Infinity);
+  return rows
+    .map((row) => ({ row, at: placesOn(row.path) }))
+    .sort((a, b) => {
+      const differ = a.at.findIndex((place, depth) => depth < b.at.length && place !== b.at[depth]);
+      return differ < 0 ? a.at.length - b.at.length : a.at[differ]! < b.at[differ]! ? -1 : 1;
+    })
+    .map(({ row }) => row);
 }
 
 const pending = new Set<string>();

@@ -5,18 +5,29 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** P2-23, P2-05, P2-02 (the fixes below)
+**Next three rows:** P2-05, P2-02, P2-03 (the fixes below)
 **Blocked:** none
 **Waiting for:** nothing
 
 ## Fixes from gate 13 (do these first, in this order; details in the ledger notes)
-1. P2-23: Ctrl C of a long range has the wrong row order; list rows lose their
-   field names, root kinds and values.
-2. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
-3. P2-02: the footer counts one object twice.
-4. P2-03: two submenus stay open.
-5. P2-31 (new): name threads and the like as MAT does.
-6. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+1. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
+2. P2-02: the footer counts one object twice.
+3. P2-03: two submenus stay open.
+4. P2-31 (new): name threads and the like as MAT does.
+5. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## Before the next gate: a browser test that fails now and then
+'paths to GC roots open from a row…' sometimes times out at '4 paths found':
+"Find next path" clicked at once after reopening from the history (seen with and
+without the P2-23 change; 3 of 3 single runs and the last full run passed). It
+may be a lost click in P2-17, not only the test.
+
+## Gate 13 fix 2 done (P2-23 copy selection)
+- table.ts `inShownOrder` orders selected rows by their place in each level,
+  asking the host for rows not held; `copy()` writes the cells as drawn.
+- `ResultTable` takes `inactive`: only the pane in use serves the menu.
+- Checks: target/p2-23/browser.sh (all 31: `.` under heavy.lock, MERGE_CLASS=
+  java.lang.String exported). UI suite and lint pass. No Rust or engine change.
 
 ## Gate 13 fix 1 done (paths tab stuck; Cancel for sort and filter)
 - store.ts: a tab that runs again carries `asking`; `arranging` holds pending

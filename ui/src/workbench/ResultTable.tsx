@@ -14,6 +14,7 @@ import type { At } from "./Menu";
 import { isBusy, useWorkbenchStore, type Tab } from "./store";
 import {
   CHUNK,
+  inShownOrder,
   keyOf,
   linesOf,
   loadRows,
@@ -285,6 +286,21 @@ function Retained({ value, atLeast, onAsk, busy }: { value: QueryCell; atLeast?:
   );
 }
 
+/** What the "Object" cell of a row says, as one text. */
+function objectText(cells: QueryCell[], columns: QueryColumn[], about?: About): string {
+  const of = (name: string) => cells[columns.findIndex((column) => column.name === name)];
+  const address = of("address");
+  return [
+    about?.field,
+    String(of("class")),
+    address === null ? undefined : `@ ${String(address)}`,
+    about?.value === undefined ? undefined : `"${about.value}"`,
+    about?.roots?.join(", "),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** A last column the host does not send: each row's part of the used heap. */
 export type Share = { of: string; whole: number | undefined };
 
@@ -300,9 +316,11 @@ type Props = {
   onMenu: (at: At) => void;
   /** Run a query on the selected rows, if it is registered and takes them. */
   onQuery: (query: string) => void;
+  /** Not the pane in use, where two tables are shown. */
+  inactive?: boolean;
 };
 
-export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfiltered }: Props) {
+export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfiltered, inactive }: Props) {
   const table = tab.table!;
   const widths = useWorkbenchStore((state) => state.widths);
   const { select, changeTable } = useWorkbenchStore.getState();
@@ -343,9 +361,10 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
 
   const picked = (
     path: number[],
-    { cells, atLeast, subject }: { cells: QueryCell[]; atLeast?: boolean; subject?: string },
+    { cells, atLeast, subject, about }: Omit<Selected, "key" | "path">,
   ): Selected => ({
     subject,
+    about,
     key: keyOf(path),
     path,
     cells,
@@ -417,20 +436,33 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     put(rows, line, anchor, last.key);
   }
 
-  /** The selected rows with the header, tab-separated, in the order shown. */
+  /** The selected rows with the header, tab-separated, in the order and with the cells shown. */
   async function copy() {
-    const shownAt = lines.places();
-    const rows = [...tab.selected].sort((a, b) => (shownAt.get(a.key) ?? 0) - (shownAt.get(b.key) ?? 0));
-    const text = [columns.map(columnLabel), ...rows.map((row) =>
-        columns.map((column, n) => {
-          // A size not worked out is left empty.
-          if (n === retained) return row.cells[n] === null ? "" : `${row.atLeast ? "≥ " : ""}${sizeCell(Number(row.cells[n]))}`;
-          return cellText(column, row.cells[n]!);
-        }),
-      )]
-      .map((cells) => cells.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
-      .join("\n");
+    const head = drawn.map(({ column }) => (joined && column.name === "class" ? "Object" : columnLabel(column)));
+    if (share) head.push("Share of heap");
+    const line = (row: Selected) => {
+      const cells = drawn.map(({ column, at: n }) => {
+        if (joined && column.name === treeColumn) return objectText(row.cells, columns, row.about);
+        // A size not worked out is left empty.
+        if (n === retained) return row.cells[n] === null ? "" : `${row.atLeast ? "≥ " : ""}${sizeCell(Number(row.cells[n]))}`;
+        return cellText(column, row.cells[n]!);
+      });
+      if (share) {
+        const part = row.cells[retained] ?? row.cells[columns.findIndex((column) => column.name === share.of)];
+        const atLeast = typeof row.cells[retained] === "number" && row.atLeast;
+        cells.push(
+          share.whole === undefined || typeof part !== "number"
+            ? NOT_AVAILABLE
+            : `${atLeast ? "≥ " : ""}${cellText(SHARE_COLUMN, [part, share.whole])}`,
+        );
+      }
+      return cells;
+    };
     try {
+      const rows = await inShownOrder(table, tab.selected);
+      const text = [head, ...rows.map(line)]
+        .map((cells) => cells.map((cell) => cell.replace(/[\t\r\n]+/g, " ")).join("\t"))
+        .join("\n");
       await navigator.clipboard.writeText(text);
     } catch (error) {
       setRangeError(`Copy failed: ${message(error)}`);
@@ -439,6 +471,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
 
   // The row menu's "Copy selection" is this table's.
   useEffect(() => {
+    if (inactive) return;
     selectionCopier.run = () => void copy();
     return () => {
       selectionCopier.run = undefined;

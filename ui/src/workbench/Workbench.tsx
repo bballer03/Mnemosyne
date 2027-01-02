@@ -361,7 +361,13 @@ function References({ tab, onMenu, onQuery }: Pick<ResultProps, "tab" | "onMenu"
             <h2>
               {name} <span className="wb-muted">{help}</span>
             </h2>
-            <ResultTable key={shown.table!.resultId} tab={shown} onMenu={onMenu} onQuery={onQuery} />
+            <ResultTable
+              key={shown.table!.resultId}
+              tab={shown}
+              onMenu={onMenu}
+              onQuery={onQuery}
+              inactive={!used}
+            />
           </section>
         );
       })}

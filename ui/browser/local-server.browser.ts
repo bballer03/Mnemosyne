@@ -3000,6 +3000,73 @@ test("the selected rows are copied by address, class, value, query and as shown,
     const binary = await save(array);
     expect([binary.name, binary.bytes.toString("latin1")]).toEqual(["value.bin", "main"]);
 
+    // Copy selection is the rows as shown: in their order, with the share column,
+    // also for rows of a range that were never in view.
+    const copied = async () => {
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await page.keyboard.press("Control+c");
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()) !== "");
+      return (await clipboard()).split("\n").map((line) => line.split("\t"));
+    };
+    const scroll = page.getByRole("group", { name: "Result rows" });
+    const end = async () => {
+      await scroll.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      await data.and(page.locator(":not(.wb-loading)")).last().waitFor();
+      await page.waitForTimeout(500);
+    };
+    const name = (line: number) => data.nth(line).locator(".wb-class").getAttribute("title");
+    await page.getByRole("tab", { name: /^Histogram/ }).first().click();
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    await scroll.evaluate((element) => (element.scrollTop = 0));
+    const top = await name(0);
+    await data.first().click();
+    await end();
+    const bottom = await data.last().locator(".wb-class").getAttribute("title");
+    await data.last().click({ modifiers: ["Shift"] });
+    await status.getByText("863 selected").waitFor({ timeout: 30_000 });
+    let lines = await copied();
+    expect(lines.length).toBe(864);
+    expect(lines[0]!.at(-1)).toBe("Share of heap");
+    expect([lines[1]![0], lines.at(-1)![0]]).toEqual([top!, bottom!]);
+    const shares = lines.slice(1).map((line) => parseFloat(line.at(-1)!));
+    expect(shares).toEqual([...shares].sort((a, b) => b - a));
+    // Sorted anew, the same rows are copied in the new order.
+    await page.getByRole("columnheader", { name: /^Class/ }).getByRole("button").first().click();
+    await page.getByRole("columnheader", { name: /^Class/ }).and(page.locator("[aria-sort]")).waitFor();
+    await page.waitForTimeout(500);
+    const head = [await name(0), await name(1), await name(2)];
+    await end();
+    const last = await data.last().locator(".wb-class").getAttribute("title");
+    await scroll.focus();
+    lines = await copied();
+    expect(lines.length).toBe(864);
+    expect(lines.slice(1, 4).map((line) => line[0])).toEqual(head as string[]);
+    expect(lines.at(-1)![0]).toBe(last!);
+
+    // Rows of references keep their field names, values and root kinds.
+    await runQuery(page, `list_objects ${select}`);
+    await data.first().click({ button: "right" });
+    await menu.getByRole("menuitem", { name: "List objects: outgoing references" }).click();
+    const pane = (side: string) => page.getByRole("region", { name: side });
+    for (const side of ["Outgoing", "Incoming"]) {
+      const rows = pane(side).locator("tbody tr[aria-selected]");
+      await rows.first().waitFor({ timeout: 30_000 });
+      await rows.nth(1).waitFor();
+      // A string's first reference is its class, its second the array.
+      const row = rows.nth(side === "Outgoing" ? 2 : 1);
+      await row.click();
+      // The menu copies the rows of the pane in use.
+      const text = await copy(row, "Selection");
+      const [header, line, ...more] = text.split("\n");
+      expect(more).toEqual([]);
+      expect(header!.split("\t")[0]).toBe("Object");
+      const shownText = await row.locator(".wb-object > *").allInnerTexts();
+      expect(shownText.length).toBeGreaterThan(2);
+      expect(line!.split("\t")[0]!.replaceAll(".", "")).toContain(shownText[0]!.replaceAll(".", ""));
+      expect(line!.split("\t")[0]).toContain("@ 0x");
+      if (side === "Outgoing") expect(line!.split("\t")[0]).toMatch(/^value byte\[\] @ 0x/);
+    }
+
     // Entries that cannot work say why.
     await runQuery(page, "histogram -by_package");
     await data.filter({ hasText: "java" }).first().waitFor({ timeout: 30_000 });
