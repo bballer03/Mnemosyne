@@ -37,7 +37,7 @@ describe("PerspectiveSwitcher", () => {
     fireEvent.click(view.getByRole("button", { name: /Dominator Browse/ }));
     expect(useInvestigationStore.getState().perspectiveId).toBe("dominator-browse");
     expect(view.getByLabelText("Current route")).toHaveTextContent(
-      "/heap-explorer/dominators",
+      "/workbench",
     );
     expect(view.getByRole("button", { name: /Dominator Browse/ })).toHaveAttribute(
       "aria-pressed",

@@ -1,6 +1,9 @@
-use super::string_analysis::extract_string_value;
+use super::string_analysis::{char_array_text, extract_string_value};
+use crate::graph::group_retained_sizes;
 use crate::graph::DominatorTree;
-use crate::hprof::{read_field, FieldValue, GcRootType, ObjectGraph, ObjectId};
+use crate::hprof::{FieldValue, GcRootType, ObjectId};
+use crate::operation::{stop_asked, until_stopped};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -75,7 +78,7 @@ pub struct ThreadReport {
 }
 
 pub fn inspect_threads(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     top_n: usize,
 ) -> ThreadReport {
@@ -83,35 +86,35 @@ pub fn inspect_threads(
     let frame_locals = map_frame_locals(graph);
     let mut threads = Vec::new();
 
-    for object in graph.objects.values() {
-        if !is_thread_object(graph, object.class_id) {
+    for object in until_stopped(graph.objects()) {
+        if !is_thread_object(graph, object.class_id()) {
             continue;
         }
 
-        let thread_root = thread_roots.get(&object.id).copied();
-        let name = resolve_thread_name(graph, object.id).unwrap_or_else(|| {
+        let thread_root = thread_roots.get(&object.id()).copied();
+        let name = resolve_thread_name(graph, object.id()).unwrap_or_else(|| {
             if let Some((thread_serial, _)) = thread_root {
                 format!("Thread-{thread_serial}")
             } else {
-                format!("Thread-{}", object.id)
+                format!("Thread-{}", object.id())
             }
         });
         let daemon = matches!(
-            read_field(object, &graph.classes, "daemon", graph.identifier_size),
+            graph.field(object, "daemon"),
             Some(FieldValue::Boolean(true))
         );
         let retained_bytes = dominator
-            .map(|dom| dom.retained_size(object.id))
-            .unwrap_or(u64::from(object.shallow_size));
+            .map(|dom| dom.retained_size(object.id()))
+            .unwrap_or(object.shallow_size());
         let (thread_local_count, thread_local_bytes) = dominator
-            .map(|dom| dominated_descendants(dom, graph, object.id))
+            .map(|dom| dominated_descendants(dom, graph, object.id()))
             .unwrap_or((0, 0));
         let stack_trace = thread_root.and_then(|(thread_serial, stack_trace_serial)| {
             resolve_stack_trace(graph, stack_trace_serial, thread_serial, &frame_locals)
         });
 
         threads.push(ThreadInfo {
-            object_id: object.id,
+            object_id: object.id(),
             name,
             daemon,
             stack_trace,
@@ -129,7 +132,10 @@ pub fn inspect_threads(
     });
 
     let total_thread_count = threads.len();
-    let total_thread_retained = threads.iter().map(|thread| thread.retained_bytes).sum();
+    // Not the sum over the threads: they can nest, and can hold objects together.
+    let total_thread_retained = group_retained_sizes(graph, 1, |object| {
+        is_thread_object(graph, object.class_id()).then_some(0)
+    })[0];
     let mut top_retainers = threads.clone();
     top_retainers.truncate(top_n);
 
@@ -141,9 +147,9 @@ pub fn inspect_threads(
     }
 }
 
-fn map_thread_roots(graph: &ObjectGraph) -> HashMap<ObjectId, (u32, u32)> {
+fn map_thread_roots(graph: &impl Snapshot) -> HashMap<ObjectId, (u32, u32)> {
     graph
-        .gc_roots
+        .gc_roots()
         .iter()
         .filter_map(|root| match root.root_type {
             GcRootType::ThreadObject {
@@ -157,16 +163,18 @@ fn map_thread_roots(graph: &ObjectGraph) -> HashMap<ObjectId, (u32, u32)> {
 
 /// Groups `ROOT_JAVA_FRAME` / `ROOT_JNI_LOCAL` GC roots by thread serial, so
 /// `resolve_stack_trace` can look up "which locals belong to this thread"
-/// in O(1) instead of rescanning `graph.gc_roots` per frame.
+/// in O(1) instead of rescanning `graph.gc_roots()` per frame.
 ///
 /// Each entry is `(frame_number, local_object_id, root_kind)`; `frame_number`
 /// is the HPROF frame position within the thread's stack trace (see
 /// [`FrameLocal::variable_slot`] doc comment for why it stands in for a
-/// slot index). Preserves `graph.gc_roots`' parse order, which is itself
+/// slot index). Preserves `graph.gc_roots()`' parse order, which is itself
 /// deterministic for a given heap dump.
-fn map_frame_locals(graph: &ObjectGraph) -> HashMap<u32, Vec<(u32, ObjectId, FrameLocalRootKind)>> {
+fn map_frame_locals(
+    graph: &impl Snapshot,
+) -> HashMap<u32, Vec<(u32, ObjectId, FrameLocalRootKind)>> {
     let mut map: HashMap<u32, Vec<(u32, ObjectId, FrameLocalRootKind)>> = HashMap::new();
-    for root in &graph.gc_roots {
+    for root in graph.gc_roots() {
         let entry = match root.root_type {
             GcRootType::JavaFrame {
                 thread_serial,
@@ -191,17 +199,16 @@ fn map_frame_locals(graph: &ObjectGraph) -> HashMap<u32, Vec<(u32, ObjectId, Fra
 /// class name the same way the rest of this module resolves thread/frame
 /// metadata (best-effort, `"<unknown>"` when the class can't be resolved).
 fn build_frame_local(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     frame_number: u32,
     object_id: ObjectId,
     root_kind: FrameLocalRootKind,
 ) -> FrameLocal {
-    let id_size = graph.identifier_size as usize;
+    let id_size = graph.identifier_size() as usize;
     let class_name = graph
-        .objects
-        .get(&object_id)
-        .and_then(|object| graph.class_name(object.class_id))
-        .map(|name| name.replace('/', "."))
+        .object(object_id)
+        .and_then(|object| graph.class_name(object.class_id()))
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
     FrameLocal {
@@ -212,15 +219,15 @@ fn build_frame_local(
     }
 }
 
-fn is_thread_object(graph: &ObjectGraph, mut class_id: ObjectId) -> bool {
+fn is_thread_object(graph: &impl Snapshot, mut class_id: ObjectId) -> bool {
     while class_id != 0 {
-        let Some(class_info) = graph.classes.get(&class_id) else {
+        let Some(class_info) = graph.class(class_id) else {
             return false;
         };
         if class_info
             .name
             .as_deref()
-            .is_some_and(|name| matches_class_name(name, "java.lang.Thread"))
+            .is_some_and(|name| name == "java.lang.Thread")
         {
             return true;
         }
@@ -230,29 +237,30 @@ fn is_thread_object(graph: &ObjectGraph, mut class_id: ObjectId) -> bool {
     false
 }
 
-fn resolve_thread_name(graph: &ObjectGraph, object_id: ObjectId) -> Option<String> {
-    let object = graph.objects.get(&object_id)?;
-    let name_id = match read_field(object, &graph.classes, "name", graph.identifier_size)? {
+fn resolve_thread_name(graph: &impl Snapshot, object_id: ObjectId) -> Option<String> {
+    let object = graph.object(object_id)?;
+    let name_id = match graph.field(object, "name")? {
         FieldValue::ObjectRef(Some(name_id)) => name_id,
         _ => return None,
     };
-    extract_string_value(graph, name_id)
+    // Up to JDK 6 the name is a `char[]`, not a String.
+    extract_string_value(graph, name_id).or_else(|| char_array_text(graph, name_id))
 }
 
 fn resolve_stack_trace(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     stack_trace_serial: u32,
     thread_serial: u32,
     frame_locals: &HashMap<u32, Vec<(u32, ObjectId, FrameLocalRootKind)>>,
 ) -> Option<Vec<StackFrameInfo>> {
-    let stack_trace = graph.stack_traces.get(&stack_trace_serial)?;
+    let stack_trace = graph.stack_trace(stack_trace_serial)?;
     let thread_locals = frame_locals.get(&thread_serial);
     let frames: Vec<StackFrameInfo> = stack_trace
         .frame_ids
         .iter()
         .enumerate()
         .filter_map(|(frame_index, frame_id)| {
-            let frame = graph.stack_frames.get(frame_id)?;
+            let frame = graph.stack_frame(*frame_id)?;
             let mut locals: Vec<FrameLocal> = thread_locals
                 .into_iter()
                 .flatten()
@@ -282,28 +290,23 @@ fn resolve_stack_trace(
 
 fn dominated_descendants(
     dominator: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     root_id: ObjectId,
 ) -> (usize, u64) {
     let mut count = 0usize;
     let mut bytes = 0u64;
-    let mut stack = dominator.dominated_by(root_id).to_vec();
+    let mut stack = dominator.dominated_by(root_id).collect::<Vec<_>>();
 
-    while let Some(object_id) = stack.pop() {
+    while let Some(object_id) = stack.pop().filter(|_| !stop_asked()) {
         count += 1;
         bytes += graph
-            .objects
-            .get(&object_id)
-            .map(|object| u64::from(object.shallow_size))
+            .object(object_id)
+            .map(|object| object.shallow_size())
             .unwrap_or(0);
-        stack.extend_from_slice(dominator.dominated_by(object_id));
+        stack.extend(dominator.dominated_by(object_id));
     }
 
     (count, bytes)
-}
-
-fn matches_class_name(actual: &str, expected: &str) -> bool {
-    actual == expected || actual.replace('/', ".") == expected
 }
 
 #[cfg(test)]
@@ -457,6 +460,7 @@ mod tests {
             StackFrame {
                 frame_id: 1000,
                 method_name: String::from("run"),
+                signature: String::new(),
                 class_name: String::from("com.example.WorkerThread"),
                 source_file: Some(String::from("WorkerThread.java")),
                 line_number: 123,
@@ -467,6 +471,7 @@ mod tests {
             StackFrame {
                 frame_id: 1001,
                 method_name: String::from("mainLoop"),
+                signature: String::new(),
                 class_name: String::from("com.example.WorkerThread"),
                 source_file: None,
                 line_number: -1,
@@ -574,11 +579,7 @@ mod tests {
     #[test]
     fn inspect_threads_falls_back_to_serial_when_name_is_missing() {
         let mut graph = make_graph();
-        graph
-            .objects
-            .get_mut(&20)
-            .expect("string object")
-            .field_data = Vec::new();
+        graph.change_object(20, |object| object.field_data = Vec::new());
 
         let report = inspect_threads(&graph, None, 5);
 

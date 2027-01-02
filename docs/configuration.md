@@ -157,8 +157,8 @@ Behavior:
 
 - `min_severity` feeds `leaks`, `analyze`, `explain`, and MCP analysis surfaces unless a command-level override is passed
 - `min_severity` also feeds `mnemosyne-cli chat` startup; chat analyzes once with those same filters and either shows the top-3 shortlist or an explicit healthy-heap context when nothing survives filtering
-- `packages` acts as an allow-list when real class names are available and still shapes fallback leak synthesis when the graph-backed path cannot provide enough detail
-- `leak_types` restricts both the real leak list and the fallback synthetic list
+- `packages` acts as an allow-list when real class names are available
+- `leak_types` restricts the leak list
 
 Supported leak kinds:
 
@@ -342,9 +342,9 @@ Current runtime truth:
 - the severity ladder is `info < warning < error < critical`
 - omitted rule severities fall back to `[defaults].severity`, then to `error`
 - `--fail-on` is CLI-only and controls the process exit code only; rendered reports still include every violation and skipped rule
-- the current policy surface supports 10 predicates: overview-compatible `total_bytes`, `total_instances`, `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`, plus deep-only `leak_count`, `retained_size`, and `dominator_root_count`
+- the current policy surface supports 10 predicates: overview-compatible `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`, plus deep-only `total_bytes` (used heap), `total_instances` (reachable objects), `leak_count`, `retained_size`, and `dominator_root_count`
 
-For the full schema and predicate catalog, see [design/milestone-7-2-ci-regression-policies.md](design/milestone-7-2-ci-regression-policies.md).
+For the full schema and predicate catalog, see [design/milestone-7-2-ci-regression-policies.md](archive/design/milestone-7-2-ci-regression-policies.md).
 
 ## CLI Overrides
 

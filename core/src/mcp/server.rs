@@ -1,14 +1,18 @@
+use crate::graph::DominatorTree;
+use crate::hprof::ObjectGraph;
+use crate::snapshot::Snapshot as _;
 use crate::{
     analysis::{
-        analyze_heap, analyze_heap_from_graph, analyze_heap_with_graph, detect_duplicate_classes,
-        detect_leaks, focus_leaks, generate_ai_chat_turn_async, generate_ai_insights_async,
+        analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
+        detect_duplicate_classes, detect_leaks_with_graph, focus_leaks,
+        generate_ai_chat_turn_async, generate_ai_insights_async, load_graph_and_dominator,
         validate_leak_id, AiChatTurn, AnalysisMode, AnalyzeRequest, LeakDetectionOptions, LeakKind,
         LeakSeverity,
     },
     config::AppConfig,
     diff::{DiffMode, DiffRequest, DiffResult, IdentityStrategy},
     errors::{CoreError, CoreResult},
-    evaluate,
+    evaluate, evaluate_with_graph,
     fix::{propose_fix_for_leaks_with_config, propose_fix_with_config, FixRequest, FixStyle},
     graph::{
         find_all_gc_paths, find_all_gc_paths_in_graph, find_gc_path, find_gc_path_in_graph,
@@ -21,8 +25,17 @@ use crate::{
         new_session_id, timestamp_now, top_leak_ids, McpSessionStore, PersistedAiSession,
         SessionAnalysisSnapshot, SessionConversationSnapshot, MCP_SESSION_VERSION,
     },
-    query::{execute_query, parse_query},
-    report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
+    operation::{
+        cancellable, stop_asked, CancellationToken, NoopOperationObserver, OperationObserver,
+        OperationProgressSnapshot,
+    },
+    query::{
+        execute_query_building, execute_query_capped, expand, html_report, open_row, parse_query,
+        run_query, Arrange, FlagValue, Objects, QuerySpec, ReportKind, QUERIES,
+    },
+    report::flamegraph::{
+        collapse, render, CollapseOptions, FlameFormat, FlameRoot, FRAME_CEILING,
+    },
     snapshot::{SnapshotPayload, SnapshotStore},
     workflow::{WorkflowKind, WorkflowState, WorkflowStore},
     HistogramGroupBy, ParseOptions, Policy, PolicyInput, PolicyResult, Predicate, Severity,
@@ -30,8 +43,13 @@ use crate::{
 use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
-use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError,
+};
+use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{error, info};
 
 /// Configuration for the MCP server (currently informational).
@@ -47,20 +65,15 @@ pub async fn serve(options: McpServerOptions, config: AppConfig) -> CoreResult<(
     info!(host = %options.host, port = options.port, "starting MCP server over stdio");
     ArtifactStore::new(default_artifact_dir()).cleanup_expired();
 
-    let stdin = io::stdin();
-    let reader = BufReader::new(stdin);
-    let mut lines = reader.lines();
-    let mut stdout = io::stdout();
-
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let response = match serde_json::from_str::<RpcRequest>(&line) {
+    let running: Running = Arc::default();
+    let mut requests = read_requests(running.clone());
+    while let Some((request, token)) = requests.recv().await {
+        let response = match request {
             Ok(packet) => {
                 let id = packet.id.clone();
-                match handle_request(packet, &config).await {
+                let response = run_request(packet, token.clone(), config.clone()).await;
+                lock(&running).retain(|(_, other)| !other.is(&token));
+                match response {
                     Ok(value) => RpcResponse::success(id, value),
                     Err(err) => RpcResponse::from_core_error(id, &err),
                 }
@@ -68,14 +81,125 @@ pub async fn serve(options: McpServerOptions, config: AppConfig) -> CoreResult<(
             Err(err) => RpcResponse::invalid_json(Value::Null, format!("invalid JSON: {err}")),
         };
 
-        let serialized = serde_json::to_string(&response)?;
-        stdout.write_all(serialized.as_bytes()).await?;
-        stdout.write_all(b"\n").await?;
-        stdout.flush().await?;
+        write_line(&serde_json::to_string(&response)?)?;
     }
 
     info!("stdin closed; shutting down MCP server");
     Ok(())
+}
+
+/// The requests read and not yet answered: what a cancel can name.
+type Running = Arc<Mutex<Vec<(Value, CancellationToken)>>>;
+
+type Incoming = (serde_json::Result<RpcRequest>, CancellationToken);
+
+fn lock(running: &Running) -> MutexGuard<'_, Vec<(Value, CancellationToken)>> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read stdin on a thread of its own, so that a cancel is seen while a tool
+/// runs. The requests themselves are answered one at a time, in order.
+fn read_requests(running: Running) -> mpsc::UnboundedReceiver<Incoming> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(err) => {
+                    error!(%err, "cannot read stdin");
+                    break;
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let request = serde_json::from_str::<RpcRequest>(&line);
+            let token = CancellationToken::new();
+            if let Ok(packet) = &request {
+                if packet.method == "notifications/cancelled" {
+                    for (id, running) in lock(&running).iter() {
+                        if Some(id) == packet.params.get("requestId") {
+                            running.cancel();
+                        }
+                    }
+                    continue;
+                }
+                lock(&running).push((packet.id.clone(), token.clone()));
+            }
+            if sender.send((request, token)).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+/// Answer one request, stopping if it is cancelled, and send its progress if it
+/// gave a `progressToken`.
+async fn run_request(
+    mut packet: RpcRequest,
+    token: CancellationToken,
+    config: AppConfig,
+) -> CoreResult<Value> {
+    if token.is_cancelled() {
+        return Err(CoreError::OperationCancelled);
+    }
+    // `_meta` is the protocol's, not an argument of the tool.
+    let progress_token = packet
+        .params
+        .as_object_mut()
+        .and_then(|params| params.remove("_meta"))
+        .and_then(|mut meta| meta.get_mut("progressToken").map(Value::take));
+    let observer = Arc::new(McpObserver {
+        token,
+        progress_token,
+        sent: AtomicU64::new(0),
+    });
+    let runtime = Handle::current();
+    // `cancellable` holds for one thread, so the whole tool runs on it.
+    let work = tokio::task::spawn_blocking(move || {
+        cancellable(observer, || {
+            runtime.block_on(handle_request(packet, &config))
+        })
+    });
+    match work.await {
+        Ok(result) => result?,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
+}
+
+struct McpObserver {
+    token: CancellationToken,
+    progress_token: Option<Value>,
+    sent: AtomicU64,
+}
+
+impl OperationObserver for McpObserver {
+    fn progress(&self, event: OperationProgressSnapshot) {
+        let Some(progress_token) = &self.progress_token else {
+            return;
+        };
+        // MCP wants `progress` to rise with every notification, and each stage
+        // counts from zero: so it numbers the notifications, and the stage's
+        // own counts are beside it.
+        let mut params = serde_json::to_value(&event).unwrap_or_default();
+        params["progressToken"] = progress_token.clone();
+        params["progress"] = (self.sent.fetch_add(1, Ordering::Relaxed) + 1).into();
+        let notification = json!({ "method": "notifications/progress", "params": params });
+        if let Err(err) = write_line(&notification.to_string()) {
+            error!(%err, "cannot write progress");
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+}
+
+fn write_line(line: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +317,11 @@ impl RpcErrorDetails {
                     "detail": detail,
                     "suggestion": suggestion,
                 })),
+            },
+            CoreError::NoSuchHeap { number, count } => Self {
+                code: "no_such_heap",
+                message,
+                details: Some(json!({ "number": number, "heaps": count })),
             },
             CoreError::InvalidInput(detail) => Self {
                 code: "invalid_input",
@@ -519,6 +648,8 @@ struct DetectLeakParams {
     min_severity: Option<LeakSeverity>,
     #[serde(default)]
     leak_types: Option<Vec<LeakKind>>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -557,6 +688,8 @@ struct FindGcPathParams {
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 /// M8 Slice 8.C: params for the `inspect_object` tool.
@@ -564,13 +697,13 @@ struct FindGcPathParams {
 struct InspectObjectParams {
     heap_path: String,
     object_id: String,
-    #[serde(default)]
-    retain_field_data: bool,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present, inspects against the cached graph instead of parsing
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
 }
 
 /// M13 Slice 13.C: standalone cross-loader duplicate-class detection --
@@ -709,6 +842,10 @@ struct AnalyzeHeapParams {
     min_collection_capacity: Option<usize>,
     #[serde(default)]
     min_duplicate_count: Option<usize>,
+    /// Keep the objects no GC root leads to; they are removed by default.
+    /// Cannot be combined with `snapshot`.
+    #[serde(default)]
+    keep_unreachable: bool,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present (and `mode` does not resolve to `overview`, which never
     /// builds an object graph -- there is nothing to snapshot in that mode,
@@ -745,8 +882,6 @@ struct OpenSnapshotParams {
 #[derive(Debug, Deserialize)]
 struct SaveSnapshotParams {
     heap_path: String,
-    #[serde(default)]
-    retain_field_data: bool,
 }
 
 /// M18 Slice 18.D: params for the `remove_snapshot` tool.
@@ -814,11 +949,20 @@ fn default_artifact_read_max() -> u64 {
 struct QueryHeapParams {
     heap_path: String,
     query: String,
+    /// Most rows to return.
+    #[serde(default = "default_query_row_limit")]
+    limit: usize,
     /// M9 Slice 9.D: SHA-256 hash or direct snapshot file path. When
     /// present, queries against the cached graph instead of parsing
     /// `heap_path`.
     #[serde(default)]
     snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
+}
+
+fn default_query_row_limit() -> usize {
+    QUERY_ROW_LIMIT as usize
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -875,8 +1019,6 @@ struct DiffHeapsParams {
     top_n: usize,
     #[serde(default = "default_diff_object_min_retained")]
     object_diff_min_retained: u64,
-    #[serde(default)]
-    retain_field_data: bool,
     #[serde(default)]
     cross_reference_leaks: bool,
 }
@@ -1100,6 +1242,10 @@ fn workflow_step_response(state: &WorkflowState) -> CoreResult<Value> {
 }
 
 fn persist_session(store: &McpSessionStore, session: &PersistedAiSession) -> CoreResult<()> {
+    // What was made under a cancel may be partial.
+    if stop_asked() {
+        return Err(CoreError::OperationCancelled);
+    }
     store
         .save(session)
         .map_err(|err| CoreError::Other(anyhow!("session persist failed: {err}")))
@@ -1200,6 +1346,25 @@ fn snapshot_param() -> Value {
     })
 }
 
+fn keep_unreachable_param() -> Value {
+    json!({
+        "name": "keep_unreachable",
+        "type": "boolean",
+        "required": false,
+        "description": "Keep unreachable objects instead of removing them. Not with snapshot.",
+    })
+}
+
+/// A cached graph has the unreachable objects already removed.
+fn reject_kept_snapshot(keep_unreachable: bool, snapshot: &Option<String>) -> CoreResult<()> {
+    if keep_unreachable && snapshot.is_some() {
+        return Err(CoreError::InvalidInput(
+            "keep_unreachable cannot be used with a snapshot".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_heap_mode(heap_path: &str, requested_mode: AnalysisMode) -> CoreResult<AnalysisMode> {
     match requested_mode {
         AnalysisMode::Auto => {
@@ -1294,7 +1459,6 @@ async fn run_ci_check_baseline_diff(
         min_retained_bytes: crate::diff::object::types::DEFAULT_OBJECT_DIFF_MIN_RETAINED_BYTES,
         retained_change_threshold: crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
         top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-        retain_field_data: false,
         cross_reference_leaks: false,
     })
     .await?;
@@ -1389,22 +1553,30 @@ async fn run_ci_check(params: CiCheckParams, config: &AppConfig) -> CoreResult<V
                 top_n: 10,
                 min_collection_capacity: 16,
                 min_duplicate_count: 2,
+                keep_unreachable: false,
             };
 
-            let analysis = if let Some(key) = &params.snapshot {
+            let (analysis, graph) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &heap_path)?;
-                analyze_heap_from_graph(request, &payload.object_graph, &payload.dominator_tree)
-                    .await?
+                let analysis = analyze_heap_from_graph(
+                    request,
+                    &payload.object_graph,
+                    &payload.dominator_tree,
+                )
+                .await?;
+                (analysis, Some(payload.object_graph))
             } else {
-                analyze_heap(request).await?
+                let (analysis, graph, _) = analyze_heap_capturing_graph(request).await?;
+                (analysis, graph)
             };
 
-            evaluate(
+            evaluate_with_graph(
                 &policy,
                 &PolicyInput::Deep(&analysis),
                 requested_mode,
                 object_diff.as_ref(),
+                graph.as_ref(),
             )
         }
         AnalysisMode::Auto => unreachable!("resolved MCP mode should never remain auto"),
@@ -1457,12 +1629,7 @@ fn serialize_overview_summary(summary: crate::hprof::OverviewSummary) -> CoreRes
 /// `ProvenanceKind::Partial` marker so a caller cannot mistake this for the
 /// real by-file `HeapSummary`.
 fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
-    let total_shallow_size_bytes: u64 = payload
-        .object_graph
-        .objects
-        .values()
-        .map(|obj| u64::from(obj.shallow_size))
-        .sum();
+    let total_shallow_size_bytes: u64 = payload.object_graph.total_shallow_size();
 
     let provenance = vec![crate::analysis::ProvenanceMarker::new(
         crate::analysis::ProvenanceKind::Partial,
@@ -1477,7 +1644,6 @@ fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
         "heap_sha256": payload.manifest.heap_sha256,
         "object_count": payload.manifest.object_count,
         "total_shallow_size_bytes": total_shallow_size_bytes,
-        "has_field_data": payload.manifest.has_field_data,
         "schema_version": payload.manifest.schema_version,
         "created_at": payload.manifest.created_at,
         "mnemosyne_version": payload.manifest.mnemosyne_version,
@@ -1486,7 +1652,7 @@ fn serialize_snapshot_summary(payload: SnapshotPayload) -> CoreResult<Value> {
 }
 
 fn tool_catalog() -> Value {
-    json!({
+    let mut catalog = json!({
         "tools": [
             {
                 "name": "list_tools",
@@ -1510,6 +1676,7 @@ fn tool_catalog() -> Value {
                 "name": "detect_leaks",
                 "description": "Run leak detection with optional severity and package filters.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "package", "type": "string", "required": false, "description": "Single package prefix filter for this MCP method." },
                     { "name": "min_severity", "type": "string", "required": false, "description": "Minimum leak severity (LOW, MEDIUM, HIGH, CRITICAL)." },
@@ -1536,7 +1703,8 @@ fn tool_catalog() -> Value {
                     { "name": "enable_top_instances", "type": "boolean", "required": false, "description": "Attach the top-instances report." },
                     { "name": "by_referrer", "type": "boolean", "required": false, "description": "Attach the group-by-referrer report (objects ranked by incoming reference count)." },
                     { "name": "enable_duplicate_arrays", "type": "boolean", "required": false, "description": "Attach duplicate primitive-array content detection." },
-                    { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections." },
+                    keep_unreachable_param(),
+                    { "name": "top_n", "type": "number", "required": false, "description": "Result count used by top-N analysis sections, at most 100000. No list is longer; provenance says when one is cut." },
                     { "name": "min_collection_capacity", "type": "number", "required": false, "description": "Minimum collection capacity to report." },
                     { "name": "min_duplicate_count", "type": "number", "required": false, "description": "Minimum duplicate string/array count to report." },
                     snapshot_param()
@@ -1554,7 +1722,6 @@ fn tool_catalog() -> Value {
                     { "name": "retained_change_threshold", "type": "number", "required": false, "default": 1048576, "description": "Minimum |retained delta| in bytes for inclusion in retained_changed; default 1048576." },
                     { "name": "top_n", "type": "number", "required": false, "default": 50, "description": "Per-section result cap; default 50." },
                     { "name": "object_diff_min_retained", "type": "number", "required": false, "default": 4096, "description": "Skip objects whose retained size is below this floor; default 4096." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "default": false, "description": "Required when identity_strategy='full-fingerprint'." },
                     { "name": "cross_reference_leaks", "type": "boolean", "required": false, "default": false, "description": "Cross-reference added/retained_changed object deltas against after-heap leak suspects (object mode only)." }
                 ],
                 "output_schema": "HeapDiff (existing) extended with optional object_diff: ObjectDiffReport"
@@ -1563,8 +1730,10 @@ fn tool_catalog() -> Value {
                 "name": "query_heap",
                 "description": "Execute an OQL-style query against the heap graph, including built-in fields plus retained instance fields when available.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "query", "type": "string", "required": true, "description": "Query text." },
+                    { "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return, at most 100000. total_matched counts them all; truncated says some are left out." },
                     snapshot_param()
                 ]
             },
@@ -1582,22 +1751,23 @@ fn tool_catalog() -> Value {
                 "name": "find_gc_path",
                 "description": "Find a path from an object to a GC root. Set all_paths or by_class to enumerate every path (bounded by max_paths) instead of only the shortest.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "object_id", "type": "string", "required": false, "description": "Target object identifier, for example 0x1000. Required unless by_class is set; mutually exclusive with by_class." },
                     { "name": "max_depth", "type": "number", "required": false, "description": "Optional traversal depth cap." },
                     { "name": "all_paths", "type": "boolean", "required": false, "description": "Return all paths (bounded by max_paths) instead of only the shortest." },
                     { "name": "by_class", "type": "string", "required": false, "description": "Find all-paths for every live instance of this class instead of a single object_id." },
-                    { "name": "max_paths", "type": "number", "required": false, "description": "Shared path-enumeration budget across the whole all_paths/by_class query. Default 20." },
+                    { "name": "max_paths", "type": "number", "required": false, "description": "Shared path-enumeration budget across the whole all_paths/by_class query. Default 20. At most 100000 paths and a million objects on them; truncated says the list is cut." },
                     snapshot_param()
                 ]
             },
             {
                 "name": "inspect_object",
-                "description": "Field-level inspection of a single heap object: values, refs in/out, dominator context.",
+                "description": "Field-level inspection of a single heap object: values, refs in/out, dominator context. Each list holds its first 100 entries beside a *_total count; query_heap reads whole lists.",
                 "params": [
+                    keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
                     { "name": "object_id", "type": "string", "required": true, "description": "Target object identifier, for example 0x1000." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "description": "Populate the fields section with typed instance field values." },
                     snapshot_param()
                 ],
                 "output_schema": "ObjectInspection"
@@ -1682,7 +1852,6 @@ fn tool_catalog() -> Value {
                 "description": "Parse a heap dump and cache its object graph + dominator tree in the configured snapshot store (mirrors `mnemosyne snapshot save`).",
                 "params": [
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump to parse and cache." },
-                    { "name": "retain_field_data", "type": "boolean", "required": false, "default": false, "description": "When true, instance field values are retained in the cached graph (needed for field-based query_heap)." }
                 ],
                 "output_schema": "SnapshotManifest"
             },
@@ -1695,6 +1864,17 @@ fn tool_catalog() -> Value {
                 "output_schema": "{ removed: true, key: string }"
             },
             {
+                "name": "html_report",
+                "description": "Make a report of the heap as one self-contained HTML page (mirrors `mnemosyne html-report`). The page is returned as text; no file is written.",
+                "params": [
+                    { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
+                    { "name": "report", "type": "string", "required": true, "enum": ["suspects", "overview", "top_components"] },
+                    { "name": "snapshot", "type": "string", "required": false },
+                    { "name": "keep_unreachable", "type": "boolean", "required": false }
+                ],
+                "output_schema": "{ report: string, html: string }"
+            },
+            {
                 "name": "generate_flamegraph",
                 "description": "Render a deep-only flamegraph into a managed artifact; inline artifacts are returned only up to 256 KiB.",
                 "params": [
@@ -1704,7 +1884,7 @@ fn tool_catalog() -> Value {
                     { "name": "format", "type": "string", "required": false, "default": "svg", "enum": ["svg", "folded-stack", "json"] },
                     { "name": "min_fraction", "type": "number", "required": false, "default": 0.001 },
                     { "name": "title", "type": "string", "required": false },
-                    { "name": "max_frames", "type": "number", "required": false, "default": 5000 },
+                    { "name": "max_frames", "type": "number", "required": false, "default": 5000, "description": "At most 100000: a larger number is cut to that, and the reply says so in max_frames_cut_to." },
                     analysis_mode_param()
                 ]
             },
@@ -1793,12 +1973,263 @@ fn tool_catalog() -> Value {
                 "output_schema": "{ closed: true }"
             }
         ]
+    });
+    if let Some(tools) = catalog["tools"].as_array_mut() {
+        tools.extend(query_tools());
+    }
+    catalog
+}
+
+/// How many rows a query tool returns when `limit` is not given.
+const QUERY_ROW_LIMIT: u64 = 100;
+
+/// The most rows one reply holds, whatever `limit` asks for: a reply is built
+/// in memory, and one of millions of rows aborts the server.
+const QUERY_ROW_CEILING: u64 = crate::analysis::LIST_CEILING as u64;
+
+/// The tool that runs `query` is `run_<name>`.
+const QUERY_TOOL_PREFIX: &str = "run_";
+
+/// One tool per registered query, from the registry's declarations.
+fn query_tools() -> impl Iterator<Item = Value> {
+    QUERIES.iter().map(|query| {
+        let mut params = vec![json!({ "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." })];
+        if query.objects != Objects::None {
+            params.push(json!({ "name": "objects", "type": "array<string>", "required": matches!(query.objects, Objects::Required | Objects::One), "description": "The objects to work on: class name patterns, addresses (0x...) and OQL selects ending in ';'. Their objects are joined." }));
+        }
+        params.extend(query.flags.iter().map(|flag| {
+            match flag.value {
+                FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
+                FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
+                FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text("") => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
+            }
+        }));
+        params.extend([
+            json!({ "name": "row", "type": "number", "required": false, "description": "List the objects that this row (from 1) of the result stands for. selection then says how many they are, what they are, and an OQL text for them (null where there is none)." }),
+            json!({ "name": "sort", "type": "string", "required": false, "description": "A column name, with :asc or :desc if wanted. Numbers sort descending and text ascending by default." }),
+            json!({ "name": "filter", "type": "array<string>", "required": false, "description": "column=criteria, one per column. Text: a regular expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n, lo..hi, lo.., ..hi; ! before it inverts. A share is a fraction or ends in %." }),
+            json!({ "name": "offset", "type": "number", "required": false, "default": 0, "description": "Rows to skip." }),
+            json!({ "name": "limit", "type": "number", "required": false, "default": QUERY_ROW_LIMIT, "description": "Most rows to return, at most 100000. total_rows counts them all; more says what comes after, and offset reads it." }),
+            snapshot_param(),
+            keep_unreachable_param(),
+        ]);
+        if query.name == "immediate_dominators" {
+            params.push(json!({ "name": "dominated", "type": "boolean", "required": false, "default": false, "description": "With row: list the row's dominated objects, not its dominators." }));
+        }
+        if query.has_levels() {
+            params.push(json!({ "name": "expand", "type": "array<number>", "required": false, "description": "Show the level under a row of the tree: one row number (from 1) per level." }));
+        }
+        json!({
+            "name": format!("{QUERY_TOOL_PREFIX}{}", query.name),
+            "category": query.category,
+            "description": query.help,
+            "columns": query.columns,
+            "presets": query.presets,
+            "params": params,
+        })
     })
 }
 
+fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
+    let invalid = |detail: String| CoreError::InvalidInput(detail);
+    let params = match params {
+        Value::Object(map) => map,
+        _ => return Err(invalid("params must be an object".into())),
+    };
+    let mut heap_path = None;
+    let mut snapshot = None;
+    let mut keep_unreachable = false;
+    let mut row = None;
+    let mut dominated = false;
+    let mut limit = QUERY_ROW_LIMIT;
+    let mut offset = 0u64;
+    let mut path: Vec<usize> = Vec::new();
+    let mut arrange = Arrange::default();
+    let mut command = vec![query.name.to_string()];
+    for (name, value) in params {
+        match name.as_str() {
+            "heap_path" => heap_path = Some(serde_json::from_value::<String>(value)?),
+            "snapshot" => snapshot = serde_json::from_value::<Option<String>>(value)?,
+            "keep_unreachable" => keep_unreachable = serde_json::from_value(value)?,
+            "row" => row = serde_json::from_value::<Option<usize>>(value)?,
+            "dominated" if query.name == "immediate_dominators" => {
+                dominated = serde_json::from_value(value)?
+            }
+            "limit" => limit = serde_json::from_value(value)?,
+            "offset" => offset = serde_json::from_value(value)?,
+            "sort" => arrange.sort = serde_json::from_value(value)?,
+            "filter" => arrange.filters = serde_json::from_value(value)?,
+            "expand" if query.has_levels() => path = serde_json::from_value(value)?,
+            "objects" if query.objects != Objects::None => {
+                let objects: Vec<String> = serde_json::from_value(value)?;
+                if let Some(flag) = objects.iter().find(|object| object.starts_with('-')) {
+                    return Err(invalid(format!(
+                        "'{flag}' is not an object; flags are parameters of their own"
+                    )));
+                }
+                command.extend(objects);
+            }
+            flag if query.flags.iter().any(|spec| spec.name == flag) => {
+                let kind = query.flags.iter().find(|spec| spec.name == flag);
+                match kind.map(|spec| spec.value) {
+                    Some(FlagValue::Number) => {
+                        let number: u32 = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={number}"));
+                    }
+                    Some(FlagValue::Pattern) => {
+                        let text: String = serde_json::from_value(value)?;
+                        command.push(format!("-{flag}={text}"));
+                    }
+                    Some(FlagValue::Text(_)) => {
+                        // A number is its text; a list gives the argument again.
+                        let values = match value {
+                            Value::Array(values) => values,
+                            value => vec![value],
+                        };
+                        for value in values {
+                            command.push(format!("-{flag}"));
+                            command.push(match value {
+                                Value::Number(number) => number.to_string(),
+                                value => serde_json::from_value(value)?,
+                            });
+                        }
+                    }
+                    _ => {
+                        if serde_json::from_value(value)? {
+                            command.push(format!("-{flag}"));
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(invalid(format!(
+                    "query '{}' has no argument '{other}'",
+                    query.name
+                )))
+            }
+        }
+    }
+    let heap_path = heap_path.ok_or_else(|| invalid("heap_path is required".into()))?;
+    let (graph, dominator) = load_graph(&heap_path, snapshot.as_deref(), keep_unreachable)?;
+    let mut table = run_query(&command, &graph, &dominator).map_err(invalid)?;
+    table
+        .arrange(&arrange, &graph, &dominator)
+        .map_err(invalid)?;
+    table = expand(table, &path, &arrange, &graph, &dominator).map_err(invalid)?;
+    let mut selection = None;
+    if let Some(number) = row {
+        selection = Some(
+            table
+                .selection(&graph, &dominator, number, dominated)
+                .map_err(invalid)?,
+        );
+        table = open_row(&table, number, dominated, &graph, &dominator).map_err(invalid)?;
+    }
+    let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let limit = count(limit.min(QUERY_ROW_CEILING));
+    let page = table.page(count(offset), limit, &graph, &dominator);
+    let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
+    let rows: Vec<_> = shown.iter().map(|row| &row.cells).collect();
+    let mut result = json!({ "columns": table.columns, "total_rows": table.len(), "rows": rows });
+    if let Some(selection) = selection {
+        result["selection"] = serde_json::to_value(selection)?;
+    }
+    if let Some(note) = graph.heap_note() {
+        result["heap"] = note.into();
+    }
+    let summary = |sums: &[(&str, i64)], rows: usize| {
+        let mut map: serde_json::Map<String, Value> = sums
+            .iter()
+            .map(|&(name, sum)| (name.to_string(), sum.into()))
+            .collect();
+        map.insert("rows".into(), rows.into());
+        Value::Object(map)
+    };
+    result["totals"] = summary(&table.totals(&graph, &dominator), table.len());
+    if page.more > 0 {
+        result["more"] = summary(&page.more_totals, page.more);
+    }
+    if let Some(note) = &table.note {
+        result["note"] = note.as_str().into();
+    }
+    if let Some(found) = table.paths {
+        result["paths"] = serde_json::to_value(found)?;
+        result["note"] = found.note().into();
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        result["about"] = serde_json::to_value(table.about(&rows, &graph, &dominator))?;
+    }
+    if table.names_objects() {
+        let names = shown.iter().map(|row| table.object_name(row, &graph));
+        result["object_names"] = names.collect::<Vec<_>>().into();
+    }
+    if table.tree {
+        result["has_children"] = shown
+            .iter()
+            .map(|row| table.has_children(&graph, &dominator, row))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HtmlReportParams {
+    heap_path: String,
+    report: String,
+    #[serde(default)]
+    snapshot: Option<String>,
+    #[serde(default)]
+    keep_unreachable: bool,
+}
+
+/// The report as text: the server writes no file for its caller.
+fn run_html_report(params: HtmlReportParams) -> CoreResult<Value> {
+    let kind: ReportKind = params.report.parse().map_err(CoreError::InvalidInput)?;
+    let (graph, dominator) = load_graph(
+        &params.heap_path,
+        params.snapshot.as_deref(),
+        params.keep_unreachable,
+    )?;
+    let name = Path::new(&params.heap_path)
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let report = html_report(kind, &name, &graph, &dominator);
+    Ok(json!({ "report": report.report, "html": report.to_html() }))
+}
+
+/// The graph and dominator tree of a dump, or of its kept snapshot.
+fn load_graph(
+    heap_path: &str,
+    snapshot: Option<&str>,
+    keep_unreachable: bool,
+) -> CoreResult<(ObjectGraph, DominatorTree)> {
+    reject_kept_snapshot(keep_unreachable, &snapshot.map(str::to_string))?;
+    if let Some(key) = snapshot {
+        let payload = snapshot_store().load_checked(key, heap_path)?;
+        return Ok((payload.object_graph, payload.dominator_tree));
+    }
+    let graph = crate::hprof::parse_hprof_file_with_options(
+        heap_path,
+        ParseOptions {
+            keep_unreachable,
+            ..Default::default()
+        },
+    )?;
+    let dominator = crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
+    Ok((graph, dominator))
+}
+
 async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Value> {
+    let tool = packet.method.strip_prefix(QUERY_TOOL_PREFIX);
+    if let Some(query) = QUERIES.iter().find(|query| Some(query.name) == tool) {
+        return run_query_tool(query, packet.params);
+    }
     match packet.method.as_str() {
         "list_tools" => Ok(tool_catalog()),
+        "html_report" => run_html_report(serde_json::from_value(packet.params)?),
         "open_snapshot" => {
             let params: OpenSnapshotParams = serde_json::from_value(packet.params)?;
             let store = snapshot_store();
@@ -1814,11 +2245,10 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let params: SaveSnapshotParams = serde_json::from_value(packet.params)?;
             let graph = crate::hprof::parse_hprof_file_with_options(
                 &params.heap_path,
-                ParseOptions {
-                    retain_field_data: params.retain_field_data,
-                },
+                ParseOptions::default(),
             )?;
-            let dominator = crate::graph::build_dominator_tree(&graph);
+            let dominator =
+                crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
             let store = snapshot_store();
             let manifest = store.save(&params.heap_path, &graph, &dominator)?;
             Ok(serde_json::to_value(manifest)?)
@@ -1843,13 +2273,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 let payload = snapshot_store().load_checked(snapshot, &params.heap_path)?;
                 (payload.object_graph, payload.dominator_tree)
             } else {
-                let request = AnalyzeRequest {
-                    heap_path: params.heap_path.clone(),
-                    config: config.clone(),
-                    ..AnalyzeRequest::default()
-                };
-                let (_, graph, dominator) = analyze_heap_with_graph(request).await?;
-                (graph, dominator)
+                load_graph_and_dominator(&params.heap_path).await?
             };
             let stacks = collapse(
                 params.root,
@@ -1870,9 +2294,18 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             let title = params.title.clone();
             let store = ArtifactStore::new(default_artifact_dir());
             let response = store.create(format_name, media_type, |writer| {
-                render(&stacks, format, title.as_deref(), writer)
+                render(&stacks, format, title.as_deref(), writer)?;
+                // A cancelled walk gave partial stacks: keep no artifact.
+                if stop_asked() {
+                    return Err(CoreError::OperationCancelled);
+                }
+                Ok(())
             })?;
-            Ok(serde_json::to_value(response)?)
+            let mut reply = serde_json::to_value(response)?;
+            if params.max_frames > FRAME_CEILING {
+                reply["max_frames_cut_to"] = json!(FRAME_CEILING);
+            }
+            Ok(reply)
         }
         "read_artifact" => {
             let params: ReadArtifactParams = serde_json::from_value(packet.params)?;
@@ -1923,7 +2356,10 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             if let Some(leak_types) = params.leak_types {
                 options.leak_types = leak_types;
             }
-            let leaks = detect_leaks(&params.heap_path, options).await?;
+            let leaks =
+                detect_leaks_with_graph(&params.heap_path, options, params.keep_unreachable)
+                    .await?
+                    .0;
             Ok(serde_json::to_value(leaks)?)
         }
         "create_ai_session" => {
@@ -1951,6 +2387,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 ..AnalyzeRequest::default()
             })
             .await?;
+            analysis.require_leak_suspects()?;
 
             let now = timestamp_now();
             let session = PersistedAiSession {
@@ -2094,7 +2531,9 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 min_duplicate_count: params
                     .min_duplicate_count
                     .unwrap_or(AnalyzeRequest::default().min_duplicate_count),
+                keep_unreachable: params.keep_unreachable,
             };
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: mirrors `cli/src/main.rs`'s `resolve_analyze_response`
             // (Slice 9.C) -- an explicit `snapshot` key loads exactly that
@@ -2123,7 +2562,6 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 min_retained_bytes: params.object_diff_min_retained,
                 retained_change_threshold: params.retained_change_threshold,
                 top_n: params.top_n,
-                retain_field_data: params.retain_field_data,
                 cross_reference_leaks: params.cross_reference_leaks,
             })
             .await?
@@ -2135,28 +2573,34 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
         }
         "query_heap" => {
             let params: QueryHeapParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
-            // M9 Slice 9.D: same snapshot-backed shape as `inspect_object`
-            // above. Same field-data caveat: a cached snapshot saved without
-            // `retain_field_data` will not retroactively gain field values.
+            // A kept snapshot has its dominator tree; a parsed dump gets one
+            // only if the query reads it.
             let (graph, dominator) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &params.heap_path)?;
-                (payload.object_graph, payload.dominator_tree)
+                (payload.object_graph, Some(payload.dominator_tree))
             } else {
                 let graph = crate::hprof::parse_hprof_file_with_options(
                     &params.heap_path,
                     ParseOptions {
-                        retain_field_data: true,
+                        keep_unreachable: params.keep_unreachable,
+                        ..Default::default()
                     },
                 )?;
-                let dominator = crate::graph::build_dominator_tree(&graph);
-                (graph, dominator)
+                (graph, None)
             };
             let query = parse_query(&params.query)
                 .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
-            let result =
-                execute_query(&query, &graph, Some(&dominator)).map_err(CoreError::from)?;
+            let limit = params.limit.min(QUERY_ROW_CEILING as usize);
+            let result = match &dominator {
+                Some(dominator) => execute_query_capped(&query, &graph, Some(dominator), limit)
+                    .map_err(CoreError::from)?,
+                None => execute_query_building(&query, &graph, limit, || {
+                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)
+                })?,
+            };
             Ok(serde_json::to_value(result)?)
         }
         "map_to_code" => {
@@ -2171,6 +2615,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
         }
         "find_gc_path" => {
             let params: FindGcPathParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: mirrors the other snapshot-backed handlers --
             // an explicit `snapshot` key loads the cached graph via
@@ -2191,6 +2636,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                             .max_paths
                             .unwrap_or(AllPathsRequest::DEFAULT_MAX_PATHS),
                         max_depth: params.max_depth,
+                        keep_unreachable: false,
                     };
                     let response = find_all_gc_paths_in_graph(&payload.object_graph, &request)?;
                     return Ok(serde_json::to_value(response)?);
@@ -2219,6 +2665,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         .max_paths
                         .unwrap_or(AllPathsRequest::DEFAULT_MAX_PATHS),
                     max_depth: params.max_depth,
+                    keep_unreachable: params.keep_unreachable,
                 })?;
                 Ok(serde_json::to_value(response)?)
             } else {
@@ -2231,22 +2678,18 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                     heap_path: params.heap_path,
                     object_id,
                     max_depth: params.max_depth,
+                    keep_unreachable: params.keep_unreachable,
                 })?;
                 Ok(serde_json::to_value(response)?)
             }
         }
         "inspect_object" => {
             let params: InspectObjectParams = serde_json::from_value(packet.params)?;
+            reject_kept_snapshot(params.keep_unreachable, &params.snapshot)?;
 
             // M9 Slice 9.D: an explicit `snapshot` key loads the cached
             // `(ObjectGraph, DominatorTree)` pair via `load_checked` instead
-            // of parsing `heap_path`. Note: the cached graph's field data
-            // reflects whatever `retain_field_data` was in effect when the
-            // snapshot was *saved* -- an explicit snapshot key loads exactly
-            // what's there (same "explicit is loud, not silently different"
-            // precedent `SnapshotStore::load_checked`'s doc comment
-            // establishes), it does not force a re-parse just because this
-            // request's `retain_field_data` differs.
+            // of parsing `heap_path`.
             let (graph, dominator) = if let Some(key) = &params.snapshot {
                 let store = snapshot_store();
                 let payload = store.load_checked(key, &params.heap_path)?;
@@ -2255,21 +2698,20 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 let graph = crate::hprof::parse_hprof_file_with_options(
                     &params.heap_path,
                     ParseOptions {
-                        retain_field_data: params.retain_field_data,
+                        keep_unreachable: params.keep_unreachable,
+                        ..Default::default()
                     },
                 )?;
-                let dominator = crate::graph::build_dominator_tree(&graph);
+                let dominator =
+                    crate::graph::build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
                 (graph, dominator)
             };
             let target_id = parse_inspect_object_id(&params.object_id)
                 .ok_or_else(|| inspect_object_id_not_found(&params.object_id, &params.heap_path))?;
-            let inspection = crate::analysis::inspect_object(
-                &graph,
-                Some(&dominator),
-                target_id,
-                params.retain_field_data,
-            )
-            .ok_or_else(|| inspect_object_id_not_found(&params.object_id, &params.heap_path))?;
+            let inspection = crate::analysis::inspect_object(&graph, Some(&dominator), target_id)
+                .ok_or_else(|| {
+                inspect_object_id_not_found(&params.object_id, &params.heap_path)
+            })?;
             Ok(serde_json::to_value(inspection)?)
         }
         "detect_classloader_leaks" => {
@@ -2281,9 +2723,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
             // call" rationale as `diff_heaps`.
             let graph = crate::hprof::parse_hprof_file_with_options(
                 &params.heap_path,
-                ParseOptions {
-                    retain_field_data: false,
-                },
+                ParseOptions::default(),
             )?;
             let duplicates = detect_duplicate_classes(&graph);
             Ok(serde_json::to_value(duplicates)?)
@@ -2314,6 +2754,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                         ..AnalyzeRequest::default()
                     })
                     .await?;
+                    analysis.require_leak_suspects()?;
                     if let Some(ref target) = params.leak_id {
                         validate_leak_id(&analysis.leaks, target)?;
                     }
@@ -2509,6 +2950,8 @@ mod tests {
         .unwrap()
     }
 
+    /// A test that needs `snapshot_env_lock()` too takes this one first; the
+    /// other order can deadlock the test binary.
     async fn mode_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
         crate::analysis::mode::test_mode_env_lock().lock().await
     }
@@ -2535,16 +2978,14 @@ mod tests {
     /// Parses `heap_file`, builds its dominator tree, and saves it to a
     /// snapshot store rooted at `store_dir` -- returns the manifest
     /// (notably `heap_sha256`, the key every snapshot-backed call below
-    /// uses). `retain_field_data` controls whether the cached graph carries
-    /// instance field values (needed by field-based `query_heap` tests).
+    /// uses).
     fn seed_snapshot(
         store_dir: &std::path::Path,
         heap_file: &std::path::Path,
-        retain_field_data: bool,
     ) -> crate::snapshot::SnapshotManifest {
         let graph = crate::hprof::parse_hprof_file_with_options(
             &heap_file.to_string_lossy(),
-            ParseOptions { retain_field_data },
+            ParseOptions::default(),
         )
         .unwrap();
         let dominator = crate::graph::build_dominator_tree(&graph);
@@ -2866,6 +3307,7 @@ mod tests {
 
     #[tokio::test]
     async fn handle_request_analyze_heap_includes_classloader_report_when_enabled() {
+        let _guard = mode_test_guard().await;
         let file = write_fixture();
 
         let result = handle_request(
@@ -2915,6 +3357,37 @@ mod tests {
             .and_then(Value::as_array)
             .expect("rows array");
         assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn handle_request_query_heap_cuts_rows_to_the_limit() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&build_graph_fixture()).unwrap();
+
+        for (limit, shown, truncated) in [(Some(0), 0, true), (Some(1), 1, false), (None, 1, false)]
+        {
+            let mut params = json!({
+                "heap_path": file.path().to_string_lossy().into_owned(),
+                "query": r#"SELECT @objectId FROM "com.example.BigCache""#,
+            });
+            if let Some(limit) = limit {
+                params["limit"] = json!(limit);
+            }
+            let result = handle_request(
+                RpcRequest {
+                    id: json!(1),
+                    method: "query_heap".into(),
+                    params,
+                },
+                &AppConfig::default(),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result["rows"].as_array().unwrap().len(), shown);
+            assert_eq!(result["total_matched"], json!(1));
+            assert_eq!(result["truncated"], json!(truncated));
+        }
     }
 
     #[tokio::test]
@@ -3064,6 +3537,11 @@ mod tests {
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(&fixture).unwrap();
 
+        let project = tempfile::tempdir().unwrap();
+        let source_dir = project.path().join("src/main/java/com/example");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("BigCache.java"), "class BigCache {}\n").unwrap();
+
         let mut config = AppConfig::default();
         config.ai.enabled = true;
         config.ai.mode = crate::config::AiMode::Provider;
@@ -3074,6 +3552,8 @@ mod tests {
                 method: "propose_fix".into(),
                 params: json!({
                     "heap_path": file.path().to_string_lossy().into_owned(),
+                    "leak_id": "com.example.BigCache",
+                    "project_root": project.path().to_string_lossy().into_owned(),
                     "style": "Minimal"
                 }),
             },
@@ -3171,6 +3651,7 @@ mod tests {
                 params: json!({
                     "heap_path": file.path().to_string_lossy().into_owned(),
                     "project_root": project.path().to_string_lossy().into_owned(),
+                    "leak_id": "com.example.BigCache",
                     "style": "Minimal"
                 }),
             },
@@ -3670,13 +4151,6 @@ mod tests {
                     "description": "Skip objects whose retained size is below this floor; default 4096."
                 },
                 {
-                    "name": "retain_field_data",
-                    "type": "boolean",
-                    "required": false,
-                    "default": false,
-                    "description": "Required when identity_strategy='full-fingerprint'."
-                },
-                {
                     "name": "cross_reference_leaks",
                     "type": "boolean",
                     "required": false,
@@ -3726,7 +4200,6 @@ mod tests {
             retained_change_threshold:
                 crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: false,
         })
         .await
@@ -3787,7 +4260,6 @@ mod tests {
             retained_change_threshold:
                 crate::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: crate::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: true,
         })
         .await
@@ -3801,7 +4273,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn diff_heaps_full_fingerprint_without_retain_field_data_returns_error_7() {
+    async fn diff_heaps_full_fingerprint_needs_no_flag() {
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
 
@@ -3815,13 +4287,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(response.get("success"), Some(&json!(false)));
-        assert_eq!(
-            response
-                .get("error_details")
-                .and_then(|value| value.get("code")),
-            Some(&json!("feature_unavailable_without_field_data"))
-        );
+        assert_eq!(response.get("success"), Some(&json!(true)));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4154,7 +4620,7 @@ mod tests {
     // --- M8 Slice 8.C: `inspect_object` ---
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mcp_inspect_object_returns_correct_shape_without_fields() {
+    async fn mcp_inspect_object_returns_correct_shape() {
         let file = write_fixture();
 
         let result = handle_request(
@@ -4181,13 +4647,13 @@ mod tests {
             Some(&json!([{"object_id": "0x00002000", "class_name": "java.lang.Object"}]))
         );
         assert!(
-            result.get("fields").is_none(),
-            "fields must be omitted when retain_field_data is not set"
+            result.get("fields").is_some(),
+            "fields are read from the dump"
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn mcp_inspect_object_retain_field_data_populates_fields() {
+    async fn mcp_inspect_object_accepts_the_old_retain_field_data_param() {
         let file = write_fixture();
 
         let result = handle_request(
@@ -4213,6 +4679,46 @@ mod tests {
         assert_eq!(fields[0].get("name"), Some(&json!("entries")));
         assert_eq!(fields[0].get("type_name"), Some(&json!("java.lang.Object")));
         assert_eq!(fields[0].get("value"), Some(&json!("0x00002000")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_keep_unreachable_runs_on_each_tool_and_refuses_a_snapshot() {
+        let file = write_fixture();
+        let heap = file.path().to_string_lossy().into_owned();
+        let tools = [
+            ("detect_leaks", json!({})),
+            ("find_gc_path", json!({ "object_id": "0x1000" })),
+            (
+                "find_gc_path",
+                json!({ "object_id": "0x1000", "all_paths": true }),
+            ),
+            ("inspect_object", json!({ "object_id": "0x1000" })),
+            (
+                "query_heap",
+                json!({ "query": "SELECT * FROM \"java.lang.Object\"" }),
+            ),
+        ];
+
+        for (method, mut params) in tools {
+            params["heap_path"] = json!(heap);
+            params["keep_unreachable"] = json!(true);
+            let request = |params| RpcRequest {
+                id: json!(1),
+                method: method.into(),
+                params,
+            };
+            handle_request(request(params.clone()), &AppConfig::default())
+                .await
+                .unwrap_or_else(|err| panic!("{method}: {err}"));
+
+            if method != "detect_leaks" {
+                params["snapshot"] = json!("abc");
+                let err = handle_request(request(params), &AppConfig::default())
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, CoreError::InvalidInput(_)), "{method}: {err}");
+            }
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4288,7 +4794,7 @@ mod tests {
             .and_then(Value::as_array)
             .expect("params array");
 
-        for expected in ["heap_path", "object_id", "retain_field_data"] {
+        for expected in ["heap_path", "object_id"] {
             assert!(
                 params
                     .iter()
@@ -4352,14 +4858,13 @@ mod tests {
             .get("params")
             .and_then(Value::as_array)
             .expect("save_snapshot params");
-        for expected in ["heap_path", "retain_field_data"] {
-            assert!(
-                save_params
-                    .iter()
-                    .any(|param| param.get("name") == Some(&json!(expected))),
-                "save_snapshot should advertise the '{expected}' param"
-            );
-        }
+        let expected = "heap_path";
+        assert!(
+            save_params
+                .iter()
+                .any(|param| param.get("name") == Some(&json!(expected))),
+            "save_snapshot should advertise the '{expected}' param"
+        );
 
         let remove_snapshot = tools
             .iter()
@@ -4419,7 +4924,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let result = handle_request(
             RpcRequest {
@@ -4485,8 +4990,8 @@ mod tests {
 
         let file_a = write_fixture();
         let file_b = write_bytes_fixture(&build_diamond_fixture());
-        let manifest_a = seed_snapshot(store_dir.path(), file_a.path(), false);
-        let manifest_b = seed_snapshot(store_dir.path(), file_b.path(), false);
+        let manifest_a = seed_snapshot(store_dir.path(), file_a.path());
+        let manifest_b = seed_snapshot(store_dir.path(), file_b.path());
 
         let result = handle_request(
             RpcRequest {
@@ -4677,7 +5182,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let mut baseline = analyze_heap_result(&file.path().to_string_lossy(), json!({})).await;
         let mut via_snapshot = analyze_heap_result(
@@ -4732,7 +5237,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let mut file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         // Mutate the heap file's bytes after the snapshot was saved (mirrors
         // core::snapshot::tests::load_checked_detects_stale_source).
@@ -4772,18 +5277,17 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
-        // Hand-edit the persisted manifest's schema_version to simulate a
-        // snapshot saved by an older/newer binary (mirrors
-        // core::snapshot::tests::load_checked_detects_schema_mismatch).
-        let payload_path = store_dir
-            .path()
-            .join(format!("{}.json", manifest.heap_sha256));
-        let mut payload: SnapshotPayload =
-            serde_json::from_slice(&std::fs::read(&payload_path).unwrap()).unwrap();
-        payload.manifest.schema_version = crate::snapshot::SNAPSHOT_SCHEMA_VERSION + 1;
-        std::fs::write(&payload_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+        // A snapshot saved by an older or newer binary.
+        let version = crate::snapshot::SNAPSHOT_SCHEMA_VERSION;
+        crate::snapshot::edit_index(
+            &store_dir
+                .path()
+                .join(format!("{}.mnidx", manifest.heap_sha256)),
+            &format!("\"schema_version\":{version}"),
+            &format!("\"schema_version\":{}", version + 1),
+        );
 
         let err = handle_request(
             RpcRequest {
@@ -4814,7 +5318,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let baseline = handle_request(
             RpcRequest {
@@ -4886,7 +5390,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let baseline = handle_request(
             RpcRequest {
@@ -4927,10 +5431,10 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        // query_heap always parses with retain_field_data: true, so the
+        // query_heap reads field values from the dump, so the
         // seeded snapshot must carry field data too for the field-based
         // WHERE clause below to match on both paths.
-        let manifest = seed_snapshot(store_dir.path(), file.path(), true);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let query = r#"SELECT @objectId, entries FROM "com.example.BigCache" WHERE entries = 8192"#;
 
@@ -5005,7 +5509,7 @@ mod tests {
         let _env_guard = pin_snapshot_dir(store_dir.path());
 
         let file = write_fixture();
-        let manifest = seed_snapshot(store_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(store_dir.path(), file.path());
 
         let result = parse_heap_result(
             &file.path().to_string_lossy(),
@@ -5444,11 +5948,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_fails_on_violation_returns_exit_code_one() {
         let _guard = mode_test_guard().await;
-        let fixture = build_graph_fixture();
         let file = write_fixture();
         let policy_toml = format!(
             "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = {}\nseverity = \"error\"\n",
-            fixture.len().saturating_sub(1) as u64
+            1_u64
         );
 
         let result = ci_check_result(
@@ -5587,13 +6090,13 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_object_growth_with_baseline_snapshot_evaluates() {
-        let _lock = snapshot_env_lock().await;
         let _guard = mode_test_guard().await;
+        let _lock = snapshot_env_lock().await;
         let snapshot_dir = tempfile::tempdir().unwrap();
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
-        let manifest = seed_snapshot(snapshot_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(snapshot_dir.path(), file.path());
         let policy_toml = "[[rule]]\nid = \"no-runaway-growth\"\npredicate = \"object_growth_threshold\"\nop = \"<=\"\nvalue = 999999999999\nseverity = \"error\"\n";
 
         let result = ci_check_result(
@@ -5642,13 +6145,13 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn mcp_ci_check_snapshot_with_resolved_overview_returns_feature_unavailable() {
-        let _lock = snapshot_env_lock().await;
         let _guard = mode_test_guard().await;
+        let _lock = snapshot_env_lock().await;
         let snapshot_dir = tempfile::tempdir().unwrap();
         let _pin = pin_snapshot_dir(snapshot_dir.path());
         let file = write_fixture();
         let heap_path = file.path().to_string_lossy().into_owned();
-        let manifest = seed_snapshot(snapshot_dir.path(), file.path(), false);
+        let manifest = seed_snapshot(snapshot_dir.path(), file.path());
         let policy_toml = "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = 999999999999\nseverity = \"error\"\n";
 
         let err = ci_check_result(

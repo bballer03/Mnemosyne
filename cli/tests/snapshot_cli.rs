@@ -120,7 +120,7 @@ fn snapshot_save_creates_cache_entry() {
     assert!(stdout.contains("Object count: 2"), "{stdout}");
     let hash = extract_saved_hash(&stdout);
     assert_eq!(hash.len(), 64, "expected a full SHA-256 hex hash: {hash}");
-    assert!(cache.path().join(format!("{hash}.json")).exists());
+    assert!(cache.path().join(format!("{hash}.mnidx")).exists());
 }
 
 #[test]
@@ -144,8 +144,8 @@ fn snapshot_save_with_output_dir_writes_to_override_root() {
         .success();
 
     let hash = extract_saved_hash(&stdout_string(&assert.get_output().stdout));
-    assert!(output_dir.path().join(format!("{hash}.json")).exists());
-    assert!(!default_cache.path().join(format!("{hash}.json")).exists());
+    assert!(output_dir.path().join(format!("{hash}.mnidx")).exists());
+    assert!(!default_cache.path().join(format!("{hash}.mnidx")).exists());
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn snapshot_rm_removes_entry_and_second_rm_fails() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Snapshot removed:"));
-    assert!(!cache.path().join(format!("{hash}.json")).exists());
+    assert!(!cache.path().join(format!("{hash}.mnidx")).exists());
 
     let (mut rm_again_cmd, _s3) = cli_command();
     let assert = rm_again_cmd
@@ -714,13 +714,18 @@ fn explicit_snapshot_schema_mismatch_returns_exit_11() {
     );
     let hash = extract_saved_hash(&save_stdout);
 
-    // Hand-edit the persisted snapshot's schema_version to simulate a
-    // snapshot saved by an incompatible binary version.
-    let snapshot_file = cache.path().join(format!("{hash}.json"));
-    let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&snapshot_file).unwrap()).unwrap();
-    value["manifest"]["schema_version"] = serde_json::json!(999);
-    std::fs::write(&snapshot_file, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    // A snapshot saved by an incompatible binary version. The number keeps its
+    // length, so that every offset in the file stays right.
+    let snapshot_file = cache.path().join(format!("{hash}.mnidx"));
+    let mut bytes = std::fs::read(&snapshot_file).unwrap();
+    let key = b"\"schema_version\":";
+    let at = bytes
+        .windows(key.len())
+        .position(|window| window == key)
+        .unwrap();
+    let digit = &mut bytes[at + key.len()];
+    *digit = if *digit == b'1' { b'2' } else { b'1' };
+    std::fs::write(&snapshot_file, bytes).unwrap();
 
     let (mut cmd, _s2) = cli_command();
     let assert = cmd
@@ -778,7 +783,7 @@ fn explicit_snapshot_stale_source_returns_exit_12() {
 fn snapshot_load_corrupt_file_returns_exit_13() {
     let cache = snapshot_cache();
     std::fs::create_dir_all(cache.path()).unwrap();
-    std::fs::write(cache.path().join("deadbeef.json"), b"{ not valid json").unwrap();
+    std::fs::write(cache.path().join("deadbeef.mnidx"), b"not an index").unwrap();
 
     let (mut cmd, _sandbox) = cli_command();
     let assert = cmd
@@ -879,4 +884,46 @@ fn regression_query_no_flags_matches_expected_markers() {
     assert!(stdout.contains("Columns:"));
     assert!(stdout.contains("@objectId"));
     assert!(stdout.contains("com.example.BigCache"));
+}
+
+#[test]
+fn keep_unreachable_writes_no_snapshot_and_refuses_one() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let heap = path_arg(fixture.path());
+    let cache = snapshot_cache();
+    let commands: [&[&str]; 6] = [
+        &["leaks"],
+        &["gc-path", "--object-id", "0x2000"],
+        &["gc-path", "--object-id", "0x2000", "--all-paths"],
+        &["inspect", "--object-id", "0x2000", "--refresh"],
+        &["query", "SELECT * FROM \"java.lang.Object\""],
+        &["analyze"],
+    ];
+
+    for args in commands {
+        let (mut command, _sandbox) = cli_command();
+        command
+            .env("MNEMOSYNE_SNAPSHOT_DIR", cache.path())
+            .arg(args[0])
+            .arg(&heap)
+            .args(&args[1..])
+            .arg("--keep-unreachable")
+            .assert()
+            .success();
+
+        let (mut command, _sandbox) = cli_command();
+        let assert = command
+            .env("MNEMOSYNE_SNAPSHOT_DIR", cache.path())
+            .arg(args[0])
+            .arg(&heap)
+            .args(&args[1..])
+            .args(["--keep-unreachable", "--snapshot", "abc"])
+            .assert()
+            .failure();
+        let stderr = stderr_string(&assert.get_output().stderr);
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+
+    let cached = std::fs::read_dir(cache.path()).unwrap().count();
+    assert_eq!(cached, 0, "a run with kept objects was cached");
 }

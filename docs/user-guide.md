@@ -39,7 +39,7 @@ Mnemosyne ships CLI and (on post-M16 tags) desktop GUI channels. Use the path th
 - Prefer frozen `Mnemosyne-<version>-linux-{x86_64,aarch64}.AppImage` on Linux (`chmod +x`, then run) and `Mnemosyne-<version>-macos-{aarch64,x64}-app.zip` on macOS; keep MSI/setup, DMG, `.deb`, and `.rpm` for managed installs.
 - **WSL cannot prove packaged GUI smoke.** Treat WSL work as command/unit/build evidence only; launch claims need matching native hosts.
 
-First-run intent (when the desktop shell is available): open the app → choose an `.hprof` → select an analysis profile → investigate. From the workbench shell you can also reach **Policies**, **Snapshots** (list/save/remove), **Flamegraphs**, and the **Assistant** Investigation session (`/assistant`) without dropping to the CLI. The Assistant keeps measured heap facts separate from advisory AI text (rules mode offline by default) and deep-links to deterministic power views — it does **not** replace MAT-equivalent analysis. Capability status and caveats (including deferred snapshot-open, WSL GUI limits, and M23 NOT-proven live-provider/GUI rows) live in [product/ui-capability-matrix.md](product/ui-capability-matrix.md), [evidence/m20-ui-workbench.md](evidence/m20-ui-workbench.md), and [evidence/m23-guided-investigation.md](evidence/m23-guided-investigation.md). See the README Desktop section for per-OS steps and [../SECURITY.md](../SECURITY.md#desktop-app-distribution-m16) for SmartScreen/Gatekeeper workarounds.
+First-run intent (when the desktop shell is available): open the app → choose an `.hprof` → select an analysis profile → investigate. From the workbench shell you can also reach **Policies**, **Snapshots** (list/save/remove), **Flamegraphs**, and the **Assistant** Investigation session (`/assistant`) without dropping to the CLI. The Assistant keeps measured heap facts separate from advisory AI text (rules mode offline by default) and deep-links to deterministic power views — it does **not** replace MAT-equivalent analysis. Capability status and caveats (including deferred snapshot-open, WSL GUI limits, and M23 NOT-proven live-provider/GUI rows) live in [product/ui-capability-matrix.md](archive/product/ui-capability-matrix.md), [evidence/m20-ui-workbench.md](archive/evidence/m20-ui-workbench.md), and [evidence/m23-guided-investigation.md](archive/evidence/m23-guided-investigation.md). See the README Desktop section for per-OS steps and [../SECURITY.md](../SECURITY.md#desktop-app-distribution-m16) for SmartScreen/Gatekeeper workarounds.
 
 ### Cargo install
 
@@ -145,7 +145,7 @@ Expected output pattern:
 Heap path: heap.hprof
 File size: 2.40 GB
 Format: JAVA PROFILE 1.0.2 | Identifier bytes: 8 | Timestamp(ms): 1709836800000
-Estimated objects: 1234567
+Objects: not available
 Total HPROF records: 5678901
 Top heap record categories by aggregate bytes:
   #  Record Category        Bytes      Share  Entries
@@ -160,7 +160,7 @@ Choose `parse` first when you want to confirm that a dump is valid, estimate sca
 
 ### `snapshot`
 
-Use `snapshot` when you want to explicitly manage the parse-once-query-many cache instead of relying on implicit auto-caching alone. A snapshot stores an already-parsed `ObjectGraph` + `DominatorTree` pair to disk, keyed by the heap file's SHA-256 hash, so a later `analyze`/`leaks`/`gc-path`/`inspect`/`query` run can deserialize it instead of re-parsing the HPROF binary from scratch.
+Use `snapshot` when you want to explicitly manage the parse-once-query-many cache instead of relying on implicit auto-caching alone. A snapshot stores an already-parsed `ObjectGraph` + `DominatorTree` pair to disk, keyed by the heap file's SHA-256 hash, so a later `analyze`/`leaks`/`gc-path`/`inspect`/`query` run can read it instead of re-parsing the HPROF binary from scratch.
 
 Usage:
 
@@ -178,8 +178,8 @@ Flags:
 
 What each subcommand does:
 
-- `save`: parses the heap dump (deep mode only — overview mode never builds an `ObjectGraph`, so there is nothing to snapshot) and atomically writes its object graph + dominator tree to the cache under `<cache-root>/<heap-sha256>.json`, then prints the manifest (hash, object count, `has_field_data`, schema version, created-at)
-- `load`: deserializes a cached snapshot by hash or direct file path and prints its manifest; it does not run any analysis on its own — pair it with `--snapshot` on another command
+- `save`: parses the heap dump (deep mode only — overview mode never builds an `ObjectGraph`, so there is nothing to snapshot) and atomically writes its object graph + dominator tree to the cache under `<cache-root>/<heap-sha256>.mnidx` (a binary index that a later run maps into memory), then prints the manifest (hash, object count, `has_field_data`, schema version, created-at)
+- `load`: reads a cached snapshot by hash or direct file path and prints its manifest; it does not run any analysis on its own — pair it with `--snapshot` on another command
 - `list`: prints a table of every cached snapshot's hash, heap path, object count, created-at, and schema version
 - `rm`: deletes a cached snapshot by hash; removing a hash that doesn't exist is a loud `snapshot_not_found` error, not a silent no-op
 
@@ -200,7 +200,6 @@ Expected output pattern:
 Snapshot saved: a1b2c3d4e5f6...
   Heap path: heap.hprof
   Object count: 1234567
-  Has field data: false
   Schema version: 1
   Created at: 1745766000
 ```
@@ -215,11 +214,11 @@ Cached snapshots:
 
 Beyond explicit `snapshot save|load|list|rm`, every command that currently parses a heap dump directly (`analyze`, `leaks`, `gc-path`, `inspect`, `query`) also accepts additive `--snapshot <HASH_OR_PATH>` and `--refresh` flags:
 
-- no `--snapshot` and no `--refresh`: silently checks the default cache dir for a fresh snapshot matching the heap file's current SHA-256; uses it if present, otherwise parses normally and best-effort writes a new cache entry (a cache-write failure never fails your actual command, it just means no entry got cached)
+- no `--snapshot` and no `--refresh`: silently checks the default cache dir for a fresh snapshot matching the heap file's current SHA-256 (one written by a build with different parser or graph code does not count); uses it if present, otherwise parses normally and best-effort writes a new cache entry (a cache-write failure never fails your actual command, it just means no entry got cached)
 - `--snapshot <HASH_OR_PATH>`: loads exactly that cached entry instead of parsing; errors loudly (never silently falls back to a fresh parse) if the entry is missing, corrupt, schema-mismatched, or stale relative to the heap file you passed
 - `--refresh`: always re-parses the heap dump and overwrites its cache entry, even if a fresh cached snapshot already exists
 
-Exit codes (additive on `analyze`/`leaks`/`gc-path`/`inspect`/`query`, and on `snapshot load`/`snapshot rm`): `10` `snapshot_not_found` (explicit `--snapshot <key>` / `snapshot load`/`rm` key doesn't exist), `11` `snapshot_schema_mismatch` (cached snapshot's schema version doesn't match the running binary), `12` `snapshot_stale_source` (the heap file's bytes changed since the snapshot was taken), `13` `snapshot_corrupt` (the cached file failed to deserialize). These four codes only apply to *explicit* `--snapshot`/`snapshot load` usage — a cache miss during silent auto-discovery (no `--snapshot` passed) is never an error, since "nothing cached yet" is the expected first-run state.
+Exit codes (additive on `analyze`/`leaks`/`gc-path`/`inspect`/`query`, and on `snapshot load`/`snapshot rm`): `10` `snapshot_not_found` (explicit `--snapshot <key>` / `snapshot load`/`rm` key doesn't exist), `11` `snapshot_schema_mismatch` (the cached snapshot's schema version doesn't match the running binary, or it was written by a build with different parser or graph code), `12` `snapshot_stale_source` (the heap file's bytes changed since the snapshot was taken), `13` `snapshot_corrupt` (the cached file cannot be read). These four codes only apply to *explicit* `--snapshot`/`snapshot load` usage — a cache miss during silent auto-discovery (no `--snapshot` passed) is never an error, since "nothing cached yet" is the expected first-run state.
 
 Current limitation: the only thing cached is the object graph + dominator tree. M8's analyzer outputs (referrer report, object inspections, thread frame-locals) are *not* precomputed into the snapshot — they're cheap enough to recompute from the loaded graph on every call, so caching them would only add staleness risk and file bloat for no real speed win.
 
@@ -243,6 +242,7 @@ Flags:
 - `--by-referrer` — attach a group-by-referrer report ranking objects by incoming-reference count
 - `-o, --output-file <FILE>`
 - `--ai`
+- `--keep-unreachable` — keep the objects no GC root leads to. By default they are removed from every result and only summarised as unreachable objects. Reads and writes no snapshot, so it cannot be used with `--snapshot`. `leaks`, `gc-path`, `inspect` and `query` take the same flag
 - `--threads`
 - `--strings`
 - `--collections`
@@ -326,12 +326,13 @@ Stack: pool-1-thread-3
       jni-local: 0x00002000 (java.nio.ByteBuffer)
 ```
 
-`--classloaders` output ships **two independent leak signals that coexist** (neither replaces the other, see [design/milestone-13-classloader-explorer.md](design/milestone-13-classloader-explorer.md) §3.3): the pre-existing single-loader `potential_leaks` heuristic (a loader that retains a lot but declares almost no classes of its own) and the newer cross-loader "Duplicate classes across loaders" signal, MAT's actual "Duplicate Classes" report shape and the defining pattern of the classic Tomcat/Jetty/Spring hot-redeploy leak — the same class name loaded by two or more distinct classloaders that don't know about each other. The per-loader table also gains an `Ancestors` column reporting the length of each loader's resolved parent chain (bounded walk, depth 16, cycle-guarded against adversarial/malformed HPROF data). Both new sections print only when non-empty:
+`--classloaders` output ships **two independent leak signals that coexist** (neither replaces the other, see [design/milestone-13-classloader-explorer.md](archive/design/milestone-13-classloader-explorer.md) §3.3): the pre-existing single-loader `potential_leaks` heuristic (a loader that retains a lot but declares almost no classes of its own) and the newer cross-loader "Duplicate classes across loaders" signal, MAT's actual "Duplicate Classes" report shape and the defining pattern of the classic Tomcat/Jetty/Spring hot-redeploy leak — the same class name loaded by two or more distinct classloaders that don't know about each other. The per-loader table also gains an `Ancestors` column reporting the length of each loader's resolved parent chain (bounded walk, depth 16, cycle-guarded against adversarial/malformed HPROF data). Both new sections print only when non-empty:
 
 ```text
 ClassLoader Report:
   Loader                     Classes   Ancestors   Instances   Shallow    Retained
   com.example.WebappLoader   142       1           8213        4.2 MB     61.8 MB
+  <bootstrap>                844       0           32047       1.9 MB     72 B
 
 Duplicate classes across loaders (2):
   com.example.webapp.RequestHandler  loaded by 3 loaders: 0x1000, 0x2400, 0x3800
@@ -340,6 +341,8 @@ Duplicate classes across loaders (2):
 Potential classloader leaks:
   com.example.WebappLoader (Retains 61.80 MB but loads only 2 classes)
 ```
+
+Every class loader that is still reachable is listed, also one that defined no class. `<bootstrap>` (object id 0) is the JVM's own loader. Classes of unreachable loaders are not counted unless you pass `--keep-unreachable`. A class name that a single loader defined several times, as the JVM does for its anonymous classes, is not a duplicate: the output says how many there are, and JSON lists them in `same_loader_duplicates`. The TOON, Markdown, HTML and text file reports list the duplicate classes too.
 
 `unique_class_count` (classes loaded by a given loader and no other, derived from the same grouping pass that builds the duplicate-classes list) is computed and available in JSON/TOON output on each `ClassLoaderInfo` entry, but is not currently rendered as its own text-table column.
 
@@ -387,7 +390,9 @@ Policy TOML shape:
 - optional `[defaults]` for default rule severity
 - repeated `[[rule]]` blocks for predicate checks
 
-The current policy surface supports 12 predicates. Overview-compatible predicates are `total_bytes`, `total_instances`, `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`. Deep-only predicates are `leak_count`, `retained_size`, `dominator_root_count`, `classloader_leak_count`, and `object_growth_threshold`. For the full catalog and field-level schema, see [design/milestone-7-2-ci-regression-policies.md](design/milestone-7-2-ci-regression-policies.md).
+A `retained_size` rule with `scope = "class"` counts the bytes that would become unreachable without any instance of the class, or of the classes `class_pattern` (a regular expression, anchor it with `^` and `$`) matches.
+
+The current policy surface supports 12 predicates. Overview-compatible predicates are `class_instances`, `class_bytes`, `loaded_class_count`, `gc_root_count`, and `provenance_must_not_contain`. Deep-only predicates are `total_bytes` (used heap), `total_instances` (reachable objects), `leak_count`, `retained_size`, `dominator_root_count`, `classloader_leak_count`, and `object_growth_threshold`. For the full catalog and field-level schema, see [design/milestone-7-2-ci-regression-policies.md](archive/design/milestone-7-2-ci-regression-policies.md).
 
 `classloader_leak_count` (M13) thresholds on the number of `DuplicateClassGroup` entries — the cross-loader "same class name loaded by 2+ distinct classloaders" signal, not the older single-loader `potential_leaks` heuristic (there is no predicate over `potential_leaks`). Like the other deep-only predicates, it is skipped (not errored) on overview-mode input, and also skipped if the policy is evaluated against a deep `AnalyzeResponse` that never had classloader analysis enabled — `ci-check` handles this automatically by turning on `enable_classloaders` whenever the loaded policy declares a `classloader_leak_count` rule, so no extra flag is needed:
 
@@ -465,7 +470,7 @@ Flags:
 - `--mode auto|deep|overview`
 - `--min-fraction <FRACTION>`
 - `--title <TEXT>`
-- `--max-frames <N>`
+- `--max-frames <N>` (default 5000; a number above 100000 is cut to 100000, and the command says so)
 
 What it does:
 
@@ -478,15 +483,17 @@ What it does:
 
 Rooting strategies:
 
-- `dominator` (default): best for "what holds memory"; the folded stacks follow the dominator chain and reflect retained-size structure
+- `dominator` (default): best for "what holds memory"; the stacks follow the dominator tree with objects of one class merged, every object counts once, and a frame is as wide as the retained size of its objects
 - `class-hierarchy`: best for class-family aggregation; stacks follow the inheritance chain and weight classes by their aggregate shallow bytes
-- `gc-root-path`: best for "why is this still reachable"; stacks follow shortest GC-root paths for leak suspects and the highest-retained objects
+- `gc-root-path`: best for "why is this still reachable"; stacks follow the shortest GC-root paths of the largest objects that dominate nothing. It is a selection, so most of the heap can be under `<not shown>`
 
 Output formats:
 
 - `svg`: interactive browser-openable flame graph rendered through `inferno`
 - `folded-stack`: plain text compatible with `inferno`, `flamegraph.pl`, and other folded-stack tooling
-- `json`: pretty JSON envelope with `{ tool, subcommand, version, strategy, total_weight, truncated_to_other, frame_count, stacks }`
+- `json`: pretty JSON envelope with `{ tool, subcommand, version, strategy, heap_bytes, not_shown, total_weight, truncated_to_other, frame_count, stacks }`
+
+Every format adds up to the used heap. What the stacks leave out (because of `--min-fraction`, `--max-frames` or the strategy) is the `<not shown>` frame in SVG and folded-stack output, and `not_shown` in JSON.
 
 Mode and exit behavior:
 
@@ -582,9 +589,8 @@ Flags:
 What it does:
 
 - traces a path from the requested object toward a root
-- prefers a full `ObjectGraph` BFS path
-- falls back to a budget-limited graph and then synthetic output when needed
-- labels fallback output through provenance markers
+- runs a breadth-first search of the full `ObjectGraph`
+- fails with an error when there is no path or no object graph; no path is ever guessed
 - with `--all-paths`/`--by-class`: enumerates every GC root path up to the shared `--max-paths` budget instead of stopping at the first hit; the plain (no new flags) `gc-path` output is unaffected and stays byte-identical
 - with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists, else parses normally and best-effort caches the result
 
@@ -633,14 +639,14 @@ Use `inspect` when you want a focused, single-object view — fields, refs in/ou
 Usage:
 
 ```bash
-mnemosyne-cli inspect <HEAP> --object-id <ID> [--retain-field-data] [--format text|json|toon]
+mnemosyne-cli inspect <HEAP> --object-id <ID> [--format text|json|toon]
 ```
 
 Flags:
 
 - `--object-id <ID>` — required
-- `--retain-field-data` — opt in to typed field values (re-parses the heap with field data retained); without it, the `fields` section is omitted
 - `--format text|json|toon` — default `text`
+- `--all-references` — list every reference, referrer and dominator child. By default each list holds its first 100, and `references_out_total`, `referrers_in_total` and `dominator_children_total` give the length of the whole list
 - `--snapshot <HASH_OR_PATH>` — load exactly this cached snapshot instead of parsing; errors loudly if missing/corrupt/stale/schema-mismatched
 - `--refresh` — always re-parse and overwrite the snapshot cache entry, even if a fresh one exists
 
@@ -648,13 +654,13 @@ What it does:
 
 - resolves the object's shallow/retained size, dominator parent/children, references out, and referrers in via existing `ObjectGraph`/`DominatorTree` accessors — no new graph-walking logic
 - references and dominator context are structured (`object_id` + `class_name`), not baked display strings, so JSON/TOON/MCP consumers can chain the returned ids straight back into another `inspect`/`gc-path`/`query` call
-- with `--retain-field-data`: also reads and renders typed instance field values
-- with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists; when `--retain-field-data` is also passed, a cached snapshot lacking field data is treated as a miss (falls through to a fresh field-data-retaining parse) rather than silently serving fields-less data — but an *explicit* `--snapshot <key>` always loads exactly what's cached, so a field-data-less explicit snapshot yields no `fields` section even with `--retain-field-data`
+- reads and renders the typed field values of an instance from the dump file; if the file is gone or changed since it was parsed, the section says `not available: dump file missing or changed`
+- with no `--snapshot`/`--refresh`: silently auto-uses a fresh matching snapshot from the default cache dir if one exists
 
 Example:
 
 ```bash
-mnemosyne-cli inspect heap.hprof --object-id 0x00001000 --retain-field-data
+mnemosyne-cli inspect heap.hprof --object-id 0x00001000
 ```
 
 ```text
@@ -664,7 +670,7 @@ Object 0x00001000  (com.example.CacheEntry)
   Dominator children: 2
   References out (1): 0x00003000 (java.lang.String)
   Referrers in (1): 0x00004000 (com.example.Cache)
-  Fields (--retain-field-data only):
+  Fields:
     key: com.example.Key = 0x00002000
 ```
 
@@ -683,12 +689,11 @@ mnemosyne-cli diff before.hprof after.hprof
 Flags:
 
 - `--mode {class|object}` — default `class` (today's behavior, byte-identical to v0.3.0). `object` additionally runs fingerprint-based per-object identity diffing (requires deep mode on both dumps).
-- `--identity-strategy {class+retained|class+dominator|full-fingerprint}` — default `class+dominator`. Ignored when `--mode class`. `full-fingerprint` requires `--retain-field-data`.
+- `--identity-strategy {class+retained|class+dominator|full-fingerprint}` — default `class+dominator`. Ignored when `--mode class`.
 - `--retained-bucket-bits <u8>` — default `10` (1 KB power-of-two retained-size bucket).
 - `--retained-change-threshold <bytes>` — default `1048576`; minimum absolute retained-size delta for an object to appear in `retained_changed`.
 - `--top <n>` — default `50`; per-section cap for `added` / `removed` / `retained_changed`.
 - `--object-diff-min-retained <bytes>` — default `4096`; objects below this retained-size floor are skipped to keep memory bounded (hidden in `--help`, shown in `--help-long`).
-- `--retain-field-data` — opt in to field-level retention; required for `full-fingerprint`.
 - `--format {text|json|toon}` — default `text`.
 - `--cross-reference-leaks` (M10-B) — opt in, default off. Ignored when `--mode class`.
 
@@ -696,7 +701,7 @@ What it does:
 
 - validates both dumps
 - prints total delta size and object-count delta
-- prints top changed classes or record categories
+- prints the ten classes whose shallow size changed most ("not available" without an object graph; JSON `changed_classes` is then `null`)
 - prints class-level retained deltas when both heaps build graph-backed diff context successfully
 - with `--mode object`: fingerprints objects in both dumps (HPROF ids are never used as identity — they are not stable across dumps), then reports objects present only in `after` (`added`), only in `before` (`removed`), and present in both with a retained-size delta beyond the threshold (`retained_changed`), each with a dominator-class chain and reference chain, plus a `match_quality` block reporting the fingerprint collision rate
 - with `--mode object --cross-reference-leaks`: additionally runs `detect_leaks()` against the after-heap and annotates any `added`/`retained_changed` entry whose class matches a leak suspect with that suspect's severity — connects "this object grew" with "this object grew *and* is already a flagged leak suspect." Text output appends a `[LEAK: <severity>]` suffix to matching lines; JSON/TOON carry the same data as `leak_severity` on the delta. Off by default, so pre-M10-B `diff --mode object` output is byte-identical when the flag is not passed.
@@ -788,10 +793,10 @@ Patch:
 @@ ...
 ```
 
-If nothing matches the requested criteria, the CLI prints:
+A patch needs a source file under `--project-root`. Without one, or when the heap has no suspect at the severity `leaks` uses (`--leak-id` may name a lower one), the CLI says why:
 
 ```text
-No fix suggestions available for the provided criteria.
+not available: no leak suspects detected
 ```
 
 ### `query`
@@ -849,7 +854,8 @@ Other query notes:
 - single-quoted string literals now work alongside double-quoted ones
 - `OBJECTS` is intentionally single-hop only in the shipped surface
 - `SELECT @gcRootPath` returns `Null` for matched objects that are unreachable from any GC root
-- M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](design/milestone-15-mat-backend-parity.md)
+- A path of more than 60 objects is written as its first and last 30 around `[K of N objects omitted]`, and a result holding paths stops taking rows at about 6 MB of text; a `Note:` says what was left out. `--full-paths` writes everything.
+- M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md)
 
 Expected output pattern:
 
@@ -861,7 +867,7 @@ Matched: 1
 
 Mode behavior: the targeted M7-4 features depend on the deep graph-backed query path. The current `query` CLI already builds that deep path; when other callers reach the shared query engine without a deep graph, the runtime returns `FeatureUnavailableInOverviewMode` and the CLI reserves exit code `6` for that mismatch. Use overview-mode `parse` / `analyze` for large-dump triage, then come back to `query` when you need `@retainedSize`, `@toString`, `@gcRootPath`, `OBJECTS`, `IS NULL`, or `LIKE` / `CONTAINS` on retained instance fields. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
 
-Shipped beyond M7-4 + M15 (M22.B–C): bounded multi-class `FROM` and 1–3 hop `OBJECTS` (4+ hops rejected). Named deferrals (not silent gaps): `eval(...)` scriptlets, arbitrary-depth subquery nesting, live JVM attach, and MAT `.index` interchange. Corpus honesty: handbook-linked cases are `documentation-referenced` only — see [docs/evidence/m22-oql-compatibility.md](evidence/m22-oql-compatibility.md). MAT golden / `mat-referenced` remain **NOT PROVEN** (0 cases). The M7-4 + M15 + M22 bounded list covers the highest-value MAT OQL workflows for heap triage without claiming golden MAT equivalency.
+Shipped beyond M7-4 + M15 (M22.B–C): bounded multi-class `FROM` and 1–3 hop `OBJECTS` (4+ hops rejected). Named deferrals (not silent gaps): `eval(...)` scriptlets, arbitrary-depth subquery nesting, live JVM attach, and MAT `.index` interchange. Corpus honesty: handbook-linked cases are `documentation-referenced` only — see [docs/evidence/m22-oql-compatibility.md](archive/evidence/m22-oql-compatibility.md). MAT golden / `mat-referenced` remain **NOT PROVEN** (0 cases). The M7-4 + M15 + M22 bounded list covers the highest-value MAT OQL workflows for heap triage without claiming golden MAT equivalency.
 
 ### Duplicate primitive-array detection
 
@@ -882,9 +888,9 @@ Mnemosyne ships a **Phase-2 static plugin registry** (M15 Slice 15.F) for Rust p
 - `AnalyzerPlugin` — custom analysis pass over `ObjectGraph` + optional `DominatorTree`; results append to `AnalyzeResponse::plugin_results` via `analyze_heap_with_plugins()`
 - `ReportFormatterPlugin` — custom output format selectable via `OutputFormat::Custom(name)` and `render_report_with_plugins()`
 
-Registration is compile-time only (`registry.register_analyzer(...)`, `registry.register_formatter(...)`). There is no filesystem discovery, no `cdylib` loading, and no CLI `--plugin` flag — Phase 3 dynamic loading stays gated per [design/m6-plugin-extension-system.md](design/m6-plugin-extension-system.md).
+Registration is compile-time only (`registry.register_analyzer(...)`, `registry.register_formatter(...)`). There is no filesystem discovery, no `cdylib` loading, and no CLI `--plugin` flag — Phase 3 dynamic loading stays gated per [design/m6-plugin-extension-system.md](archive/design/m6-plugin-extension-system.md).
 
-See `core/src/plugin/mod.rs` module docs and [design/milestone-15-mat-backend-parity.md](design/milestone-15-mat-backend-parity.md) §4.4.
+See `core/src/plugin/mod.rs` module docs and [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md) §4.4.
 
 ### `explain`
 
@@ -920,7 +926,7 @@ mnemosyne-cli explain heap.hprof --min-severity high --package com.example
 Expected output pattern:
 
 ```text
-Model: rules (confidence 83%)
+Source: built-in rules (no model)
 The dominant retained set is rooted in a long-lived cache that still references request-scoped state.
 Recommendations:
 - Bound the cache.
@@ -1142,7 +1148,7 @@ Once `leaks` or `--top-instances` names a suspect, use the M8 reachability surfa
 mnemosyne-cli gc-path heap.hprof --object-id 0x00001000 --all-paths --max-paths 10
 mnemosyne-cli gc-path heap.hprof --by-class com.example.CacheEntry --all-paths --max-paths 20
 mnemosyne-cli analyze heap.hprof --by-referrer --top-n 10
-mnemosyne-cli inspect heap.hprof --object-id 0x00001000 --retain-field-data
+mnemosyne-cli inspect heap.hprof --object-id 0x00001000
 ```
 
 Recommended practice:

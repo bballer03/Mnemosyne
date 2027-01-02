@@ -2,7 +2,7 @@
 
 Mnemosyne's flat MCP tool surface (`detect_leaks`, `find_gc_path`, `analyze_by_referrer`, `inspect_object`, `diff_heaps`, …) gives an AI agent every primitive it needs to triage a heap dump, but not the *sequencing knowledge* for how to chain them. Today, "find and explain the worst memory leak in this heap" requires a client to already know to call `detect_leaks`, pick a suspect, call `find_gc_path`, call `explain_leak`, and decide whether `propose_fix` is warranted — that investigative muscle memory lives only in prompt engineering on the client side.
 
-**Workflows** move that sequencing into the server. A workflow is a small, named state machine over a fixed sequence of steps, each step a thin wrapper around an existing, already-tested primitive (no new heap-analysis logic is introduced by this feature — see [`docs/design/milestone-11-mcp-workflow-suite.md`](design/milestone-11-mcp-workflow-suite.md) §3.3). A workflow instance persists server-side between calls, so a client drives it one step at a time — `start_workflow`, then `next_step` repeatedly — without having to re-derive "what comes next" itself.
+**Workflows** move that sequencing into the server. A workflow is a small, named state machine over a fixed sequence of steps, each step a thin wrapper around an existing, already-tested primitive (no new heap-analysis logic is introduced by this feature — see [`docs/design/milestone-11-mcp-workflow-suite.md`](archive/design/milestone-11-mcp-workflow-suite.md) §3.3). A workflow instance persists server-side between calls, so a client drives it one step at a time — `start_workflow`, then `next_step` repeatedly — without having to re-derive "what comes next" itself.
 
 Four workflow kinds ship today:
 
@@ -33,7 +33,7 @@ Every transcript in this document is a **real, captured** request/response pair 
 
 ## `triage_memory_leak`
 
-Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` instance rooted via a Java-frame GC root, referencing one `java/lang/Object` instance. `detect_leaks` flags `BigCache` as a `CACHE`-kind leak.
+Fixture: `build_graph_fixture()` — a small heap with a `com.example.BigCache` instance rooted via a Java-frame GC root, referencing one `java.lang.Object` instance. `detect_leaks` flags `BigCache` as a `CACHE`-kind leak.
 
 **1. Introspect the workflow before committing to it:**
 
@@ -103,29 +103,29 @@ Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` 
     "leak_count": 2,
     "leaks": [
       {
-        "id": "com/example/BigCache::2058784d37470eae",
-        "class_name": "com/example/BigCache",
+        "id": "com.example.BigCache::f2d06e2e2c387df2",
+        "class_name": "com.example.BigCache",
         "leak_kind": "CACHE",
         "severity": "LOW",
-        "instances": 2,
+        "retained_objects": 2,
         "shallow_size_bytes": 4,
         "retained_size_bytes": 4,
         "suspect_score": 4.0,
-        "description": "com/example/BigCache retains 4 bytes with shallow size 4 (ratio 1.00, score 4.00, 1 dominated objects,). Chain: GC Root -> com/example/BigCache"
+        "description": "com.example.BigCache retains 4 bytes with shallow size 4 (ratio 1.00, score 4.00, 1 dominated objects,). Chain: GC Root -> com.example.BigCache"
       },
       {
-        "id": "java/lang/Object::1c9d012d71529c63",
-        "class_name": "java/lang/Object",
+        "id": "java.lang.Object::b4ed11f11008286e",
+        "class_name": "java.lang.Object",
         "leak_kind": "UNKNOWN",
         "severity": "LOW",
-        "instances": 1,
+        "retained_objects": 1,
         "shallow_size_bytes": 0,
         "retained_size_bytes": 0,
         "suspect_score": 0.0,
-        "description": "java/lang/Object retains 0 bytes with shallow size 0 (ratio 0.00, score 0.00, 0 dominated objects,). Chain: GC Root -> com/example/BigCache -> java/lang/Object"
+        "description": "java.lang.Object retains 0 bytes with shallow size 0 (ratio 0.00, score 0.00, 0 dominated objects,). Chain: GC Root -> com.example.BigCache -> java.lang.Object"
       }
     ],
-    "top_leak_ids": ["com/example/BigCache::2058784d37470eae", "java/lang/Object::1c9d012d71529c63"]
+    "top_leak_ids": ["com.example.BigCache::f2d06e2e2c387df2", "java.lang.Object::b4ed11f11008286e"]
   }
 }
 ```
@@ -134,7 +134,7 @@ Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` 
 
 ```json
 // request
-{"id":3,"method":"next_step","params":{"workflow_id":"wf-1787011438305986200","step_input":{"leak_id":"com/example/BigCache::2058784d37470eae"}}}
+{"id":3,"method":"next_step","params":{"workflow_id":"wf-1787011438305986200","step_input":{"leak_id":"com.example.BigCache::f2d06e2e2c387df2"}}}
 ```
 
 ```json
@@ -144,13 +144,13 @@ Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` 
   "current_step": "explain",
   "next_expected_input": [],
   "step_result": {
-    "leak_id": "com/example/BigCache::2058784d37470eae",
-    "class_name": "com/example/BigCache",
+    "leak_id": "com.example.BigCache::f2d06e2e2c387df2",
+    "class_name": "com.example.BigCache",
     "gc_path_length": 1,
     "gc_path_truncated": false,
     "referrer_entry_count": 1,
     "referrer_entries": [
-      { "object_id": "0x00001000", "class_name": "com/example/BigCache", "referrer_count": 0, "retained_size": 4, "top_referrer_classes": [] }
+      { "object_id": "0x00001000", "class_name": "com.example.BigCache", "referrer_count": 0, "retained_size": 4, "top_referrer_classes": [] }
     ]
   }
 }
@@ -173,11 +173,9 @@ Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` 
     { "name": "style", "type": "string", "required": false, "description": "Minimal, Defensive, or Comprehensive. Defaults to Minimal." }
   ],
   "step_result": {
-    "summary": "com/example/BigCache is retaining ~0.00 MB via 2 instances; prioritize freeing it to reclaim 1.3% of the heap.",
-    "confidence": 0.7039999961853027,
-    "model": "gpt-4.1-mini",
+    "summary": "com.example.BigCache is retaining ~0.00 MB in 2 objects; prioritize freeing it to reclaim 1.3% of the heap.",
     "recommendations": [
-      "Guard com/example/BigCache lifetimes: ensure cleanup hooks dispose unused entries.",
+      "Guard com.example.BigCache lifetimes: ensure cleanup hooks dispose unused entries.",
       "Add targeted instrumentation (counters, timers) around the suspected allocation sites."
     ]
     // … "wire" (raw prompt/response trace) trimmed
@@ -218,7 +216,7 @@ Fixture: `build_graph_fixture()` — a small heap with a `com/example/BigCache` 
 
 ## `tune_gc`
 
-Fixture: `build_tune_gc_fixture()` — a heap with two distinct GC-root kinds: a `ROOT_THREAD_OBJECT`-rooted `java/lang/Thread` (`0x00005000`) holding a thread-local `com/example/ThreadLocalValue` (`0x00005500`), and a `ROOT_STICKY_CLASS`-rooted `com/example/CacheHolder` (`0x00006000`) holding a `com/example/Entry` (`0x00006500`).
+Fixture: `build_tune_gc_fixture()` — a heap with two distinct GC-root kinds: a `ROOT_THREAD_OBJECT`-rooted `java.lang.Thread` (`0x00005000`) holding a thread-local `com.example.ThreadLocalValue` (`0x00005500`), and a `ROOT_STICKY_CLASS`-rooted `com.example.CacheHolder` (`0x00006000`) holding a `com.example.Entry` (`0x00006500`).
 
 **1. Start the workflow (runs `root_kind_breakdown`; this step takes no input):**
 
@@ -464,12 +462,12 @@ Note `heap_path` in `get_workflow`'s persisted `WorkflowState` is overwritten at
     "delta_objects": 7,
     "delta_bytes": 371,
     "class_diff": [
-      { "class_name": "com/example/CacheHolder", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 44, "after_shallow_bytes": 4 },
-      { "class_name": "com/example/Entry", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 40, "after_shallow_bytes": 40 },
-      { "class_name": "java/lang/Thread", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 28, "after_shallow_bytes": 4 },
-      { "class_name": "com/example/ThreadLocalValue", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 24, "after_shallow_bytes": 24 },
-      { "class_name": "com/example/BigCache", "before_instances": 1, "after_instances": 0, "before_retained_bytes": 4, "before_shallow_bytes": 4 },
-      { "class_name": "java/lang/Object", "before_instances": 1, "after_instances": 0, "before_retained_bytes": 0, "before_shallow_bytes": 0 }
+      { "class_name": "com.example.CacheHolder", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 44, "after_shallow_bytes": 4 },
+      { "class_name": "com.example.Entry", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 40, "after_shallow_bytes": 40 },
+      { "class_name": "java.lang.Thread", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 28, "after_shallow_bytes": 4 },
+      { "class_name": "com.example.ThreadLocalValue", "before_instances": 0, "after_instances": 1, "after_retained_bytes": 24, "after_shallow_bytes": 24 },
+      { "class_name": "com.example.BigCache", "before_instances": 1, "after_instances": 0, "before_retained_bytes": 4, "before_shallow_bytes": 4 },
+      { "class_name": "java.lang.Object", "before_instances": 1, "after_instances": 0, "before_retained_bytes": 0, "before_shallow_bytes": 0 }
     ],
     "object_diff": {
       "strategy": "ClassDominator",
@@ -480,7 +478,7 @@ Note `heap_path` in `get_workflow`'s persisted `WorkflowState` is overwritten at
       "retained_changed": []
       // … "match_quality"/"totals" trimmed
     }
-    // … "changed_classes" (raw HPROF record-tag byte deltas) trimmed
+    // … "changed_classes" (shallow size per class, the ten biggest changes) trimmed
   }
 }
 ```
@@ -547,6 +545,6 @@ Two of the four workflow error codes, captured the same way as the transcripts a
 
 ## See also
 
-- [`docs/design/milestone-11-mcp-workflow-suite.md`](design/milestone-11-mcp-workflow-suite.md) — the full design doc (architecture, data model, risks).
+- [`docs/design/milestone-11-mcp-workflow-suite.md`](archive/design/milestone-11-mcp-workflow-suite.md) — the full design doc (architecture, data model, risks).
 - [`docs/examples/mcp-stdio-workflow.md`](examples/mcp-stdio-workflow.md) — the flat-tool-surface stdio walkthrough this document's transcripts follow the same convention as.
 - [`docs/api.md`](api.md) — source of truth for the live wire format of every MCP tool, including the five workflow tools.

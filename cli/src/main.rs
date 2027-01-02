@@ -1,8 +1,39 @@
+/// `println!` and friends panic when the reader of a pipe has gone, as in
+/// `mnemosyne ... | head`. These drop the output instead, so the command still
+/// finishes its work and keeps its exit code.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        write_or_ignore_closed_pipe(std::io::stdout(), format_args!($($arg)*))
+    };
+}
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        write_or_ignore_closed_pipe(
+            std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        )
+    };
+}
+
+fn write_or_ignore_closed_pipe(mut stream: impl std::io::Write, text: std::fmt::Arguments<'_>) {
+    if let Err(error) = stream.write_fmt(text) {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            panic!("failed to write output: {error}");
+        }
+    }
+}
+
+use mnemosyne_core::hprof::{last_heap_note, select_heap};
 use std::{
     fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     process,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -16,19 +47,22 @@ use console::{style, StyledObject};
 mod config_loader;
 use config_loader::{load_app_config, ConfigOrigin, LoadedConfig};
 use indicatif::{ProgressBar, ProgressStyle};
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     analysis::{
         analyze_heap, analyze_heap_capturing_graph, analyze_heap_from_graph,
-        analyze_heap_with_graph, detect_leaks_from_graph, detect_leaks_with_graph, focus_leaks,
-        generate_ai_chat_turn_async, generate_ai_insights_async, inspect_object, validate_leak_id,
-        AnalysisMode, AnalyzeRequest, AnalyzeResponse, LeakDetectionOptions, LeakInsight, LeakKind,
-        LeakSeverity, ProvenanceKind, OVERVIEW_AUTO_THRESHOLD_BYTES,
+        detect_leaks_from_graph, detect_leaks_with_graph, focus_leaks, generate_ai_chat_turn_async,
+        generate_ai_insights_async, inspect_object_with_limit, load_graph_and_dominator,
+        validate_leak_id, AnalysisMode, AnalyzeRequest, AnalyzeResponse, LeakDetectionOptions,
+        LeakInsight, LeakKind, LeakSeverity, ProvenanceKind, OVERVIEW_AUTO_THRESHOLD_BYTES,
+        REFERENCE_LIMIT,
     },
     config::{AnalysisProfile, AppConfig, OutputFormat},
     fix::{propose_fix_with_config, FixRequest, FixStyle},
     graph::{
-        enumerate_gc_paths, find_all_gc_paths, find_gc_path, resolve_live_instances_by_class,
-        AllPathsRequest, DominatorTree, GcPathNode, GcPathRequest, GcPathResult, HistogramGroupBy,
+        depth_limit, enumerate_gc_paths, find_all_gc_paths, find_all_gc_paths_in_graph,
+        find_gc_path, AllPathsRequest, DominatorTree, GcPathRequest, GcPathResult,
+        HistogramGroupBy,
     },
     hprof::{
         parse_heap, parse_hprof_overview_file, HeapParseJob, HeapSummary, ObjectGraph,
@@ -36,24 +70,32 @@ use mnemosyne_core::{
     },
     mapper::{map_to_code, MapToCodeRequest},
     mcp::{serve, McpServerOptions},
-    parse_hprof_file_with_options,
+    observe_process, parse_hprof_file_with_options,
     policy::{
         render_github_actions_report, render_json_envelope, render_junit_report,
         render_text_report, PolicyRenderContext,
     },
-    query::{execute_query, parse_query, CellValue, QueryError},
+    query::{
+        answer_query, expand, html_report, open_row, parse_query, run_query, Answer, Arrange,
+        CellValue, FlagValue, Objects, QueryError, ReportKind, QUERIES,
+    },
     report::{
+        cut_note,
         diff::{render as render_diff_report, Format as DiffRenderFormat},
+        escape_controls,
         flamegraph::{
             collapse as collapse_flamegraph, render as render_flamegraph, CollapseOptions,
-            FlameFormat, FlameRoot,
+            FlameFormat, FlameRoot, FRAME_CEILING,
         },
+        format_size,
         inspect::{render as render_inspect_report, Format as InspectRenderFormat},
-        render_overview_report, render_report, ReportArtifact, ReportRequest,
+        render_extra_reports, render_overview_report, render_report, render_text_before_tables,
+        ReportArtifact, ReportRequest,
     },
     snapshot::{SnapshotManifest, SnapshotPayload, SnapshotStore, SNAPSHOT_SCHEMA_VERSION},
-    CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, ParseOptions, Policy,
-    PolicyInput, Predicate, Severity as PolicySeverity,
+    CoreError, CoreResult, DiffMode, DiffRequest, IdentityStrategy, OperationObserver,
+    OperationPhase, OperationProgressSnapshot, ParseOptions, Policy, PolicyInput, Predicate,
+    Severity as PolicySeverity,
 };
 use tokio::signal;
 use tracing::{info, warn};
@@ -72,6 +114,10 @@ struct Cli {
     /// Explicit config file path
     #[arg(short = 'c', long = "config", value_name = "FILE", global = true)]
     config: Option<PathBuf>,
+
+    /// In a file that holds several heaps, the one to read, from 1 [default: 1]
+    #[arg(long, value_name = "N", global = true, value_parser = clap::value_parser!(u32).range(1..))]
+    heap_number: Option<u32>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -96,6 +142,10 @@ enum Commands {
     Inspect(InspectArgs),
     /// Execute an OQL-style query against the heap graph, including retained instance fields on query paths.
     Query(QueryArgs),
+    /// Run a named query on the heap or on a set of objects.
+    Run(RunArgs),
+    /// Write a report of the heap as one HTML file to send to someone.
+    HtmlReport(HtmlReportArgs),
     /// Generate AI explanations for a leak candidate.
     Explain(ExplainArgs),
     /// Start a bounded leak-focused chat session.
@@ -134,6 +184,10 @@ struct SnapshotFlags {
     /// entry, even if a fresh cached snapshot is already available.
     #[arg(long = "refresh")]
     refresh: bool,
+    /// Keep the objects no GC root leads to; they are removed by default.
+    /// Such a run reads and writes no snapshot.
+    #[arg(long = "keep-unreachable", conflicts_with = "snapshot")]
+    keep_unreachable: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -232,6 +286,7 @@ struct FlameGraphArgs {
     min_fraction: f64,
     #[arg(long)]
     title: Option<String>,
+    /// Frames in the graph, at most 100000
     #[arg(long, default_value_t = 5000)]
     max_frames: usize,
     #[arg(long, value_enum, default_value_t = ModeArg::Auto)]
@@ -256,7 +311,9 @@ struct DiffArgs {
     top: usize,
     #[arg(long = "object-diff-min-retained", default_value_t = 4 * 1024, hide_short_help = true)]
     object_diff_min_retained: u64,
-    #[arg(long)]
+    /// Accepted and ignored: field values are read from the dump.
+    #[arg(long, hide = true)]
+    #[allow(dead_code)]
     retain_field_data: bool,
     /// Cross-reference `--mode object` deltas against `detect_leaks()` on
     /// the after-heap, annotating matches with their leak severity
@@ -293,7 +350,8 @@ struct GcPathArgs {
     #[arg(long = "by-class", value_name = "CLASS_NAME")]
     by_class: Option<String>,
     /// Shared path-enumeration budget across the whole `--all-paths` /
-    /// `--by-class` query (not per-path, not per-instance).
+    /// `--by-class` query (not per-path, not per-instance). At most 100000
+    /// paths and a million objects on them; the list says when it is cut.
     #[arg(long = "max-paths", default_value_t = 20)]
     max_paths: usize,
     #[command(flatten)]
@@ -305,12 +363,15 @@ struct InspectArgs {
     heap: PathBuf,
     #[arg(long = "object-id")]
     object_id: String,
-    /// Populate the fields section with typed instance field values
-    /// (requires re-parsing the heap with field data retained).
-    #[arg(long)]
+    /// Accepted and ignored: field values are read from the dump.
+    #[arg(long, hide = true)]
+    #[allow(dead_code)]
     retain_field_data: bool,
     #[arg(long, value_enum, default_value_t = InspectFormatArg::Text)]
     format: InspectFormatArg,
+    /// List every reference, referrer and dominator child, not the first 100
+    #[arg(long)]
+    all_references: bool,
     #[command(flatten)]
     snapshot_flags: SnapshotFlags,
 }
@@ -319,6 +380,64 @@ struct InspectArgs {
 struct QueryArgs {
     heap: PathBuf,
     query: String,
+    /// Write every @gcRootPath whole and every row. By default long paths show
+    /// only their ends and rows stop at a total size; this can be gigabytes.
+    #[arg(long)]
+    full_paths: bool,
+    #[command(flatten)]
+    snapshot_flags: SnapshotFlags,
+}
+
+#[derive(Debug, Parser)]
+#[command(after_help = run_help())]
+struct RunArgs {
+    heap: PathBuf,
+    #[command(flatten)]
+    snapshot_flags: SnapshotFlags,
+    /// List the objects that row N (from 1) of the result stands for.
+    #[arg(long, value_name = "N")]
+    row: Option<usize>,
+    /// With --row on `immediate_dominators`: list the row's dominated objects,
+    /// not its dominators.
+    #[arg(long, requires = "row")]
+    dominated: bool,
+    /// Show the level under a row of a tree: one row number (from 1) per
+    /// level, such as `2,1`.
+    #[arg(long, value_name = "N,N", value_delimiter = ',')]
+    expand: Vec<usize>,
+    /// Sort by a column: numbers descending and text ascending, unless
+    /// `:asc` or `:desc` follows the name.
+    #[arg(long, value_name = "COLUMN[:asc|:desc]")]
+    sort: Option<String>,
+    /// Keep the rows whose column matches, once per column. Text: a regular
+    /// expression found in the value. Numbers: n, >n, >=n, <n, <=n, !=n,
+    /// lo..hi, lo.., ..hi; `!` before it inverts.
+    #[arg(long, value_name = "COLUMN=CRITERIA")]
+    filter: Vec<String>,
+    /// Skip this many rows.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    offset: usize,
+    /// Show at most this many rows, and say what comes after them.
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
+    /// The query name, then its objects (class name patterns, addresses
+    /// (0x…), OQL selects ending in `;`) and its flags. Options of `run`
+    /// itself go before the query name.
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Parser)]
+struct HtmlReportArgs {
+    heap: PathBuf,
+    /// Which report.
+    #[arg(value_parser = ReportKind::NAMES)]
+    report: String,
+    #[arg(short = 'o', long = "output-file", value_name = "FILE")]
+    output: PathBuf,
+    /// Write the same data as JSON instead.
+    #[arg(long)]
+    json: bool,
     #[command(flatten)]
     snapshot_flags: SnapshotFlags,
 }
@@ -684,25 +803,38 @@ async fn run() -> Result<()> {
     install_tracing();
 
     let cli = Cli::parse();
+    observe_process(Box::new(StderrProgress {
+        json: std::env::var(PROGRESS_ENV).is_ok_and(|value| value == "json"),
+    }));
     let loaded_config = load_app_config(cli.config.as_deref()).map_err(map_config_error)?;
+
+    if let Some(number) = cli.heap_number {
+        select_heap(number);
+    }
 
     match cli.command {
         Commands::Parse(args) => handle_parse(args, &loaded_config.data).await?,
         Commands::Leaks(args) => handle_leaks(args, &loaded_config.data).await?,
         Commands::Analyze(args) => handle_analyze(args, &loaded_config.data).await?,
         Commands::CiCheck(args) => handle_ci_check(args, &loaded_config.data).await?,
-        Commands::Flamegraph(args) => handle_flamegraph(args, &loaded_config.data).await?,
+        Commands::Flamegraph(args) => handle_flamegraph(args).await?,
         Commands::Diff(args) => handle_diff(args).await?,
         Commands::Map(args) => handle_map(args).await?,
         Commands::GcPath(args) => handle_gc_path(args).await?,
         Commands::Inspect(args) => handle_inspect(args).await?,
         Commands::Query(args) => handle_query(args).await?,
+        Commands::HtmlReport(args) => handle_html_report(args)?,
+        Commands::Run(args) => handle_run(args)?,
         Commands::Explain(args) => handle_explain(args, &loaded_config.data).await?,
         Commands::Chat(args) => handle_chat(args, &loaded_config.data).await?,
         Commands::Fix(args) => handle_fix(args, &loaded_config.data).await?,
         Commands::Serve(args) => handle_serve(args, &loaded_config.data).await?,
         Commands::Snapshot(cmd) => handle_snapshot(cmd).await?,
         Commands::Config => handle_config(&loaded_config)?,
+    }
+
+    if let Some(note) = last_heap_note() {
+        eprintln!("note: {note}");
     }
 
     Ok(())
@@ -756,6 +888,7 @@ async fn handle_leaks(args: LeakArgs, cfg: &AppConfig) -> Result<()> {
         &heap_path_str,
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
+        args.snapshot_flags.keep_unreachable,
         options,
     )
     .await
@@ -778,6 +911,7 @@ async fn handle_leaks(args: LeakArgs, cfg: &AppConfig) -> Result<()> {
         println!("{}", bold_label("Potential leaks:"));
         let (table, truncated_leak_ids, truncated_class_names) = build_leaks_table(&leaks);
         println!("{table}");
+        print_leak_cut(&leaks);
         print_full_value_section("Full leak IDs for truncated rows:", &truncated_leak_ids);
         print_full_value_section(
             "Full class names for truncated leak rows:",
@@ -875,6 +1009,25 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
             );
         }
 
+        let not_shown: Vec<&str> = [
+            (enable_threads, "--threads"),
+            (enable_strings, "--strings"),
+            (enable_collections, "--collections"),
+            (enable_classloaders, "--classloaders"),
+            (enable_top_instances, "--top-instances"),
+            (enable_by_referrer, "--by-referrer"),
+            (enable_duplicate_arrays, "--duplicate-arrays"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, flag)| enabled.then_some(flag))
+        .collect();
+        if !not_shown.is_empty() {
+            eprintln!(
+                "Not shown in overview mode: {}. Use --mode deep.",
+                not_shown.join(", ")
+            );
+        }
+
         let overview_options = OverviewOptions {
             top_n_classes: top_n,
             top_n_instances: top_n,
@@ -910,6 +1063,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
         enable_top_instances,
         enable_by_referrer,
         enable_duplicate_arrays,
+        keep_unreachable: args.snapshot_flags.keep_unreachable,
         top_n,
         min_collection_capacity: min_capacity,
         min_duplicate_count: 2,
@@ -934,24 +1088,48 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
     finish_spinner(&pb, "Analysis complete.");
 
     let output_format = config.output.clone();
-    let report = render_report(&ReportRequest {
-        analysis: response.clone(),
-        format: output_format.clone(),
-    })?;
+    // On the terminal the tables below show some of the sections.
+    let tables_follow = args.output.is_none()
+        && matches!(output_format, OutputFormat::Text)
+        && !matches!(response.mode, AnalysisMode::Overview);
+    let mut report = if tables_follow {
+        ReportArtifact {
+            mime_type: "text/plain".into(),
+            contents: render_text_before_tables(&response),
+        }
+    } else {
+        render_report(&ReportRequest {
+            analysis: response.clone(),
+            format: output_format.clone(),
+        })?
+    };
+    if args.output.is_some() && matches!(output_format, OutputFormat::Text) {
+        report
+            .contents
+            .push_str(&render_extra_reports(&response, &OutputFormat::Text));
+    }
 
     if emit_report(&report, args.output.as_deref())? {
         println!("{}", report.contents);
         if matches!(output_format, OutputFormat::Text) {
             if let Some(histogram) = &response.histogram {
                 println!();
-                println!("{}", bold_label("Histogram:"));
+                println!(
+                    "{}",
+                    bold_label(&format!("Histogram (grouped by {:?}):", histogram.group_by))
+                );
                 println!("{}", build_histogram_table(histogram));
+                print_cut(histogram.entries.len(), "groups");
             }
 
             if let Some(top_instances) = &response.top_instances {
                 println!();
                 println!("{}", bold_label("Top Instances by Size:"));
                 println!("{}", build_top_instances_table(top_instances));
+                let shown = top_instances.instances.len();
+                if let Some(note) = cut_note(shown, top_instances.total_count as u64, "objects") {
+                    println!("{note}");
+                }
             }
 
             if let Some(referrers) = &response.referrer_report {
@@ -964,6 +1142,10 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                     ))
                 );
                 println!("{}", build_referrer_table(referrers));
+                let total = referrers.total_objects_considered as u64;
+                if let Some(note) = cut_note(referrers.entries.len(), total, "objects") {
+                    println!("{note}");
+                }
             }
 
             if let Some(threads) = &response.thread_report {
@@ -978,9 +1160,13 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "  {} {}",
                     bold_label("Total retained:"),
-                    format_megabytes(threads.total_thread_retained)
+                    format_size(threads.total_thread_retained)
                 );
                 println!("{}", build_thread_table(threads));
+                let total = threads.total_thread_count as u64;
+                if let Some(note) = cut_note(threads.top_retainers.len(), total, "threads") {
+                    println!("{note}");
+                }
                 print_thread_stacks(threads);
             }
 
@@ -988,7 +1174,11 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!();
                 println!("{}", bold_label("ClassLoader Report:"));
                 println!("{}", build_classloader_table(classloaders));
+                print_cut(classloaders.loaders.len(), "class loaders");
                 print_classloader_duplicates(classloaders);
+                if let Some(note) = classloaders.same_loader_note() {
+                    println!("\n{note}");
+                }
                 print_classloader_leak_candidates(classloaders);
             }
 
@@ -1004,9 +1194,10 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "  {} {}",
                     bold_label("Total duplicate waste:"),
-                    format_megabytes(strings.total_duplicate_waste)
+                    format_size(strings.total_duplicate_waste)
                 );
                 println!("{}", build_string_duplicates_table(strings));
+                print_cut(strings.duplicate_groups.len(), "duplicate groups");
             }
 
             if let Some(arrays) = &response.array_report {
@@ -1018,19 +1209,32 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
                 println!(
                     "{}",
                     bold_label(&format!(
-                        "Collection Report ({} collections):",
-                        collections.total_collections
+                        "Collection Report ({} HashMap, HashSet, ArrayList and ConcurrentHashMap \
+                         with capacity {} or more; subclasses are not counted):",
+                        collections.total_collections, collections.min_capacity
                     ))
                 );
+                if collections.unread_collections > 0 {
+                    println!(
+                        "  {} {} (left out of the numbers below)",
+                        bold_label("Size not available:"),
+                        collections.unread_collections
+                    );
+                }
                 println!(
                     "  {} {}",
                     bold_label("Total waste:"),
-                    format_megabytes(collections.total_waste_bytes)
+                    format_size(collections.total_waste_bytes)
                 );
                 println!(
                     "  {} {}",
                     bold_label("Empty collections:"),
                     collections.empty_collections
+                );
+                println!(
+                    "  Listed: {} of the {} at most 25% full, most waste first.",
+                    collections.oversized_collections.len().min(10),
+                    collections.oversized_collections.len()
                 );
                 println!("{}", build_collection_table(collections));
             }
@@ -1039,7 +1243,7 @@ async fn handle_analyze(args: AnalyzeArgs, base_config: &AppConfig) -> Result<()
     Ok(())
 }
 
-async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Result<()> {
+async fn handle_flamegraph(args: FlameGraphArgs) -> Result<()> {
     validate_heap_file(&args.heap)?;
 
     let file_size_bytes = fs::metadata(&args.heap)?.len();
@@ -1079,9 +1283,6 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
         );
     }
 
-    let mut config = base_config.clone();
-    config.ai.enabled = false;
-    let leak_options = LeakDetectionOptions::from(&config.analysis);
     let strategy = FlameRoot::from(args.root);
     let format = FlameFormat::from(args.format);
     let collapse_options = CollapseOptions {
@@ -1090,31 +1291,9 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
     };
 
     let pb = start_spinner("Building flame graph...");
-    let (response, graph, dom) = analyze_heap_with_graph(AnalyzeRequest {
-        heap_path: args.heap.to_string_lossy().into(),
-        config,
-        leak_options,
-        enable_ai: false,
-        histogram_group_by: HistogramGroupBy::Class,
-        enable_classloaders: false,
-        enable_threads: false,
-        enable_strings: false,
-        enable_collections: false,
-        enable_top_instances: false,
-        enable_by_referrer: false,
-        enable_duplicate_arrays: false,
-        top_n: 10,
-        min_collection_capacity: 16,
-        min_duplicate_count: 2,
-    })
-    .await
-    .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))?;
-
-    if response.mode != AnalysisMode::Deep {
-        exit_flamegraph_with_error(
-            "flame graph requires deep mode; analysis did not return deep mode",
-        );
-    }
+    let (graph, dom) = load_graph_and_dominator(&args.heap.to_string_lossy())
+        .await
+        .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))?;
 
     let stacks = collapse_flamegraph(strategy, &graph, &dom, &collapse_options);
     let output_file = fs::File::create(&args.output)
@@ -1128,14 +1307,19 @@ async fn handle_flamegraph(args: FlameGraphArgs, base_config: &AppConfig) -> Res
     finish_spinner(&pb, "Flame graph complete.");
 
     println!(
-        "flame graph written: {} (strategy={}, format={}, frames={}, total_bytes={}, truncated_to_other={})",
+        "flame graph written: {} (strategy={}, format={}, frames={}, total_bytes={}, truncated_to_other={}, heap_bytes={}, not_shown={})",
         args.output.display(),
         flame_root_label(stacks.strategy),
         flame_format_label(format),
         stacks.frame_count,
         stacks.total_weight,
         stacks.truncated_to_other,
+        stacks.heap_bytes,
+        stacks.not_shown(),
     );
+    if args.max_frames > FRAME_CEILING {
+        println!("--max-frames was cut to {FRAME_CEILING}, the most a flame graph holds");
+    }
 
     Ok(())
 }
@@ -1155,7 +1339,6 @@ async fn handle_diff(args: DiffArgs) -> Result<()> {
             min_retained_bytes: args.object_diff_min_retained,
             retained_change_threshold: args.retained_change_threshold,
             top_n: args.top,
-            retain_field_data: args.retain_field_data,
             cross_reference_leaks: args.cross_reference_leaks,
         })
         .await
@@ -1192,12 +1375,19 @@ async fn handle_diff(args: DiffArgs) -> Result<()> {
 }
 
 async fn handle_map(args: MapArgs) -> Result<()> {
+    let subject = args.class.clone().unwrap_or_else(|| args.leak_id.clone());
+    let root = args.project_root.display().to_string();
     let response = map_to_code(&MapToCodeRequest {
         leak_id: args.leak_id,
         class_name: args.class,
         project_root: args.project_root,
         include_git_info: !args.disable_git,
     })?;
+
+    if response.locations.is_empty() {
+        println!("not available: no source file for {subject} under {root}");
+        return Ok(());
+    }
 
     println!("Source candidates for `{}`:", response.leak_id);
     for location in response.locations {
@@ -1224,7 +1414,9 @@ async fn handle_map(args: MapArgs) -> Result<()> {
 async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
     validate_heap_file(&args.heap)?;
 
-    if args.snapshot_flags.snapshot.is_some() || args.snapshot_flags.refresh {
+    // A kept graph comes from no snapshot, so `--refresh` has nothing to do.
+    let flags = &args.snapshot_flags;
+    if flags.snapshot.is_some() || (flags.refresh && !flags.keep_unreachable) {
         return handle_gc_path_snapshot(args);
     }
 
@@ -1243,6 +1435,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
             by_class: args.by_class.clone(),
             max_paths: args.max_paths,
             max_depth: args.max_depth,
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
         };
 
         match find_all_gc_paths(&request) {
@@ -1269,6 +1462,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
         heap_path: args.heap.to_string_lossy().into(),
         object_id,
         max_depth: args.max_depth,
+        keep_unreachable: args.snapshot_flags.keep_unreachable,
     })
     .with_context(|| {
         format!(
@@ -1288,9 +1482,7 @@ async fn handle_gc_path(args: GcPathArgs) -> Result<()> {
 /// instead of delegating to [`find_gc_path`]/[`find_all_gc_paths`] (which
 /// always re-parse `heap_path` internally with their own tiered
 /// parse/budget/synthetic-fallback strategy -- not applicable once a graph
-/// is already loaded). Builds the same [`GcPathResult`] shape via the
-/// already-public [`enumerate_gc_paths`]/[`resolve_live_instances_by_class`]
-/// helpers `core::graph::gc_path` exposes for exactly this purpose. Only
+/// is already loaded). Only
 /// ever entered when `--snapshot`/`--refresh` is passed, so it cannot
 /// affect the byte-identical no-flags regression path above.
 fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
@@ -1307,7 +1499,6 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
         ParseOptions::default(),
-        false,
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1324,75 +1515,23 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         }
     };
 
-    let depth_limit = args.max_depth.unwrap_or(6).clamp(2, 32) as usize;
+    let depth_limit = depth_limit(args.max_depth);
 
     if args.all_paths || args.by_class.is_some() {
-        let result = match (&args.object_id, &args.by_class) {
-            (Some(object_id), None) => {
-                let target_id =
-                    parse_inspect_object_id(object_id).filter(|id| graph.objects.contains_key(id));
-                let Some(target_id) = target_id else {
-                    finish_spinner(&pb, "GC path trace failed.");
-                    exit_gc_path_with_error(CoreError::Unsupported(format!(
-                        "gc_path_object_id_not_found: object id '{object_id}' was not found in heap dump '{}'",
-                        args.heap.display()
-                    )));
-                };
-                let (paths, truncated) =
-                    enumerate_gc_paths(&graph, target_id, depth_limit, args.max_paths);
-                let first_path = paths.first().cloned().unwrap_or_default();
-                GcPathResult {
-                    object_id: first_path
-                        .last()
-                        .map(|node| node.object_id.clone())
-                        .unwrap_or_else(|| object_id.clone()),
-                    path_length: first_path.len(),
-                    path: first_path,
-                    provenance: Vec::new(),
-                    all_paths: Some(paths),
-                    truncated,
-                }
+        let request = AllPathsRequest {
+            heap_path: args.heap.to_string_lossy().into(),
+            object_id: args.object_id.clone(),
+            by_class: args.by_class.clone(),
+            max_paths: args.max_paths,
+            max_depth: args.max_depth,
+            keep_unreachable: false,
+        };
+        let result = match find_all_gc_paths_in_graph(&graph, &request) {
+            Ok(result) => result,
+            Err(err) => {
+                finish_spinner(&pb, "GC path trace failed.");
+                exit_gc_path_with_error(err);
             }
-            (None, Some(class_name)) => {
-                let instances = resolve_live_instances_by_class(&graph, class_name);
-                if instances.is_empty() {
-                    finish_spinner(&pb, "GC path trace failed.");
-                    exit_gc_path_with_error(CoreError::Unsupported(format!(
-                        "gc_path_class_has_no_live_instances: no live instances of class '{class_name}' found in heap dump '{}'",
-                        args.heap.display()
-                    )));
-                }
-
-                let mut all_paths: Vec<Vec<GcPathNode>> = Vec::new();
-                let mut truncated = false;
-                let mut budget = args.max_paths;
-                for (idx, &instance_id) in instances.iter().enumerate() {
-                    if budget == 0 {
-                        truncated = true;
-                        break;
-                    }
-                    let (mut paths, hit_cap) =
-                        enumerate_gc_paths(&graph, instance_id, depth_limit, budget);
-                    if hit_cap {
-                        truncated = true;
-                    }
-                    budget = budget.saturating_sub(paths.len());
-                    all_paths.append(&mut paths);
-                    if budget == 0 && idx + 1 < instances.len() {
-                        truncated = true;
-                    }
-                }
-                let first_path = all_paths.first().cloned().unwrap_or_default();
-                GcPathResult {
-                    object_id: format!("class:{class_name}"),
-                    path_length: first_path.len(),
-                    path: first_path,
-                    provenance: Vec::new(),
-                    all_paths: Some(all_paths),
-                    truncated,
-                }
-            }
-            _ => unreachable!("validated above: exactly one of object_id/by_class is set"),
         };
 
         finish_spinner(&pb, "GC path trace complete.");
@@ -1404,7 +1543,7 @@ fn handle_gc_path_snapshot(args: GcPathArgs) -> Result<()> {
         .object_id
         .clone()
         .ok_or_else(|| anyhow::anyhow!("--object-id is required"))?;
-    let target_id = parse_inspect_object_id(&object_id).filter(|id| graph.objects.contains_key(id));
+    let target_id = parse_inspect_object_id(&object_id).filter(|id| graph.object(*id).is_some());
     let Some(target_id) = target_id else {
         finish_spinner(&pb, "GC path trace failed.");
         exit_gc_path_with_error(CoreError::Unsupported(format!(
@@ -1452,7 +1591,9 @@ fn print_single_gc_path(response: &GcPathResult) {
             marker,
             style(node.class_name.as_str()).cyan(),
             node.object_id,
-            node.field.clone().unwrap_or_else(|| "<direct>".into())
+            node.field
+                .as_deref()
+                .unwrap_or("(field name not available)")
         );
     }
 
@@ -1512,9 +1653,9 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
         ParseOptions {
-            retain_field_data: args.retain_field_data,
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
         },
-        args.retain_field_data,
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1528,10 +1669,15 @@ async fn handle_inspect(args: InspectArgs) -> Result<()> {
     };
 
     let target_id =
-        parse_inspect_object_id(&args.object_id).filter(|id| graph.objects.contains_key(id));
+        parse_inspect_object_id(&args.object_id).filter(|id| graph.object(*id).is_some());
 
-    let inspection = target_id
-        .and_then(|id| inspect_object(&graph, Some(&dominator), id, args.retain_field_data));
+    let limit = if args.all_references {
+        usize::MAX
+    } else {
+        REFERENCE_LIMIT
+    };
+    let inspection =
+        target_id.and_then(|id| inspect_object_with_limit(&graph, Some(&dominator), id, limit));
 
     let Some(inspection) = inspection else {
         finish_spinner(&pb, "Object inspection failed.");
@@ -1611,9 +1757,9 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         args.snapshot_flags.snapshot.as_deref(),
         args.snapshot_flags.refresh,
         ParseOptions {
-            retain_field_data: true,
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
         },
-        true,
     ) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1625,21 +1771,275 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
         }
     };
     let query = parse_query(&args.query).map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    let result = match execute_query(&query, &graph, Some(&dominator)) {
-        Ok(result) => result,
+    let answer = match answer_query(&query, &graph, Some(&dominator), args.full_paths) {
+        Ok(answer) => answer,
         Err(err) => exit_query_with_error(err),
     };
     finish_spinner(&pb, "Query complete.");
 
-    println!("{} {}", bold_label("Columns:"), result.columns.join(", "));
-    println!("{} {}", bold_label("Matched:"), result.total_matched);
-    for row in &result.rows {
-        println!("{}", format_query_row(row));
-    }
-    if result.truncated {
+    let (columns, matched) = match &answer {
+        Answer::Rows(rows) => (&rows.columns, rows.count()),
+        Answer::Whole(result) => (&result.columns, result.total_matched),
+    };
+    println!("{} {}", bold_label("Columns:"), columns.join(", "));
+    println!("{} {matched}", bold_label("Matched:"));
+    let (note, truncated) = match &answer {
+        Answer::Rows(rows) => {
+            let mut out = std::io::stdout().lock();
+            // Writing to a vector cannot fail.
+            rows.write(&mut out, |row, line| {
+                let _ = write_query_row(line, row);
+            })?;
+            out.flush()?;
+            (None, rows.truncated)
+        }
+        Answer::Whole(result) => {
+            print_query_rows(&result.rows)?;
+            (result.cut_note(), result.truncated)
+        }
+    };
+    if let Some(note) = note {
+        println!(
+            "{} {note} --full-paths writes everything.",
+            bold_label("Note:")
+        );
+    } else if truncated {
         println!("{} result set truncated by LIMIT", bold_label("Note:"));
     }
 
+    Ok(())
+}
+
+/// Every query with what it takes, from the registry's own declarations.
+fn run_help() -> String {
+    let mut help = String::from("Queries:");
+    for query in QUERIES {
+        let objects = match query.objects {
+            Objects::None => "",
+            Objects::Optional => " [objects]",
+            Objects::Required => " <objects>",
+            Objects::One => " <object>",
+        };
+        help.push_str(&format!(
+            "\n  {}{objects}  ({})\n      {}",
+            query.name, query.category, query.help
+        ));
+        for preset in query.presets {
+            let arguments: String = preset
+                .arguments
+                .iter()
+                .map(|word| match word.contains(' ') || word.is_empty() {
+                    true => format!(" \"{word}\""),
+                    false => format!(" {word}"),
+                })
+                .collect();
+            let arguments = match arguments.as_str() {
+                "" => " (no arguments)",
+                given => given,
+            };
+            help.push_str(&format!("\n      {}:{arguments}", preset.label));
+        }
+        for flag in query.flags {
+            let value = match flag.value {
+                FlagValue::Switch => String::new(),
+                FlagValue::Number => "=N".to_string(),
+                FlagValue::Pattern => "=TEXT".to_string(),
+                FlagValue::Text("") => " <value>".to_string(),
+                FlagValue::Text(default) => format!(" <value> (default {default})"),
+            };
+            help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
+        }
+    }
+    help
+}
+
+/// `-xfile path` of `customized_retained_set` as the `-x` arguments of its
+/// lines. Only the command line reads files: a query never does.
+fn read_exclusion_files(command: &[String]) -> Result<Vec<String>> {
+    let mut words = command.iter();
+    let Some(query) = words.next() else {
+        return Ok(Vec::new());
+    };
+    let mut read = vec![query.clone()];
+    while let Some(word) = words.next() {
+        if query != "customized_retained_set" || word != "-xfile" {
+            read.push(word.clone());
+            continue;
+        }
+        let path = words.next().context("-xfile needs a path")?;
+        let lines =
+            std::fs::read_to_string(path).with_context(|| format!("-xfile: cannot read {path}"))?;
+        for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            read.extend(["-x".to_string(), line.to_string()]);
+        }
+    }
+    Ok(read)
+}
+
+fn handle_run(args: RunArgs) -> Result<()> {
+    validate_heap_file(&args.heap)?;
+    let command = read_exclusion_files(&args.command)?;
+
+    let pb = start_spinner("Running query...");
+    let (graph, dominator) = match resolve_object_graph(
+        &args.heap,
+        args.snapshot_flags.snapshot.as_deref(),
+        args.snapshot_flags.refresh,
+        ParseOptions {
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
+        },
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            if snapshot_exit_code(&err).is_some() {
+                exit_snapshot_with_error(err);
+            }
+            return Err(err)
+                .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
+        }
+    };
+    let mut table = run_query(&command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+    let arrange = Arrange {
+        sort: args.sort,
+        filters: args.filter,
+    };
+    table
+        .arrange(&arrange, &graph, &dominator)
+        .map_err(|err| anyhow::anyhow!(err))?;
+    table = expand(table, &args.expand, &arrange, &graph, &dominator)
+        .map_err(|err| anyhow::anyhow!(err))?;
+    let mut selection = None;
+    if let Some(number) = args.row {
+        selection = Some(
+            table
+                .selection(&graph, &dominator, number, args.dominated)
+                .map_err(|err| anyhow::anyhow!(err))?,
+        );
+        table = open_row(&table, number, args.dominated, &graph, &dominator)
+            .map_err(|err| anyhow::anyhow!(err))?;
+    }
+    finish_spinner(&pb, "Query complete.");
+
+    if let Some(selection) = selection {
+        println!(
+            "{} {} objects, {} (row {} of {})",
+            bold_label("Selection:"),
+            selection.objects,
+            escape_controls(&selection.description),
+            selection.row,
+            selection.query
+        );
+        println!(
+            "{} {}",
+            bold_label("OQL:"),
+            escape_controls(selection.oql.as_deref().unwrap_or("not available"))
+        );
+    }
+    if let Some(note) = &table.note {
+        println!("{} {}", bold_label("Note:"), escape_controls(note));
+    }
+    let mut names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
+    if let Some(found) = table.paths {
+        println!("{} {}", bold_label("Paths:"), found.note());
+    }
+    if table.names_links() {
+        names.extend(["field", "gc_roots"]);
+    }
+    if table.names_objects() {
+        names.push("object_name");
+    }
+    println!("{} {}", bold_label("Columns:"), names.join(", "));
+    println!("{} {}", bold_label("Matched:"), table.len());
+    let limit = args.limit.unwrap_or(usize::MAX);
+    let page = table.page(args.offset, limit, &graph, &dominator);
+    let shown: Vec<_> = table.rows(page.rows, &graph, &dominator).collect();
+    // A row of a path also says how it is linked and whether it is a root.
+    let mut about = table.names_links().then(|| {
+        let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
+        table.about(&rows, &graph, &dominator).into_iter()
+    });
+    for row in &shown {
+        let mut line = format_query_row(&row.cells);
+        if let Some(about) = about.as_mut().and_then(Iterator::next) {
+            let field = about.field.unwrap_or_default();
+            line = format!(
+                "{line} | {} | {}",
+                escape_controls(&field),
+                about.roots.join(", ")
+            );
+        }
+        if table.names_objects() {
+            let name = table.object_name(row, &graph).unwrap_or_default();
+            line = format!("{line} | {}", escape_controls(&name));
+        }
+        println!("{line}");
+    }
+    if page.more > 0 {
+        let totals: String = page
+            .more_totals
+            .iter()
+            .map(|(name, sum)| format!(", {name} {sum}"))
+            .collect();
+        println!(
+            "{} {} more rows{totals}",
+            bold_label("Not shown:"),
+            page.more
+        );
+    }
+    let totals: String = table
+        .totals(&graph, &dominator)
+        .iter()
+        .map(|(name, sum)| format!(", {name} {sum}"))
+        .collect();
+    println!("{} {} rows{totals}", bold_label("Total:"), table.len());
+    Ok(())
+}
+
+fn handle_html_report(args: HtmlReportArgs) -> Result<()> {
+    validate_heap_file(&args.heap)?;
+    let kind: ReportKind = args
+        .report
+        .parse()
+        .map_err(|err: String| anyhow::anyhow!(err))?;
+    // Writing the report must never destroy the dump it is about.
+    if args.output.canonicalize().ok() == args.heap.canonicalize().ok() {
+        anyhow::bail!("the output file is the heap dump itself");
+    }
+
+    let pb = start_spinner("Making the report...");
+    let (graph, dominator) = match resolve_object_graph(
+        &args.heap,
+        args.snapshot_flags.snapshot.as_deref(),
+        args.snapshot_flags.refresh,
+        ParseOptions {
+            keep_unreachable: args.snapshot_flags.keep_unreachable,
+            ..Default::default()
+        },
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            if snapshot_exit_code(&err).is_some() {
+                exit_snapshot_with_error(err);
+            }
+            return Err(err)
+                .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
+        }
+    };
+    let name = args
+        .heap
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let report = html_report(kind, &name, &graph, &dominator);
+    let written = if args.json {
+        serde_json::to_string(&report)?
+    } else {
+        report.to_html()
+    };
+    fs::write(&args.output, written)
+        .with_context(|| format!("Failed to write {}", args.output.display()))?;
+    finish_spinner(&pb, "Report complete.");
+    println!("{} {}", bold_label("Written:"), args.output.display());
     Ok(())
 }
 
@@ -1675,6 +2075,7 @@ async fn handle_explain(args: ExplainArgs, base_config: &AppConfig) -> Result<()
             args.heap.display()
         )
     })?;
+    response.require_leak_suspects()?;
 
     if let Some(ref target) = args.leak_id {
         validate_leak_id(&response.leaks, target)?;
@@ -1684,12 +2085,7 @@ async fn handle_explain(args: ExplainArgs, base_config: &AppConfig) -> Result<()
     let ai = generate_ai_insights_async(&response.summary, &targeted, &config.ai).await?;
     finish_spinner(&pb, "Explanation complete.");
 
-    println!(
-        "{} {} (confidence {:.0}%)",
-        bold_label("Model:"),
-        ai.model,
-        ai.confidence * 100.0
-    );
+    println!("{} {}", bold_label("Source:"), ai.source_label());
     println!("{}", ai.summary);
     if !ai.recommendations.is_empty() {
         println!("{}", bold_label("Recommendations:"));
@@ -1726,6 +2122,7 @@ fn print_chat_shortlist(leaks: &[mnemosyne_core::analysis::LeakInsight]) {
 
     let (table, truncated_ids, truncated_classes) = build_leaks_table(&shortlist);
     println!("{table}");
+    print_leak_cut(&shortlist);
     print_full_value_section("Full leak IDs for truncated rows:", &truncated_ids);
     print_full_value_section(
         "Full class names for truncated leak rows:",
@@ -1765,6 +2162,7 @@ async fn handle_chat(args: ChatArgs, base_config: &AppConfig) -> Result<()> {
         )
     })?;
     finish_spinner(&pb, "Chat context ready.");
+    response.require_leak_suspects()?;
 
     config.ai.enabled = true;
 
@@ -1890,17 +2288,19 @@ async fn handle_fix(args: FixArgs, cfg: &AppConfig) -> Result<()> {
     finish_spinner(&pb, "Fix generation complete.");
 
     if response.suggestions.is_empty() {
-        println!("No fix suggestions available for the provided criteria.");
+        let reason = response.not_available.as_deref();
+        println!("not available: {}", reason.unwrap_or("no fix suggestion"));
         return Ok(());
     }
 
     for suggestion in response.suggestions {
+        let source = suggestion.confidence.map_or_else(
+            || "template, no model".to_string(),
+            |confidence| format!("confidence {:.0}%", confidence * 100.0),
+        );
         println!(
-            "Fix for {} [{}] ({:?}, confidence {:.0}%):",
-            suggestion.class_name,
-            suggestion.leak_id,
-            suggestion.style,
-            suggestion.confidence * 100.0
+            "Fix for {} [{}] ({:?}, {source}):",
+            suggestion.class_name, suggestion.leak_id, suggestion.style,
         );
         println!("{} {}", bold_label("File:"), suggestion.target_file);
         println!("{}", suggestion.description);
@@ -2015,39 +2415,35 @@ fn exit_snapshot_with_error(err: CoreError) -> ! {
 ///   through to a normal parse.
 /// - `--refresh`: always re-parses and overwrites the cache entry,
 ///   regardless of whether `--snapshot` was also passed.
-///
-/// `require_field_data`: when `true`, a cached snapshot without field data
-/// is treated as a miss during *auto-discovery only* (never for an
-/// explicit `--snapshot <key>`, which loads exactly what's there --
-/// explicit is loud, not silently different).
 fn resolve_object_graph(
     heap: &Path,
     snapshot: Option<&str>,
     refresh: bool,
     parse_options: ParseOptions,
-    require_field_data: bool,
 ) -> CoreResult<(ObjectGraph, DominatorTree)> {
     let store = snapshot_store();
     let heap_path_str = heap.to_string_lossy().into_owned();
+    // A cached graph has the unreachable objects already removed.
+    let keep = parse_options.keep_unreachable;
 
-    if !refresh {
+    if !refresh && !keep {
         if let Some(key) = snapshot {
             let payload: SnapshotPayload = store.load_checked(key, &heap_path_str)?;
             return Ok((payload.object_graph, payload.dominator_tree));
         }
 
         if let Ok(Some(payload)) = store.find_fresh_for_heap(&heap_path_str) {
-            if !require_field_data || payload.manifest.has_field_data {
-                return Ok((payload.object_graph, payload.dominator_tree));
-            }
+            return Ok((payload.object_graph, payload.dominator_tree));
         }
     }
 
     let graph = parse_hprof_file_with_options(&heap_path_str, parse_options)?;
     let dominator = mnemosyne_core::build_dominator_tree(&graph);
 
-    if let Err(err) = store.save(&heap_path_str, &graph, &dominator) {
-        tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
+    if !keep {
+        if let Err(err) = store.save(&heap_path_str, &graph, &dominator) {
+            tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
+        }
     }
 
     Ok((graph, dominator))
@@ -2065,6 +2461,11 @@ async fn resolve_analyze_response(
     refresh: bool,
     request: AnalyzeRequest,
 ) -> CoreResult<AnalyzeResponse> {
+    // A cached graph has the unreachable objects already removed.
+    if request.keep_unreachable {
+        return analyze_heap(request).await;
+    }
+
     let store = snapshot_store();
 
     if !refresh {
@@ -2105,36 +2506,38 @@ async fn resolve_leaks(
     heap_path_str: &str,
     snapshot: Option<&str>,
     refresh: bool,
+    keep_unreachable: bool,
     options: LeakDetectionOptions,
 ) -> CoreResult<Vec<LeakInsight>> {
+    if keep_unreachable {
+        let (leaks, _) = detect_leaks_with_graph(heap_path_str, options, true).await?;
+        return Ok(leaks);
+    }
+
     let store = snapshot_store();
 
     if !refresh {
         if let Some(key) = snapshot {
             let payload: SnapshotPayload = store.load_checked(key, heap_path_str)?;
-            return detect_leaks_from_graph(
-                heap_path_str,
+            return Ok(detect_leaks_from_graph(
                 &payload.object_graph,
                 &payload.dominator_tree,
                 &options,
-            );
+            ));
         }
 
         if let Ok(Some(payload)) = store.find_fresh_for_heap(heap_path_str) {
-            return detect_leaks_from_graph(
-                heap_path_str,
+            return Ok(detect_leaks_from_graph(
                 &payload.object_graph,
                 &payload.dominator_tree,
                 &options,
-            );
+            ));
         }
     }
 
-    let (leaks, graph_pair) = detect_leaks_with_graph(heap_path_str, options).await?;
-    if let Some((graph, dom)) = &graph_pair {
-        if let Err(err) = store.save(heap_path_str, graph, dom) {
-            tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
-        }
+    let (leaks, (graph, dom)) = detect_leaks_with_graph(heap_path_str, options, false).await?;
+    if let Err(err) = store.save(heap_path_str, &graph, &dom) {
+        tracing::warn!(heap_path = %heap_path_str, error = %err, "failed to write snapshot cache entry");
     }
     Ok(leaks)
 }
@@ -2237,11 +2640,6 @@ fn print_snapshot_manifest(manifest: &SnapshotManifest) {
         "  {} {}",
         bold_label("Object count:"),
         manifest.object_count
-    );
-    println!(
-        "  {} {}",
-        bold_label("Has field data:"),
-        manifest.has_field_data
     );
 }
 
@@ -2401,7 +2799,7 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
                 .rules
                 .iter()
                 .any(|rule| matches!(rule.predicate, Predicate::ClassloaderLeakCount));
-            let response = match analyze_heap(AnalyzeRequest {
+            let (response, graph, _) = match analyze_heap_capturing_graph(AnalyzeRequest {
                 heap_path: args.heap.to_string_lossy().into(),
                 config: cfg.clone(),
                 leak_options: LeakDetectionOptions::from(&cfg.analysis),
@@ -2414,6 +2812,7 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
                 enable_top_instances: false,
                 enable_by_referrer: false,
                 enable_duplicate_arrays: false,
+                keep_unreachable: false,
                 top_n: 10,
                 min_collection_capacity: 16,
                 min_duplicate_count: 2,
@@ -2421,15 +2820,16 @@ async fn handle_ci_check(args: CiCheckArgs, cfg: &AppConfig) -> Result<()> {
             .await
             .with_context(|| format!("Failed to analyze heap dump: {}", args.heap.display()))
             {
-                Ok(response) => response,
+                Ok(analysis) => analysis,
                 Err(err) => exit_ci_check_with_error(3, err),
             };
             finish_spinner(&pb, "Heap policy evaluation complete.");
-            mnemosyne_core::evaluate(
+            mnemosyne_core::evaluate_with_graph(
                 &policy,
                 &PolicyInput::Deep(&response),
                 requested_mode,
                 object_diff.as_ref(),
+                graph.as_ref(),
             )
         }
         AnalysisMode::Auto => unreachable!("resolved CLI mode should never remain auto"),
@@ -2494,7 +2894,6 @@ async fn run_ci_check_baseline_diff(
         retained_change_threshold:
             mnemosyne_core::diff::object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
         top_n: mnemosyne_core::diff::object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-        retain_field_data: false,
         cross_reference_leaks: false,
     })
     .await
@@ -2613,11 +3012,9 @@ fn emit_report(report: &ReportArtifact, output_path: Option<&Path>) -> Result<bo
 
 fn print_summary(summary: &HeapSummary) {
     println!("{} {}", bold_label("Heap path:"), summary.heap_path);
-    println!(
-        "{} {:.2} GB",
-        bold_label("File size:"),
-        summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-    );
+    if let Some(bytes) = summary.file_size_bytes {
+        println!("{} {}", bold_label("File size:"), format_size(bytes));
+    }
     if let Some(header) = &summary.header {
         println!(
             "{} {} | Identifier bytes: {} | Timestamp(ms): {}",
@@ -2629,8 +3026,8 @@ fn print_summary(summary: &HeapSummary) {
     }
     println!(
         "{} {}",
-        bold_label("Estimated objects:"),
-        summary.total_objects
+        bold_label("Objects:"),
+        summary.object_count_label()
     );
     println!(
         "{} {}",
@@ -2645,6 +3042,13 @@ fn print_summary(summary: &HeapSummary) {
         );
         let (table, truncated_categories) = build_parse_summary_table(summary);
         println!("{table}");
+        if let Some(note) = cut_note(
+            summary.classes.len().min(SUMMARY_ROWS),
+            summary.classes.len() as u64,
+            "record categories",
+        ) {
+            println!("{note}");
+        }
         print_full_value_section(
             "Full record category names for truncated rows:",
             &truncated_categories,
@@ -2654,6 +3058,13 @@ fn print_summary(summary: &HeapSummary) {
     if !summary.record_stats.is_empty() {
         println!("{}", bold_label("Top record tags:"));
         println!("{}", build_record_stats_table(summary));
+        if let Some(note) = cut_note(
+            summary.record_stats.len().min(SUMMARY_ROWS),
+            summary.record_stats.len() as u64,
+            "record tags",
+        ) {
+            println!("{note}");
+        }
     }
 }
 
@@ -2778,6 +3189,51 @@ fn map_config_error(err: anyhow::Error) -> anyhow::Error {
     CoreError::ConfigError { detail, suggestion }.into()
 }
 
+/// The spinner on screen and what it says, so that progress can be added.
+static SPINNER: Mutex<Option<(ProgressBar, String)>> = Mutex::new(None);
+
+/// Set to `json` to get every progress event as a line on stderr.
+const PROGRESS_ENV: &str = "MNEMOSYNE_PROGRESS";
+
+/// Shows the progress of this run on stderr. Ctrl-C needs nothing here: it
+/// ends the process, and an index is only renamed into place when complete.
+struct StderrProgress {
+    json: bool,
+}
+
+impl OperationObserver for StderrProgress {
+    fn progress(&self, event: OperationProgressSnapshot) {
+        if self.json {
+            if let Ok(line) = serde_json::to_string(&event) {
+                eprintln!("{line}");
+            }
+            return;
+        }
+        let (Some(done), Some(total)) = (event.completed, event.total) else {
+            return;
+        };
+        let stage = match event.phase {
+            OperationPhase::Parsing => "reading",
+            OperationPhase::BuildingGraph => "building the object graph",
+            OperationPhase::ComputingDominators => "computing dominators",
+            OperationPhase::Committing => "writing the index",
+            OperationPhase::Analyzing => "analyzing",
+            OperationPhase::Rendering => "writing rows",
+            _ => return,
+        };
+        let percent = done.saturating_mul(100).checked_div(total).unwrap_or(100);
+        if let Ok(spinner) = SPINNER.lock() {
+            if let Some((pb, message)) = spinner.as_ref() {
+                pb.set_message(format!("{message} {stage} {percent}%"));
+            }
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
 fn start_spinner(message: impl Into<String>) -> ProgressBar {
     let pb = ProgressBar::new_spinner();
     pb.set_style(
@@ -2786,7 +3242,11 @@ fn start_spinner(message: impl Into<String>) -> ProgressBar {
             .expect("valid spinner template"),
     );
     pb.enable_steady_tick(Duration::from_millis(80));
-    pb.set_message(message.into());
+    let message = message.into();
+    pb.set_message(message.clone());
+    if let Ok(mut spinner) = SPINNER.lock() {
+        *spinner = Some((pb.clone(), message));
+    }
     pb
 }
 
@@ -2794,6 +3254,8 @@ fn finish_spinner(pb: &ProgressBar, message: &str) {
     pb.finish_with_message(format!("✓ {message}"));
 }
 
+const TABLE_ROWS: usize = 10;
+const SUMMARY_ROWS: usize = 5;
 const PARSE_SUMMARY_NAME_WIDTH: usize = 44;
 const RECORD_TAG_NAME_WIDTH: usize = 34;
 const LEAK_ID_WIDTH: usize = 20;
@@ -2817,7 +3279,7 @@ fn build_parse_summary_table(summary: &HeapSummary) -> (Table, Vec<(String, Stri
         header_cell("Entries", CellAlignment::Right),
     ]);
 
-    for (idx, class) in summary.classes.iter().take(5).enumerate() {
+    for (idx, class) in summary.classes.iter().take(SUMMARY_ROWS).enumerate() {
         let class_cell = truncate_for_table(&class.name, PARSE_SUMMARY_NAME_WIDTH);
         if let Some(full_name) = &class_cell.full_value {
             truncated_categories.push((format!("#{}", idx + 1), full_name.clone()));
@@ -2825,7 +3287,7 @@ fn build_parse_summary_table(summary: &HeapSummary) -> (Table, Vec<(String, Stri
         table.add_row(vec![
             right_cell(idx + 1),
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(class.total_size_bytes)),
+            right_cell(format_size(class.total_size_bytes)),
             right_cell(format!("{:.1}%", class.percentage)),
             right_cell(class.instances),
         ]);
@@ -2843,13 +3305,13 @@ fn build_record_stats_table(summary: &HeapSummary) -> Table {
         header_cell("Size", CellAlignment::Right),
     ]);
 
-    for stat in summary.record_stats.iter().take(5) {
+    for stat in summary.record_stats.iter().take(SUMMARY_ROWS) {
         table.add_row(vec![
             Cell::new(truncate_for_table(&stat.name, RECORD_TAG_NAME_WIDTH).display)
                 .set_alignment(CellAlignment::Left),
             right_cell(format!("0x{:02X}", stat.tag)),
             right_cell(stat.count),
-            right_cell(format_megabytes(stat.bytes)),
+            right_cell(format_size(stat.bytes)),
         ]);
     }
 
@@ -2858,6 +3320,22 @@ fn build_record_stats_table(summary: &HeapSummary) -> Table {
 
 type TruncatedTableValues = Vec<(String, String)>;
 type LeaksTableBuild = (Table, TruncatedTableValues, TruncatedTableValues);
+
+/// Says so when a table of `total` rows shows only the first ones.
+fn print_cut(total: usize, noun: &str) {
+    if let Some(note) = cut_note(total.min(TABLE_ROWS), total as u64, noun) {
+        println!("{note}");
+    }
+}
+
+fn print_leak_cut(leaks: &[mnemosyne_core::analysis::LeakInsight]) {
+    let total = leaks.first().and_then(|leak| leak.suspects_total);
+    if let Some(note) =
+        total.and_then(|total| cut_note(leaks.len(), total, "objects that match the leak filters"))
+    {
+        println!("{note}");
+    }
+}
 
 fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTableBuild {
     let mut table = base_table();
@@ -2869,7 +3347,7 @@ fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTa
         header_cell("Kind", CellAlignment::Left),
         header_cell("Severity", CellAlignment::Left),
         header_cell("Retained", CellAlignment::Right),
-        header_cell("Instances", CellAlignment::Right),
+        header_cell("Objects", CellAlignment::Right),
     ]);
 
     for (idx, leak) in leaks.iter().enumerate() {
@@ -2893,8 +3371,8 @@ fn build_leaks_table(leaks: &[mnemosyne_core::analysis::LeakInsight]) -> LeaksTa
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
             Cell::new(format!("{:?}", leak.leak_kind)).set_alignment(CellAlignment::Left),
             severity_cell(leak.severity),
-            right_cell(format_megabytes(leak.retained_size_bytes)),
-            right_cell(leak.instances),
+            right_cell(format_size(leak.retained_size_bytes)),
+            right_cell(leak.retained_objects_text()),
         ]);
     }
 
@@ -2910,12 +3388,12 @@ fn build_histogram_table(histogram: &mnemosyne_core::HistogramResult) -> Table {
         header_cell("Retained", CellAlignment::Right),
     ]);
 
-    for entry in histogram.entries.iter().take(10) {
+    for entry in histogram.entries.iter().take(TABLE_ROWS) {
         table.add_row(vec![
-            Cell::new(entry.key.as_str()).set_alignment(CellAlignment::Left),
+            Cell::new(escape_controls(&entry.key)).set_alignment(CellAlignment::Left),
             right_cell(entry.instance_count),
-            right_cell(format_megabytes(entry.shallow_size)),
-            right_cell(format_megabytes(entry.retained_size)),
+            right_cell(format_size(entry.shallow_size)),
+            right_cell(format_size(entry.retained_size)),
         ]);
     }
 
@@ -2936,8 +3414,8 @@ fn build_top_instances_table(report: &mnemosyne_core::analysis::TopInstancesRepo
         table.add_row(vec![
             right_cell(idx + 1),
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(instance.shallow_size)),
-            right_cell(format_megabytes(
+            right_cell(format_size(instance.shallow_size)),
+            right_cell(format_size(
                 instance.retained_size.unwrap_or(instance.shallow_size),
             )),
         ]);
@@ -2961,7 +3439,7 @@ fn build_referrer_table(report: &mnemosyne_core::analysis::ReferrerReport) -> Ta
         let top_classes = entry
             .top_referrer_classes
             .iter()
-            .map(|(class_name, count)| format!("{class_name}({count})"))
+            .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
             .collect::<Vec<_>>()
             .join(", ");
         table.add_row(vec![
@@ -2971,7 +3449,7 @@ fn build_referrer_table(report: &mnemosyne_core::analysis::ReferrerReport) -> Ta
             right_cell(
                 entry
                     .retained_size
-                    .map(format_megabytes)
+                    .map(format_size)
                     .unwrap_or_else(|| "n/a".into()),
             ),
             Cell::new(top_classes).set_alignment(CellAlignment::Left),
@@ -2986,14 +3464,14 @@ fn build_thread_table(report: &mnemosyne_core::analysis::ThreadReport) -> Table 
     table.set_header(vec![
         header_cell("Name", CellAlignment::Left),
         header_cell("Retained", CellAlignment::Right),
-        header_cell("Thread Locals", CellAlignment::Right),
+        header_cell("Dominated Objects", CellAlignment::Right),
     ]);
 
     for thread in &report.top_retainers {
         let name_cell = truncate_for_table(&thread.name, THREAD_NAME_WIDTH);
         table.add_row(vec![
             Cell::new(name_cell.display).set_alignment(CellAlignment::Left),
-            right_cell(format_megabytes(thread.retained_bytes)),
+            right_cell(format_size(thread.retained_bytes)),
             right_cell(thread.thread_local_count),
         ]);
     }
@@ -3008,9 +3486,9 @@ fn print_thread_stacks(report: &mnemosyne_core::analysis::ThreadReport) {
         };
 
         println!();
-        println!("{} {}", bold_label("Stack:"), thread.name);
+        println!("{} {}", bold_label("Stack:"), escape_controls(&thread.name));
         for frame in stack_trace {
-            let class_name = frame.class_name.replace('/', ".");
+            let class_name = escape_controls(&frame.class_name.replace('/', ".")).into_owned();
             match (&frame.source_file, frame.line_number) {
                 (Some(source_file), line) if line > 0 => {
                     println!(
@@ -3036,7 +3514,11 @@ fn print_thread_stacks(report: &mnemosyne_core::analysis::ThreadReport) {
                     mnemosyne_core::analysis::FrameLocalRootKind::JavaFrame => "local",
                     mnemosyne_core::analysis::FrameLocalRootKind::JniLocal => "jni-local",
                 };
-                println!("      {kind}: {} ({})", local.object_id, local.class_name);
+                println!(
+                    "      {kind}: {} ({})",
+                    local.object_id,
+                    escape_controls(&local.class_name)
+                );
             }
         }
     }
@@ -3050,12 +3532,12 @@ fn build_string_duplicates_table(report: &mnemosyne_core::analysis::StringReport
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for group in report.duplicate_groups.iter().take(10) {
+    for group in report.duplicate_groups.iter().take(TABLE_ROWS) {
         let value_cell = truncate_for_table(&group.value, STRING_VALUE_WIDTH);
         table.add_row(vec![
             Cell::new(value_cell.display).set_alignment(CellAlignment::Left),
             right_cell(group.count),
-            right_cell(format_megabytes(group.total_wasted_bytes)),
+            right_cell(format_size(group.total_wasted_bytes)),
         ]);
     }
 
@@ -3071,12 +3553,13 @@ fn build_array_duplicates_table(report: &mnemosyne_core::analysis::ArrayReport) 
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for group in report.duplicate_groups.iter().take(10) {
+    for group in report.duplicate_groups.iter().take(TABLE_ROWS) {
         table.add_row(vec![
-            Cell::new(format!("{}[]", group.element_type)).set_alignment(CellAlignment::Left),
+            Cell::new(format!("{}[]", escape_controls(&group.element_type)))
+                .set_alignment(CellAlignment::Left),
             right_cell(group.length),
             right_cell(group.count),
-            right_cell(format_megabytes(group.total_wasted_bytes)),
+            right_cell(format_size(group.total_wasted_bytes)),
         ]);
     }
 
@@ -3100,9 +3583,10 @@ fn print_array_duplicates(report: &mnemosyne_core::analysis::ArrayReport) {
     println!(
         "  {} {}",
         bold_label("Total duplicate waste:"),
-        format_megabytes(report.total_duplicate_waste)
+        format_size(report.total_duplicate_waste)
     );
     println!("{}", build_array_duplicates_table(report));
+    print_cut(report.duplicate_groups.len(), "duplicate groups");
 }
 
 fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -> Table {
@@ -3115,7 +3599,7 @@ fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -
         header_cell("Waste", CellAlignment::Right),
     ]);
 
-    for collection in report.oversized_collections.iter().take(10) {
+    for collection in report.oversized_collections.iter().take(TABLE_ROWS) {
         let type_cell = truncate_for_table(&collection.collection_type, COLLECTION_TYPE_WIDTH);
         table.add_row(vec![
             Cell::new(type_cell.display).set_alignment(CellAlignment::Left),
@@ -3125,7 +3609,7 @@ fn build_collection_table(report: &mnemosyne_core::analysis::CollectionReport) -
                 "{:.0}%",
                 collection.fill_ratio.unwrap_or(0.0) * 100.0
             )),
-            right_cell(format_megabytes(collection.waste_bytes)),
+            right_cell(format_size(collection.waste_bytes)),
         ]);
     }
 
@@ -3144,9 +3628,10 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
         header_cell("Instances", CellAlignment::Right),
         header_cell("Shallow", CellAlignment::Right),
         header_cell("Retained", CellAlignment::Right),
+        header_cell("Parent loader", CellAlignment::Right),
     ]);
 
-    for loader in report.loaders.iter().take(10) {
+    for loader in report.loaders.iter().take(TABLE_ROWS) {
         let class_cell = truncate_for_table(&loader.class_name, CLASSLOADER_CLASS_WIDTH);
         table.add_row(vec![
             Cell::new(class_cell.display).set_alignment(CellAlignment::Left),
@@ -3154,8 +3639,18 @@ fn build_classloader_table(report: &mnemosyne_core::analysis::ClassLoaderReport)
             right_cell(loader.unique_class_count),
             right_cell(loader.ancestor_chain.len()),
             right_cell(loader.instance_count),
-            right_cell(format_megabytes(loader.total_shallow_bytes)),
-            right_cell(format_megabytes(loader.retained_bytes.unwrap_or(0))),
+            right_cell(format_size(loader.total_shallow_bytes)),
+            right_cell(
+                loader
+                    .retained_bytes
+                    .map(format_size)
+                    .unwrap_or_else(|| "not available".into()),
+            ),
+            right_cell(
+                loader
+                    .parent_loader
+                    .map_or_else(|| "-".into(), |id| id.to_string()),
+            ),
         ]);
     }
 
@@ -3184,7 +3679,7 @@ fn print_classloader_duplicates(report: &mnemosyne_core::analysis::ClassLoaderRe
             .join(", ");
         println!(
             "  {} loaded by {} loaders: {}",
-            style(group.class_name.as_str()).cyan(),
+            style(escape_controls(&group.class_name)).cyan(),
             group.loader_count,
             loader_ids
         );
@@ -3201,7 +3696,7 @@ fn print_classloader_leak_candidates(report: &mnemosyne_core::analysis::ClassLoa
     for candidate in &report.potential_leaks {
         println!(
             "  {} ({})",
-            style(candidate.class_name.as_str()).cyan(),
+            style(escape_controls(&candidate.class_name)).cyan(),
             candidate.reason
         );
     }
@@ -3257,21 +3752,49 @@ fn severity_cell(severity: LeakSeverity) -> Cell {
     Cell::new(label).set_alignment(CellAlignment::Left)
 }
 
-fn format_megabytes(bytes: u64) -> String {
-    format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+fn write_query_cell(out: &mut impl Write, cell: &CellValue) -> std::io::Result<()> {
+    match cell {
+        CellValue::Id(id) => write!(out, "0x{id:08X}"),
+        CellValue::Str(value) => out.write_all(value.as_bytes()),
+        CellValue::Int(value) => write!(out, "{value}"),
+        CellValue::Bool(value) => write!(out, "{value}"),
+        CellValue::Null => out.write_all(b"null"),
+        CellValue::Share(part, whole) => {
+            write!(out, "{:.2}%", *part as f64 * 100.0 / (*whole).max(1) as f64)
+        }
+    }
 }
 
 fn format_query_row(row: &[CellValue]) -> String {
-    row.iter()
-        .map(|cell| match cell {
-            CellValue::Id(id) => format!("0x{id:08X}"),
-            CellValue::Str(value) => value.clone(),
-            CellValue::Int(value) => value.to_string(),
-            CellValue::Bool(value) => value.to_string(),
-            CellValue::Null => "null".into(),
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
+    let mut line = Vec::new();
+    for (at, cell) in row.iter().enumerate() {
+        if at > 0 {
+            line.extend_from_slice(b" | ");
+        }
+        // Writing to a vector cannot fail.
+        let _ = write_query_cell(&mut line, cell);
+    }
+    String::from_utf8_lossy(&line).into_owned()
+}
+
+/// Writes the rows through one buffer: a result can have millions of them, and
+/// standard output on its own writes each line as it comes.
+fn print_query_rows(rows: &[Vec<CellValue>]) -> std::io::Result<()> {
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    for row in rows {
+        write_query_row(&mut out, row)?;
+    }
+    out.flush()
+}
+
+fn write_query_row(out: &mut impl Write, row: &[CellValue]) -> std::io::Result<()> {
+    for (at, cell) in row.iter().enumerate() {
+        if at > 0 {
+            out.write_all(b" | ")?;
+        }
+        write_query_cell(out, cell)?;
+    }
+    out.write_all(b"\n")
 }
 
 fn print_full_value_section(title: &str, values: &[(String, String)]) {
@@ -3291,6 +3814,7 @@ struct TruncatedTableValue {
 }
 
 fn truncate_for_table(value: &str, max_width: usize) -> TruncatedTableValue {
+    let value = escape_controls(value);
     if value.chars().count() <= max_width {
         return TruncatedTableValue {
             display: value.to_string(),

@@ -491,7 +491,7 @@ fn default_mode_class_text_byte_identical_to_v030() {
     let fixture = write_fixture(&build_simple_fixture());
     let fixture_path = path_arg(fixture.path());
     let expected = format!(
-        "Heap diff: {fixture_path} -> {fixture_path}\n  Delta size: +0.00 MB\n  Delta objects: +0\n  No dominant class or record shifts detected.\n"
+        "Heap diff: {fixture_path} -> {fixture_path}\n  Delta size: +0 B\n  Delta objects: +0\n  No class changed its shallow size.\n"
     );
 
     let (mut cmd, _sandbox) = cli_command();
@@ -584,7 +584,7 @@ fn cross_reference_leaks_flag_runs_without_error() {
 }
 
 #[test]
-fn full_fingerprint_without_retain_field_data_returns_code_7() {
+fn full_fingerprint_needs_no_flag() {
     let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
@@ -598,7 +598,7 @@ fn full_fingerprint_without_retain_field_data_returns_code_7() {
         "--identity-strategy",
         "full-fingerprint",
     ]);
-    cmd.assert().code(7);
+    cmd.assert().success();
 }
 
 #[test]

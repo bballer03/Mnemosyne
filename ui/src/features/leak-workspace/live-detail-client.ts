@@ -75,6 +75,7 @@ export type FixSuggestion = {
 
 export type FixResult = {
   suggestions: FixSuggestion[];
+  not_available?: string;
   provenance?: ArtifactProvenanceMarker[];
 };
 
@@ -343,6 +344,7 @@ function parseFixResult(value: unknown): FixResult {
         style: readOptionalString(suggestion.style, `fix.suggestions[${index}].style`),
       } satisfies FixSuggestion;
     }),
+    not_available: readOptionalString(value.not_available, "fix.not_available"),
     provenance: readProvenance(value.provenance, "fix.provenance"),
   };
 }
@@ -400,12 +402,8 @@ export function normalizeAllGcPathsResult(input: AllGcPathsResult): LiveDetailRe
 }
 
 export function normalizeSourceMapResult(input: SourceMapResult): LiveDetailResult<SourceMapResult> {
-  const fallback =
-    hasFallbackProvenance(input.provenance)
-    || input.locations.some((location) => location.file.includes(".mnemosyne/unmapped"));
-
   return {
-    status: fallback ? "fallback" : "ready",
+    status: hasFallbackProvenance(input.provenance) ? "fallback" : "ready",
     data: input,
   };
 }

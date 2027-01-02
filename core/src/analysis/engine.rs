@@ -5,26 +5,28 @@ use super::{
     ClassLoaderReport, CollectionReport, ReferrerReport, StringReport, ThreadReport,
     TopInstancesReport,
 };
+use crate::analysis::{smallest, LIST_CEILING};
 use crate::{
     config::{AnalysisConfig, AppConfig},
     errors::{CoreError, CoreResult},
     graph::{
         build_dominator_tree_controlled, build_graph_metrics_from_dominator, build_histogram,
-        find_unreachable_objects, summarize_graph, DominatorTree, GraphMetrics, HistogramGroupBy,
-        HistogramResult, UnreachableSet, VIRTUAL_ROOT_ID,
+        DominatorTree, GraphMetrics, HistogramGroupBy, HistogramResult, UnreachableSet,
+        VIRTUAL_ROOT_ID,
     },
     hprof::{
-        parse_heap, parse_hprof_file_with_options_controlled, ClassDelta, ClassStat, HeapDiff,
-        HeapParseJob, HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions,
+        parse_heap, parse_hprof_file_with_options_controlled, ClassStat, HeapDiff, HeapParseJob,
+        HeapSummary, ObjectGraph, ObjectId, OverviewSummary, ParseOptions, DUMP_UNAVAILABLE,
     },
     operation::{
-        NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
+        self, NoopOperationObserver, OperationObserver, OperationPhase, OperationProgressSnapshot,
     },
     plugin::{AnalyzerResult, PluginRegistry},
+    snapshot::Snapshot,
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::{
-    cmp,
     collections::{hash_map::DefaultHasher, HashMap},
     hash::{Hash, Hasher},
     str::FromStr,
@@ -66,6 +68,9 @@ pub struct AnalyzeRequest {
     pub top_n: usize,
     pub min_collection_capacity: usize,
     pub min_duplicate_count: usize,
+    /// Keep the objects no GC root leads to. Default `false`: they are
+    /// removed from every result. Ignored when the graph comes from a snapshot.
+    pub keep_unreachable: bool,
 }
 
 impl Default for AnalyzeRequest {
@@ -86,6 +91,7 @@ impl Default for AnalyzeRequest {
             top_n: 10,
             min_collection_capacity: 16,
             min_duplicate_count: 2,
+            keep_unreachable: false,
         }
     }
 }
@@ -216,11 +222,28 @@ pub struct LeakInsight {
     pub shallow_size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspect_score: Option<f64>,
-    pub instances: u64,
+    /// The one object this record is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<u64>,
+    /// Objects in that object's retained set, itself included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_objects: Option<u64>,
+    /// How many objects matched the leak filters; a result lists only the
+    /// first ten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspects_total: Option<u64>,
     pub description: String,
     /// Provenance markers for this individual leak (e.g. synthetic / fallback).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provenance: Vec<ProvenanceMarker>,
+}
+
+impl LeakInsight {
+    /// The retained object count as report text.
+    pub fn retained_objects_text(&self) -> String {
+        self.retained_objects
+            .map_or_else(|| "not available".into(), |count| count.to_string())
+    }
 }
 
 /// Enumeration of leak flavors supported by the orchestrator.
@@ -315,89 +338,126 @@ type GraphBackedAssembly = (
 /// branch -- no behavior change for `analyze_heap`/`analyze_heap_with_graph`
 /// callers. Shared with [`analyze_heap_from_graph`] (M9 Slice 9.C), which
 /// receives an already-loaded pair from a snapshot cache instead of calling
-/// [`try_build_dominator`] itself.
+/// building the dump itself.
 fn assemble_graph_backed_analysis(
     obj_graph: &ObjectGraph,
     dom: &DominatorTree,
-    summary: &HeapSummary,
     request: &AnalyzeRequest,
     observer: &dyn OperationObserver,
 ) -> CoreResult<GraphBackedAssembly> {
-    ensure_not_cancelled(observer)?;
+    // Progress counts the sections below: none done before the first, all
+    // done after the last.
+    const SECTIONS: u64 = 11;
+    let started = Instant::now();
+    let _sections = operation::quiet();
+    let mut done = 0;
+    let mut step = || {
+        ensure_not_cancelled(observer)?;
+        operation::report_step(observer, OperationPhase::Analyzing, started, done, SECTIONS);
+        done += 1;
+        CoreResult::Ok(())
+    };
+    step()?;
     let graph_metrics = build_graph_metrics_from_dominator(dom, obj_graph);
-    ensure_not_cancelled(observer)?;
+    step()?;
     let graph_leaks = graph_backed_leaks(dom, obj_graph, &request.leak_options);
-    ensure_not_cancelled(observer)?;
-    let histogram = Some(build_histogram(obj_graph, dom, request.histogram_group_by));
-    ensure_not_cancelled(observer)?;
-    let unreachable = Some(find_unreachable_objects(obj_graph));
-    ensure_not_cancelled(observer)?;
-    let thread_report = request
-        .enable_threads
-        .then(|| inspect_threads(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
+    step()?;
+    let histogram = Some(build_histogram(obj_graph, request.histogram_group_by));
+    step()?;
+    let unreachable = Some(obj_graph.unreachable().clone());
+    step()?;
+    // Thread names, strings, array contents and collection sizes are values.
+    // Without them these sections would hold made-up names and zeros.
+    let top_n = request.top_n.min(LIST_CEILING);
+    let asks_values = request.enable_threads
+        || request.enable_strings
+        || request.enable_collections
+        || request.enable_duplicate_arrays;
+    let values = asks_values && obj_graph.values_available();
+    let thread_report =
+        (values && request.enable_threads).then(|| inspect_threads(obj_graph, Some(dom), top_n));
+    step()?;
     let classloader_report = request
         .enable_classloaders
         .then(|| analyze_classloaders(obj_graph, Some(dom)));
-    ensure_not_cancelled(observer)?;
-    let collection_report = request
-        .enable_collections
+    step()?;
+    let mut collection_report = (values && request.enable_collections)
         .then(|| inspect_collections(obj_graph, Some(dom), request.min_collection_capacity));
-    ensure_not_cancelled(observer)?;
-    let string_report = request.enable_strings.then(|| {
-        analyze_strings(
-            obj_graph,
-            Some(dom),
-            request.top_n,
-            request.min_duplicate_count,
-        )
-    });
-    ensure_not_cancelled(observer)?;
-    let array_report = request
-        .enable_duplicate_arrays
+    step()?;
+    let mut string_report = (values && request.enable_strings)
+        .then(|| analyze_strings(obj_graph, Some(dom), top_n, request.min_duplicate_count));
+    step()?;
+    let mut array_report = (values && request.enable_duplicate_arrays)
         .then(|| analyze_duplicate_arrays(obj_graph, request.min_duplicate_count));
-    ensure_not_cancelled(observer)?;
+    step()?;
     let top_instances = request
         .enable_top_instances
-        .then(|| find_top_instances(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
+        .then(|| find_top_instances(obj_graph, Some(dom), top_n));
+    step()?;
     let referrer_report = request
         .enable_by_referrer
-        .then(|| analyze_by_referrer(obj_graph, Some(dom), request.top_n));
-    ensure_not_cancelled(observer)?;
-    // If graph-backed produced no leaks (e.g. all filtered), fall back
-    if graph_leaks.is_empty() {
-        let fallback_leaks = synthesize_leaks(summary, &request.leak_options);
-        Ok((
-            graph_metrics,
-            fallback_leaks,
-            histogram,
-            unreachable,
-            thread_report,
-            classloader_report,
-            collection_report,
-            string_report,
-            array_report,
-            top_instances,
-            referrer_report,
-            fallback_provenance(),
-        ))
-    } else {
-        Ok((
-            graph_metrics,
-            graph_leaks,
-            histogram,
-            unreachable,
-            thread_report,
-            classloader_report,
-            collection_report,
-            string_report,
-            array_report,
-            top_instances,
-            referrer_report,
-            Vec::new(),
-        ))
+        .then(|| analyze_by_referrer(obj_graph, Some(dom), top_n));
+    step()?;
+
+    // The totals beside each list still count everything.
+    let mut cut = Vec::new();
+    let mut ceiling = |name: &'static str, length: usize| {
+        if length > LIST_CEILING {
+            cut.push(name);
+        }
+    };
+    if let Some(report) = &mut string_report {
+        if request.top_n > LIST_CEILING {
+            ceiling("largest strings", report.total_strings);
+        }
+        ceiling("duplicate strings", report.duplicate_groups.len());
+        report.duplicate_groups.truncate(LIST_CEILING);
     }
+    if let Some(report) = &mut collection_report {
+        ceiling("oversized collections", report.oversized_collections.len());
+        report.oversized_collections.truncate(LIST_CEILING);
+    }
+    if let Some(report) = &mut array_report {
+        ceiling("duplicate arrays", report.duplicate_groups.len());
+        report.duplicate_groups.truncate(LIST_CEILING);
+    }
+    if request.top_n > LIST_CEILING {
+        if let Some(report) = &top_instances {
+            ceiling("largest objects", report.total_count);
+        }
+        if let Some(report) = &referrer_report {
+            ceiling("most referred to objects", report.total_objects_considered);
+        }
+    }
+
+    Ok((
+        graph_metrics,
+        graph_leaks,
+        histogram,
+        unreachable,
+        thread_report,
+        classloader_report,
+        collection_report,
+        string_report,
+        array_report,
+        top_instances,
+        referrer_report,
+        obj_graph
+            .heap_note()
+            .into_iter()
+            .chain(
+                (asks_values && !values).then(|| {
+                    format!("threads, strings, arrays and collections {DUMP_UNAVAILABLE}")
+                }),
+            )
+            .chain(
+                cut.into_iter().map(|list| {
+                    format!("the {list} list holds the first {LIST_CEILING} entries only")
+                }),
+            )
+            .map(|note| ProvenanceMarker::new(ProvenanceKind::Partial, note))
+            .collect(),
+    ))
 }
 
 /// Core analysis pipeline. `registry` is `None` for every pre-M15.F caller
@@ -420,18 +480,20 @@ async fn analyze_heap_internal(
         include_strings: false,
         max_objects: request.config.parser.max_objects,
     };
-    let summary = parse_heap(&parse_job)?;
+    let mut summary = parse_heap(&parse_job)?;
     ensure_not_cancelled(observer)?;
-    let retain_field_data = request.enable_strings
-        || request.enable_collections
-        || request.enable_threads
-        || request.enable_duplicate_arrays;
-
     // Attempt graph-backed analysis
-    let dominator_result =
-        try_build_dominator_controlled(&request.heap_path, retain_field_data, observer, start)?;
+    let dominator_result = try_build_dominator_controlled(
+        &request.heap_path,
+        request.keep_unreachable,
+        observer,
+        start,
+    )?;
     report_indeterminate_phase(observer, OperationPhase::Analyzing, start);
     ensure_not_cancelled(observer)?;
+    if let Ok((graph, dom)) = &dominator_result {
+        set_graph_totals(&mut summary, graph, dom);
+    }
 
     let (
         graph,
@@ -446,16 +508,13 @@ async fn analyze_heap_internal(
         top_instances,
         referrer_report,
         provenance,
-    ) = if let Some((ref obj_graph, ref dom)) = dominator_result {
-        assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, observer)?
-    } else {
-        ensure_not_cancelled(observer)?;
-        let graph = summarize_graph(&summary);
-        ensure_not_cancelled(observer)?;
-        let leaks = synthesize_leaks(&summary, &request.leak_options);
-        (
-            graph,
-            leaks,
+    ) = match dominator_result {
+        Ok((ref obj_graph, ref dom)) => {
+            assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?
+        }
+        Err(ref reason) => (
+            GraphMetrics::default(),
+            Vec::new(),
             None,
             None,
             None,
@@ -465,8 +524,8 @@ async fn analyze_heap_internal(
             None,
             None,
             None,
-            heuristic_provenance(),
-        )
+            no_graph_provenance(reason),
+        ),
     };
 
     ensure_not_cancelled(observer)?;
@@ -488,12 +547,12 @@ async fn analyze_heap_internal(
     // `analyze_heap_capturing_graph`, preserving their byte-identical
     // output.
     let plugin_results = match (registry, &dominator_result) {
-        (Some(registry), Some((obj_graph, dom))) => registry.run_analyzers(obj_graph, Some(dom)),
+        (Some(registry), Ok((obj_graph, dom))) => registry.run_analyzers(obj_graph, Some(dom)),
         _ => Vec::new(),
     };
     ensure_not_cancelled(observer)?;
 
-    let has_graph = dominator_result.is_some();
+    let has_graph = dominator_result.is_ok();
     let response = AnalyzeResponse {
         mode: AnalysisMode::Deep,
         overview: None,
@@ -527,8 +586,8 @@ async fn analyze_heap_internal(
     };
 
     let (object_graph, dominator_tree) = match dominator_result {
-        Some((graph, dom)) => (Some(graph), Some(dom)),
-        None => (None, None),
+        Ok((graph, dom)) => (Some(graph), Some(dom)),
+        Err(_) => (None, None),
     };
 
     ensure_not_cancelled(observer)?;
@@ -628,7 +687,7 @@ pub async fn analyze_heap_with_graph_controlled(
 /// Build an `AnalyzeResponse` from an already-loaded `(ObjectGraph,
 /// DominatorTree)` pair instead of parsing `request.heap_path` from
 /// scratch (M9 Slice 9.C: the CLI's `--snapshot`/auto-discovery seam --
-/// see `docs/design/milestone-9-snapshot-persistence.md` §5's architecture
+/// see `docs/archive/design/milestone-9-snapshot-persistence.md` §5's architecture
 /// diagram, which shows a snapshot-loaded graph feeding directly into this
 /// analysis layer instead of a fresh binary parse).
 ///
@@ -639,8 +698,8 @@ pub async fn analyze_heap_with_graph_controlled(
 /// summary -- is re-derived on load). That scan is a streaming byte pass
 /// over the HPROF file's record tags/lengths, not the expensive part this
 /// seam skips -- the full object-graph parse plus dominator
-/// Lengauer-Tarjan computation [`try_build_dominator`] would otherwise
-/// perform on every invocation.
+/// computation that would otherwise be
+/// performed on every invocation.
 pub async fn analyze_heap_from_graph(
     request: AnalyzeRequest,
     obj_graph: &ObjectGraph,
@@ -654,7 +713,8 @@ pub async fn analyze_heap_from_graph(
         include_strings: false,
         max_objects: request.config.parser.max_objects,
     };
-    let summary = parse_heap(&parse_job)?;
+    let mut summary = parse_heap(&parse_job)?;
+    set_graph_totals(&mut summary, obj_graph, dom);
 
     let (
         graph,
@@ -669,7 +729,7 @@ pub async fn analyze_heap_from_graph(
         top_instances,
         referrer_report,
         provenance,
-    ) = assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, &NoopOperationObserver)?;
+    ) = assemble_graph_backed_analysis(obj_graph, dom, &request, &NoopOperationObserver)?;
 
     let ai = if request.enable_ai || request.config.ai.enabled {
         info!(model = %request.config.ai.model, "generating synthetic AI insights (from cached graph)");
@@ -708,15 +768,25 @@ pub async fn analyze_heap_from_graph(
     })
 }
 
-fn derive_snapshot_summary(heap_path: &str, graph: &ObjectGraph) -> HeapSummary {
+/// The object count and used heap, which only an object graph can give.
+pub(crate) fn set_graph_totals(
+    summary: &mut HeapSummary,
+    graph: &impl Snapshot,
+    dom: &DominatorTree,
+) {
+    summary.total_objects = Some(dom.node_count() as u64);
+    summary.total_size_bytes = Some(graph.total_shallow_size());
+}
+
+fn derive_snapshot_summary(heap_path: &str, graph: &impl Snapshot) -> HeapSummary {
     let mut classes_by_name: HashMap<String, (u64, u64)> = HashMap::new();
     let mut total_size_bytes = 0_u64;
 
-    for object in graph.objects.values() {
-        let shallow_size = u64::from(object.shallow_size);
+    for object in graph.objects() {
+        let shallow_size = object.shallow_size();
         total_size_bytes = total_size_bytes.saturating_add(shallow_size);
         let class_name = graph
-            .class_name(object.class_id)
+            .class_name(object.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         let entry = classes_by_name.entry(class_name).or_insert((0, 0));
@@ -753,8 +823,9 @@ fn derive_snapshot_summary(heap_path: &str, graph: &ObjectGraph) -> HeapSummary 
 
     HeapSummary {
         heap_path: display_name,
-        total_objects: graph.object_count() as u64,
-        total_size_bytes,
+        total_objects: None,
+        total_size_bytes: None,
+        file_size_bytes: None,
         classes,
         generated_at: std::time::SystemTime::now(),
         header: None,
@@ -781,7 +852,8 @@ pub async fn analyze_snapshot_from_graph_controlled(
     let start = Instant::now();
     ensure_not_cancelled(observer)?;
     report_indeterminate_phase(observer, OperationPhase::Analyzing, start);
-    let summary = derive_snapshot_summary(&request.heap_path, obj_graph);
+    let mut summary = derive_snapshot_summary(&request.heap_path, obj_graph);
+    set_graph_totals(&mut summary, obj_graph, dom);
 
     let (
         graph,
@@ -796,7 +868,7 @@ pub async fn analyze_snapshot_from_graph_controlled(
         top_instances,
         referrer_report,
         mut provenance,
-    ) = assemble_graph_backed_analysis(obj_graph, dom, &summary, &request, observer)?;
+    ) = assemble_graph_backed_analysis(obj_graph, dom, &request, observer)?;
 
     ensure_not_cancelled(observer)?;
     let ai = if request.enable_ai || request.config.ai.enabled {
@@ -853,136 +925,108 @@ pub async fn diff_heaps(before_path: &str, after_path: &str) -> CoreResult<HeapD
 pub(crate) async fn diff_heaps_class(before_path: &str, after_path: &str) -> CoreResult<HeapDiff> {
     info!(%before_path, %after_path, "computing heap diff");
 
-    let before_job = HeapParseJob {
-        path: before_path.into(),
-        include_strings: false,
-        max_objects: None,
+    let (before, after) = operation::both(
+        || class_diff_side(before_path),
+        || class_diff_side(after_path),
+    );
+    let (before, after) = (before?, after?);
+
+    let (Some(before), Some(after)) = (before, after) else {
+        // No totals without both graphs. A missing or unreadable file says so
+        // itself.
+        let parse = |path: &str| {
+            parse_heap(&HeapParseJob {
+                path: path.into(),
+                include_strings: false,
+                max_objects: None,
+            })
+        };
+        return Ok(build_heap_diff(parse(before_path)?, parse(after_path)?));
     };
-    let after_job = HeapParseJob {
-        path: after_path.into(),
-        include_strings: false,
-        max_objects: None,
-    };
+    // The note on a file of several heaps is about the second dump.
+    crate::hprof::remember_heaps(&after.heaps);
 
-    let before_summary = parse_heap(&before_job)?;
-    let after_summary = parse_heap(&after_job)?;
-
-    let mut diff = build_heap_diff(before_summary, after_summary);
-
-    let before_graph = try_build_dominator(before_path, false);
-    let after_graph = try_build_dominator(after_path, false);
-    if let (Some((before_graph, before_dom)), Some((after_graph, after_dom))) =
-        (before_graph, after_graph)
-    {
-        diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
-            &before_graph,
-            &before_dom,
-            &after_graph,
-            &after_dom,
-        ));
-    }
-
-    Ok(diff)
+    let classes = crate::diff::class::diff_class_stats(before.classes, after.classes);
+    Ok(HeapDiff {
+        before: before_path.into(),
+        after: after_path.into(),
+        delta_bytes: size_delta(Some(before.bytes), Some(after.bytes)),
+        delta_objects: object_delta(Some(before.objects), Some(after.objects)),
+        changed_classes: Some(classes.changed),
+        changed_class_total: Some(classes.changed_total),
+        class_diff: Some(classes.deltas),
+        class_diff_total: Some(classes.deltas_total),
+        object_diff: None,
+    })
 }
 
-/// Kick off leak detection without the rest of the analysis pipeline.
-///
-/// Attempts graph-backed analysis via HPROF object graph + dominator tree first,
-/// falling back to heuristic leak detection when HPROF parsing fails.
+/// One dump of a class diff.
+struct ClassDiffSide {
+    objects: u64,
+    bytes: u64,
+    heaps: crate::hprof::Heaps,
+    classes: crate::diff::class::ClassStats,
+}
+
+/// `None` if no object graph could be built. No dominator tree is needed.
+fn class_diff_side(heap_path: &str) -> CoreResult<Option<ClassDiffSide>> {
+    let Ok(graph) = try_build_graph_controlled(heap_path, false, &NoopOperationObserver)? else {
+        return Ok(None);
+    };
+    let _stages = operation::stages(crate::diff::class::CLASS_STATS_STAGES);
+    Ok(Some(ClassDiffSide {
+        objects: graph.object_count() as u64,
+        bytes: graph.total_shallow_size(),
+        heaps: graph.heaps.clone(),
+        classes: crate::diff::class::ClassStats::of(&graph),
+    }))
+}
+
+/// Kick off leak detection without the rest of the analysis pipeline. A dump
+/// with no object graph is an error: an empty list would read as "no leaks".
 pub async fn detect_leaks(
     heap_path: &str,
     options: LeakDetectionOptions,
 ) -> CoreResult<Vec<LeakInsight>> {
-    info!(%heap_path, ?options, "detecting leaks");
-
-    // Try graph-backed path first
-    if let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) {
-        info!(%heap_path, "graph-backed leak detection succeeded");
-        let graph_leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        if !graph_leaks.is_empty() {
-            return Ok(graph_leaks);
-        }
-        // Graph produced no leaks (e.g. filters eliminated everything) — fall through to heuristic
-        info!(%heap_path, "graph-backed path returned no leaks after filtering; falling back to heuristic");
-    } else {
-        info!(%heap_path, "graph-backed path unavailable; using heuristic leak detection");
-    }
-
-    // Heuristic fallback
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
-    };
-    let summary = parse_heap(&parse_job)?;
-    Ok(synthesize_leaks(&summary, &options))
+    Ok(detect_leaks_with_graph(heap_path, options, false).await?.0)
 }
 
-/// Graph-backed leak detection from an already-loaded `(ObjectGraph,
-/// DominatorTree)` pair (M9 Slice 9.C), mirroring [`detect_leaks`]'s
-/// graph-backed-then-heuristic-fallback shape without repeating the
-/// (now-skipped) [`try_build_dominator`] parse.
+/// Leak detection on an already loaded graph (snapshot cache).
 pub fn detect_leaks_from_graph(
-    heap_path: &str,
-    obj_graph: &ObjectGraph,
+    obj_graph: &impl Snapshot,
     dom: &DominatorTree,
     options: &LeakDetectionOptions,
-) -> CoreResult<Vec<LeakInsight>> {
-    info!(%heap_path, ?options, "detecting leaks from cached snapshot graph");
-
-    let graph_leaks = graph_backed_leaks(dom, obj_graph, options);
-    if !graph_leaks.is_empty() {
-        return Ok(graph_leaks);
-    }
-
-    info!(%heap_path, "graph-backed path (from cached snapshot) returned no leaks after filtering; falling back to heuristic");
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
-    };
-    let summary = parse_heap(&parse_job)?;
-    Ok(synthesize_leaks(&summary, options))
+) -> Vec<LeakInsight> {
+    graph_backed_leaks(dom, obj_graph, options)
 }
 
-/// Like [`detect_leaks`], but also returns the `(ObjectGraph,
-/// DominatorTree)` pair when graph-backed detection succeeded, so callers
-/// (the CLI's write-through snapshot cache, M9 Slice 9.C) can populate a
-/// snapshot cache entry from the same parse pass instead of re-parsing.
-/// `None` in the second element means detection fell back to the
-/// heuristic (summary-only) path -- nothing to cache. The returned leak
-/// list is byte-identical to what [`detect_leaks`] would return for the
-/// same inputs.
+/// Like [`detect_leaks`], but also returns the graph so the CLI can cache it.
 pub async fn detect_leaks_with_graph(
     heap_path: &str,
     options: LeakDetectionOptions,
-) -> CoreResult<(Vec<LeakInsight>, Option<(ObjectGraph, DominatorTree)>)> {
-    info!(%heap_path, ?options, "detecting leaks (graph-capturing)");
+    keep_unreachable: bool,
+) -> CoreResult<(Vec<LeakInsight>, (ObjectGraph, DominatorTree))> {
+    info!(%heap_path, ?options, "detecting leaks");
 
-    if let Some((obj_graph, dom)) = try_build_dominator(heap_path, false) {
-        info!(%heap_path, "graph-backed leak detection succeeded");
-        let graph_leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        if !graph_leaks.is_empty() {
-            return Ok((graph_leaks, Some((obj_graph, dom))));
-        }
-        info!(%heap_path, "graph-backed path returned no leaks after filtering; falling back to heuristic");
-        let parse_job = HeapParseJob {
+    let built = try_build_dominator_controlled(
+        heap_path,
+        keep_unreachable,
+        &NoopOperationObserver,
+        Instant::now(),
+    )?;
+    let Ok((obj_graph, dom)) = built else {
+        // A missing or unreadable file says so itself.
+        parse_heap(&HeapParseJob {
             path: heap_path.into(),
             include_strings: false,
             max_objects: None,
-        };
-        let summary = parse_heap(&parse_job)?;
-        return Ok((synthesize_leaks(&summary, &options), Some((obj_graph, dom))));
-    }
-
-    info!(%heap_path, "graph-backed path unavailable; using heuristic leak detection");
-    let parse_job = HeapParseJob {
-        path: heap_path.into(),
-        include_strings: false,
-        max_objects: None,
+        })?;
+        return Err(CoreError::Unsupported(format!(
+            "leak suspects are not available: no object graph could be built for '{heap_path}'"
+        )));
     };
-    let summary = parse_heap(&parse_job)?;
-    Ok((synthesize_leaks(&summary, &options), None))
+    let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
+    Ok((leaks, (obj_graph, dom)))
 }
 
 impl From<&AnalysisConfig> for LeakDetectionOptions {
@@ -996,6 +1040,17 @@ impl From<&AnalysisConfig> for LeakDetectionOptions {
 }
 
 impl AnalyzeResponse {
+    /// An error when the dump gave no object graph: without one an empty
+    /// `leaks` list means "unknown", not "none".
+    pub fn require_leak_suspects(&self) -> CoreResult<()> {
+        if self.histogram.is_some() {
+            return Ok(());
+        }
+        Err(CoreError::Unsupported(
+            "leak suspects are not available: no object graph could be built for this dump".into(),
+        ))
+    }
+
     pub fn is_successful(&self) -> bool {
         !self.leaks.is_empty()
     }
@@ -1018,51 +1073,73 @@ impl LeakDetectionOptions {
     }
 }
 
-/// Attempt to parse the HPROF file into an object graph and build a dominator tree.
-/// Returns None if parsing fails (graceful fallback to heuristic path).
-pub(crate) fn try_build_dominator(
-    heap_path: &str,
-    retain_field_data: bool,
-) -> Option<(ObjectGraph, DominatorTree)> {
-    try_build_dominator_controlled(
-        heap_path,
-        retain_field_data,
-        &NoopOperationObserver,
-        Instant::now(),
-    )
-    .expect("the no-op observer cannot cancel graph construction")
+/// The object graph and dominator tree alone, for what needs no analysis
+/// report. A dump with no object graph is an error.
+pub async fn load_graph_and_dominator(heap_path: &str) -> CoreResult<(ObjectGraph, DominatorTree)> {
+    let built =
+        try_build_dominator_controlled(heap_path, false, &NoopOperationObserver, Instant::now())?;
+    let Ok(built) = built else {
+        // A missing or unreadable file says so itself.
+        parse_heap(&HeapParseJob {
+            path: heap_path.into(),
+            include_strings: false,
+            max_objects: None,
+        })?;
+        return Err(CoreError::Unsupported(format!(
+            "no object graph could be built for '{heap_path}'"
+        )));
+    };
+    Ok(built)
 }
 
 fn try_build_dominator_controlled(
     heap_path: &str,
-    retain_field_data: bool,
+    keep_unreachable: bool,
     observer: &dyn OperationObserver,
     started: Instant,
-) -> CoreResult<Option<(ObjectGraph, DominatorTree)>> {
+) -> CoreResult<Result<(ObjectGraph, DominatorTree), String>> {
+    let graph = match try_build_graph_controlled(heap_path, keep_unreachable, observer)? {
+        Ok(graph) => graph,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    ensure_not_cancelled(observer)?;
+    report_indeterminate_phase(observer, OperationPhase::BuildingGraph, started);
+    ensure_not_cancelled(observer)?;
+    report_indeterminate_phase(observer, OperationPhase::ComputingDominators, started);
+    let dom = build_dominator_tree_controlled(&graph, observer)?;
+    if dom.node_count() == 0 {
+        return Ok(Err(NO_OBJECTS.to_string()));
+    }
+    ensure_not_cancelled(observer)?;
+    Ok(Ok((graph, dom)))
+}
+
+const NO_OBJECTS: &str = "the dump holds no objects";
+
+/// The object graph, or why there is none.
+fn try_build_graph_controlled(
+    heap_path: &str,
+    keep_unreachable: bool,
+    observer: &dyn OperationObserver,
+) -> CoreResult<Result<ObjectGraph, String>> {
     match parse_hprof_file_with_options_controlled(
         heap_path,
-        ParseOptions { retain_field_data },
+        ParseOptions {
+            keep_unreachable,
+            ..Default::default()
+        },
         observer,
     ) {
-        Ok(graph) => {
-            if graph.objects.is_empty() {
-                return Ok(None);
-            }
-            ensure_not_cancelled(observer)?;
-            report_indeterminate_phase(observer, OperationPhase::BuildingGraph, started);
-            ensure_not_cancelled(observer)?;
-            report_indeterminate_phase(observer, OperationPhase::ComputingDominators, started);
-            let dom = build_dominator_tree_controlled(&graph, observer)?;
-            if dom.node_count() == 0 {
-                return Ok(None);
-            }
-            ensure_not_cancelled(observer)?;
-            Ok(Some((graph, dom)))
-        }
-        Err(CoreError::OperationCancelled) => Err(CoreError::OperationCancelled),
+        Ok(graph) if graph.object_count() == 0 => Ok(Err(NO_OBJECTS.to_string())),
+        Ok(graph) => Ok(Ok(graph)),
+        Err(
+            e @ (CoreError::OperationCancelled
+            | CoreError::NoSuchHeap { .. }
+            | CoreError::ConfigError { .. }),
+        ) => Err(e),
         Err(e) => {
-            info!(error = %e, "HPROF object graph parsing failed; falling back to heuristic analysis");
-            Ok(None)
+            info!(error = %e, "HPROF object graph parsing failed");
+            Ok(Err(e.to_string()))
         }
     }
 }
@@ -1093,69 +1170,99 @@ fn report_indeterminate_phase(
 /// Produce leak insights from the dominator tree's top retained objects.
 fn graph_backed_leaks(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     options: &LeakDetectionOptions,
 ) -> Vec<LeakInsight> {
-    build_leak_suspects(dom, graph, options)
-        .into_iter()
-        .map(|suspect| leak_insight_from_suspect(&suspect))
-        .collect()
+    let (suspects, total) = build_leak_suspects(dom, graph, options);
+    let mut leaks: Vec<LeakInsight> = suspects.iter().map(leak_insight_from_suspect).collect();
+    for leak in &mut leaks {
+        leak.suspects_total = Some(total);
+    }
+    number_repeated_ids(&mut leaks);
+    leaks
+}
+
+/// The first record of a class keeps the plain id, which does not change from
+/// one dump to the next, so a policy can name it. Later ones add `-2`, `-3`.
+fn number_repeated_ids(leaks: &mut [LeakInsight]) {
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    for leak in leaks {
+        let count = seen.entry(leak.id.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            leak.id = format!("{}-{count}", leak.id);
+        }
+    }
 }
 
 fn build_leak_suspects(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     options: &LeakDetectionOptions,
-) -> Vec<LeakSuspect> {
-    let mut suspects = Vec::new();
+) -> (Vec<LeakSuspect>, u64) {
+    let ids = graph.object_ids().0;
+    let retained = dom.retained_sizes_by_number();
+    let mut total = 0;
+    // Only the key of each object that passes is kept, and of those the best
+    // ten: a low severity lets millions through.
+    let ranked = retained
+        .iter()
+        .enumerate()
+        .filter_map(|(number, &retained_size)| {
+            // Severity first: it rules out most objects.
+            if severity_from_size(retained_size) < options.min_severity {
+                return None;
+            }
+            let obj_id = ids[number];
+            // All by number: building an object reads its columns back.
+            let class_id = graph.class_of(number as u32);
+            let class_name = graph.class_name(class_id).unwrap_or("<unknown>");
+            if !matches_package_filters(class_name, &options.package_filters) {
+                return None;
+            }
 
-    for (&obj_id, obj) in &graph.objects {
-        let class_name = graph
-            .class_name(obj.class_id)
-            .unwrap_or("<unknown>")
-            .to_string();
-        if !matches_package_filters(&class_name, &options.package_filters) {
-            continue;
-        }
+            let leak_kind = infer_kind_from_class_name(class_name);
+            if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
+                return None;
+            }
 
-        let leak_kind = infer_kind_from_class_name(&class_name);
-        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
-            continue;
-        }
-
-        let retained_size = dom.retained_size(obj_id);
-        let shallow_size = u64::from(obj.shallow_size);
-        let ratio = retained_size as f64 / shallow_size.max(1) as f64;
-        let severity = severity_from_size(retained_size);
-        if severity < options.min_severity {
-            continue;
-        }
-
-        let dominated_count = dominated_subtree_count(dom, obj_id);
-        let score = retained_size as f64 * (ratio + 1.0_f64).log2();
-
-        suspects.push(LeakSuspect {
-            object_id: obj_id,
-            class_name,
-            shallow_size,
-            retained_size,
-            ratio,
-            is_accumulation_point: ratio > options.accumulation_threshold && dominated_count > 1,
-            dominated_count,
-            reference_chain: build_reference_chain(dom, graph, obj_id),
-            score,
+            total += 1;
+            let shallow_size = graph.shallow_size(number as u32);
+            let ratio = retained_size as f64 / shallow_size.max(1) as f64;
+            let score = retained_size as f64 * (ratio + 1.0_f64).log2();
+            // A score is never negative, so its bits are in its order.
+            Some((
+                Reverse(score.to_bits()),
+                Reverse(retained_size),
+                class_name,
+                obj_id,
+            ))
         });
-    }
+    let mut suspects: Vec<LeakSuspect> = smallest(10, ranked)
+        .into_iter()
+        .map(
+            |(Reverse(score), Reverse(retained_size), class_name, obj_id)| {
+                let shallow_size = graph
+                    .object(obj_id)
+                    .expect("the tree numbers these objects")
+                    .shallow_size();
+                LeakSuspect {
+                    object_id: obj_id,
+                    class_name: class_name.to_string(),
+                    shallow_size,
+                    retained_size,
+                    ratio: retained_size as f64 / shallow_size.max(1) as f64,
+                    is_accumulation_point: false,
+                    dominated_count: 0,
+                    reference_chain: build_reference_chain(dom, graph, obj_id),
+                    score: f64::from_bits(score),
+                }
+            },
+        )
+        .collect();
 
-    suspects.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(cmp::Ordering::Equal)
-            .then_with(|| b.retained_size.cmp(&a.retained_size))
-            .then_with(|| a.class_name.cmp(&b.class_name))
-    });
-    suspects.truncate(10);
-    suspects
+    fill_dominated_counts(dom, &mut suspects, options.accumulation_threshold);
+    (suspects, total)
 }
 
 fn leak_insight_from_suspect(suspect: &LeakSuspect) -> LeakInsight {
@@ -1179,7 +1286,9 @@ fn leak_insight_from_suspect(suspect: &LeakSuspect) -> LeakInsight {
         retained_size_bytes: suspect.retained_size,
         shallow_size_bytes: Some(suspect.shallow_size),
         suspect_score: Some(suspect.score),
-        instances: suspect.dominated_count + 1,
+        object_id: Some(suspect.object_id),
+        retained_objects: Some(suspect.dominated_count + 1),
+        suspects_total: None,
         description: format!(
             "{} retains {} bytes with shallow size {} (ratio {:.2}, score {:.2}, {} dominated objects,{}). Chain: {}",
             suspect.class_name,
@@ -1200,30 +1309,37 @@ fn matches_package_filters(class_name: &str, package_filters: &[String]) -> bool
         return true;
     }
 
-    if class_name.contains('.') || class_name.contains('/') {
-        return package_filters
-            .iter()
-            .any(|pkg| class_name.starts_with(pkg));
-    }
-
-    true
+    package_filters
+        .iter()
+        .any(|pkg| class_name.starts_with(&pkg.replace('/', ".")))
 }
 
-fn dominated_subtree_count(dom: &DominatorTree, root_id: ObjectId) -> u64 {
-    let mut count = 0_u64;
-    let mut stack = dom.dominated_by(root_id).to_vec();
+/// Counts only for the reported suspects, smallest first, so that a suspect
+/// reuses the counts of the suspects below it instead of walking them again.
+fn fill_dominated_counts(dom: &DominatorTree, suspects: &mut [LeakSuspect], threshold: f64) {
+    let mut order: Vec<&mut LeakSuspect> = suspects.iter_mut().collect();
+    order.sort_by_key(|suspect| suspect.retained_size);
+    let mut counted: HashMap<ObjectId, u64> = HashMap::new();
 
-    while let Some(obj_id) = stack.pop() {
-        count += 1;
-        stack.extend_from_slice(dom.dominated_by(obj_id));
+    for suspect in order {
+        let mut count = 0_u64;
+        let mut stack = dom.dominated_by(suspect.object_id).collect::<Vec<_>>();
+        while let Some(obj_id) = stack.pop() {
+            count += 1;
+            match counted.get(&obj_id) {
+                Some(below) => count += below,
+                None => stack.extend(dom.dominated_by(obj_id)),
+            }
+        }
+        counted.insert(suspect.object_id, count);
+        suspect.dominated_count = count;
+        suspect.is_accumulation_point = suspect.ratio > threshold && count > 1;
     }
-
-    count
 }
 
 fn build_reference_chain(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     obj_id: ObjectId,
 ) -> Vec<String> {
     let mut chain = vec![class_name_for_object(graph, obj_id)];
@@ -1247,210 +1363,20 @@ fn build_reference_chain(
     chain
 }
 
-fn class_name_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> String {
+fn class_name_for_object(graph: &impl Snapshot, obj_id: ObjectId) -> String {
     graph
-        .objects
-        .get(&obj_id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(obj_id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .unwrap_or("<unknown>")
         .to_string()
 }
 
-fn synthesize_leaks(summary: &HeapSummary, options: &LeakDetectionOptions) -> Vec<LeakInsight> {
-    if summary.total_size_bytes == 0 {
-        return Vec::new();
-    }
-
-    let mut leaks = synthesize_from_class_stats(summary, options);
-    if leaks.is_empty() {
-        leaks = synthesize_synthetic_leaks(summary, options);
-    }
-    leaks
-}
-
-fn synthesize_from_class_stats(
-    summary: &HeapSummary,
-    options: &LeakDetectionOptions,
-) -> Vec<LeakInsight> {
-    let ranked = ranked_class_stats(summary);
-    if ranked.is_empty() {
-        return Vec::new();
-    }
-
-    let mut leaks = Vec::new();
-    for class in &ranked {
-        if class.total_size_bytes == 0 {
-            continue;
-        }
-
-        if !options.package_filters.is_empty()
-            && class.name.contains('.')
-            && !options
-                .package_filters
-                .iter()
-                .any(|pkg| class.name.starts_with(pkg))
-        {
-            continue;
-        }
-
-        let leak_kind = infer_kind_from_class_name(&class.name);
-        if !options.leak_types.is_empty() && !options.leak_types.contains(&leak_kind) {
-            continue;
-        }
-
-        let severity = severity_from_size(class.total_size_bytes);
-        if severity < options.min_severity {
-            continue;
-        }
-
-        leaks.push(build_class_leak(summary, class, leak_kind, severity));
-
-        if options.leak_types.is_empty() && leaks.len() >= 3 {
-            break;
-        }
-    }
-
-    if leaks.is_empty() && !options.leak_types.is_empty() {
-        for (idx, leak_kind) in options.leak_types.iter().enumerate() {
-            if let Some(class) = ranked.get(idx % ranked.len()) {
-                let severity = severity_from_size(class.total_size_bytes);
-                if severity < options.min_severity {
-                    continue;
-                }
-                leaks.push(build_class_leak(summary, class, *leak_kind, severity));
-            }
-        }
-    }
-
-    leaks
-}
-
-fn synthesize_synthetic_leaks(
-    summary: &HeapSummary,
-    options: &LeakDetectionOptions,
-) -> Vec<LeakInsight> {
-    let severity = cmp::max(
-        severity_from_size(summary.total_size_bytes),
-        severity_from_records(summary),
-    );
-
-    if severity < options.min_severity {
-        return Vec::new();
-    }
-
-    let retained_size_bytes = summary.total_size_bytes / 2;
-    let instances = cmp::max(summary.total_objects, 1);
-    let description = build_description(summary);
-    let leak_types = if options.leak_types.is_empty() {
-        vec![infer_leak_kind(summary)]
-    } else {
-        options.leak_types.clone()
-    };
-
-    leak_types
-        .into_iter()
-        .enumerate()
-        .map(|(idx, leak_kind)| {
-            let package_hint = package_hint_for(&options.package_filters, idx);
-            let class_name = build_class_name(package_hint, leak_kind, idx);
-            let leak_id = make_leak_id(&class_name, leak_kind);
-            LeakInsight {
-                id: leak_id,
-                class_name,
-                leak_kind,
-                severity,
-                retained_size_bytes,
-                shallow_size_bytes: None,
-                suspect_score: None,
-                instances,
-                description: description.clone(),
-                provenance: synthetic_leak_provenance(),
-            }
-        })
-        .collect()
-}
-
-fn build_class_name(package_hint: Option<&str>, leak_kind: LeakKind, ordinal: usize) -> String {
-    let suffix = format!("{leak_kind:?}");
-    if let Some(pkg) = package_hint {
-        if ordinal == 0 {
-            format!("{pkg}.{suffix}LeakCandidate")
-        } else {
-            format!("{pkg}.{suffix}LeakCandidate{}", ordinal + 1)
-        }
-    } else if ordinal == 0 {
-        format!("com.example.{suffix}Leak")
-    } else {
-        format!("com.example.{suffix}Leak{}", ordinal + 1)
-    }
-}
-
-fn ranked_class_stats(summary: &HeapSummary) -> Vec<&ClassStat> {
-    let mut classes: Vec<&ClassStat> = summary.classes.iter().collect();
-    classes.sort_by_key(|b| std::cmp::Reverse(b.total_size_bytes));
-    classes
-}
-
-fn build_class_leak(
-    summary: &HeapSummary,
-    class: &ClassStat,
-    leak_kind: LeakKind,
-    severity: LeakSeverity,
-) -> LeakInsight {
-    let class_name = class.name.clone();
-    let leak_id = make_leak_id(&class_name, leak_kind);
-    LeakInsight {
-        id: leak_id,
-        class_name,
-        leak_kind,
-        severity,
-        retained_size_bytes: class.total_size_bytes,
-        shallow_size_bytes: None,
-        suspect_score: None,
-        instances: cmp::max(class.instances, 1),
-        description: describe_class_leak(summary, class),
-        provenance: Vec::new(),
-    }
-}
-
-/// Provenance for the analysis response when analysis is entirely heuristic.
-fn heuristic_provenance() -> Vec<ProvenanceMarker> {
+/// Provenance for the analysis response of a dump with no object graph.
+fn no_graph_provenance(reason: &str) -> Vec<ProvenanceMarker> {
     vec![ProvenanceMarker::new(
         ProvenanceKind::Partial,
-        "Graph metrics are summary-level preview data; full dominator-based heap analysis is not yet implemented.",
+        format!("No object graph could be built for this dump ({reason}): leak suspects, dominators and retained sizes are not available."),
     )]
-}
-
-/// Provenance when graph was available but leak filters produced no results,
-/// so heuristic leaks were used as fallback.
-fn fallback_provenance() -> Vec<ProvenanceMarker> {
-    vec![ProvenanceMarker::new(
-        ProvenanceKind::Fallback,
-        "Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection.",
-    )]
-}
-
-/// Provenance attached to every leak produced by the synthetic-fallback path.
-fn synthetic_leak_provenance() -> Vec<ProvenanceMarker> {
-    vec![
-        ProvenanceMarker::new(
-            ProvenanceKind::Synthetic,
-            "Leak candidate was synthesized from aggregate heap summary data.",
-        ),
-        ProvenanceMarker::new(
-            ProvenanceKind::Fallback,
-            "No class-level leak candidates were available; summary-derived fallback was used.",
-        ),
-    ]
-}
-
-fn package_hint_for(packages: &[String], ordinal: usize) -> Option<&str> {
-    if packages.is_empty() {
-        None
-    } else {
-        let index = ordinal % packages.len();
-        Some(packages[index].as_str())
-    }
 }
 
 fn make_leak_id(class_name: &str, kind: LeakKind) -> String {
@@ -1485,28 +1411,6 @@ fn infer_kind_from_class_name(name: &str) -> LeakKind {
     }
 }
 
-fn describe_class_leak(summary: &HeapSummary, class: &ClassStat) -> String {
-    let heap_gb = summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let retained_mb = class.total_size_bytes as f64 / (1024.0 * 1024.0);
-    let mut parts = vec![format!(
-        "{} retains {:.2} MB (~{:.1}% of {:.2} GB heap) across {} instances",
-        class.name,
-        retained_mb,
-        class.percentage,
-        heap_gb,
-        cmp::max(class.instances, 1)
-    )];
-
-    if let Some(record) = summary.record_stats.first() {
-        parts.push(format!(
-            "Dominant record: {} (tag 0x{:02X})",
-            record.name, record.tag
-        ));
-    }
-
-    parts.join(" | ")
-}
-
 fn severity_from_size(bytes: u64) -> LeakSeverity {
     const GB: u64 = 1024 * 1024 * 1024;
     match bytes {
@@ -1517,133 +1421,26 @@ fn severity_from_size(bytes: u64) -> LeakSeverity {
     }
 }
 
-fn infer_leak_kind(summary: &HeapSummary) -> LeakKind {
-    if let Some(header) = &summary.header {
-        if header.format.contains("profile") {
-            return LeakKind::Thread;
-        }
-    }
-    if let Some(stat) = summary.record_stats.first() {
-        return match stat.tag {
-            0x21 | 0x22 => LeakKind::Collection,
-            0x23 => LeakKind::HttpResponse,
-            0x2C => LeakKind::ClassLoader,
-            0x0D | 0x0E => LeakKind::Cache,
-            _ => LeakKind::Cache,
-        };
-    }
-    LeakKind::Cache
-}
-
-fn build_description(summary: &HeapSummary) -> String {
-    let mut details = vec![format!(
-        "Heap file size: {:.2} GB",
-        summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-    )];
-
-    if let Some(header) = &summary.header {
-        details.push(format!(
-            "HPROF format `{}` (id size {} bytes)",
-            header.format.trim(),
-            header.identifier_size
-        ));
-    }
-
-    if let Some(record) = summary.record_stats.first() {
-        details.push(format!(
-            "Dominant record: {} (tag 0x{:02X}, {} entries, {:.2} MB)",
-            record.name,
-            record.tag,
-            record.count,
-            record.bytes as f64 / (1024.0 * 1024.0)
-        ));
-    }
-
-    details.join(" | ")
-}
-
-fn severity_from_records(summary: &HeapSummary) -> LeakSeverity {
-    summary
-        .record_stats
-        .first()
-        .map(|record| severity_from_size(record.bytes))
-        .unwrap_or(LeakSeverity::Low)
-}
-
 fn build_heap_diff(before: HeapSummary, after: HeapSummary) -> HeapDiff {
-    let changed_classes = collect_changed_classes(&before, &after);
     HeapDiff {
         before: before.heap_path,
         after: after.heap_path,
-        delta_bytes: after.total_size_bytes as i64 - before.total_size_bytes as i64,
-        delta_objects: after.total_objects as i64 - before.total_objects as i64,
-        changed_classes,
+        delta_bytes: size_delta(before.total_size_bytes, after.total_size_bytes),
+        delta_objects: object_delta(before.total_objects, after.total_objects),
+        changed_classes: None,
+        changed_class_total: None,
+        class_diff_total: None,
         class_diff: None,
         object_diff: None,
     }
 }
 
-fn collect_changed_classes(before: &HeapSummary, after: &HeapSummary) -> Vec<ClassDelta> {
-    if !before.classes.is_empty() || !after.classes.is_empty() {
-        return diff_named_totals(
-            before
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-            after
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-        );
-    }
-
-    diff_named_totals(
-        before
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-        after
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-    )
+pub(crate) fn size_delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
+    Some(after? as i64 - before? as i64)
 }
 
-fn diff_named_totals<I, J>(before: I, after: J) -> Vec<ClassDelta>
-where
-    I: IntoIterator<Item = (String, u64)>,
-    J: IntoIterator<Item = (String, u64)>,
-{
-    let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
-
-    for (name, bytes) in before {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(bytes);
-    }
-
-    for (name, bytes) in after {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.1 = entry.1.saturating_add(bytes);
-    }
-
-    let mut changed: Vec<ClassDelta> = deltas
-        .into_iter()
-        .filter(|(_, (before_bytes, after_bytes))| before_bytes != after_bytes)
-        .map(|(name, (before_bytes, after_bytes))| ClassDelta {
-            name,
-            before_bytes,
-            after_bytes,
-        })
-        .collect();
-
-    changed.sort_by(|a, b| {
-        let delta_a = (a.after_bytes as i64 - a.before_bytes as i64).abs();
-        let delta_b = (b.after_bytes as i64 - b.before_bytes as i64).abs();
-        delta_b.cmp(&delta_a).then_with(|| a.name.cmp(&b.name))
-    });
-
-    changed.truncate(10);
-    changed
+pub(crate) fn object_delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
+    Some(after? as i64 - before? as i64)
 }
 
 // Additional helper methods live closer to their call sites for clarity.
@@ -1658,6 +1455,33 @@ mod tests {
         Mutex,
     };
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn sections_that_read_values_say_not_available_without_the_dump() {
+        let mut graph = ObjectGraph::new(8);
+        let gone = std::env::temp_dir().join("mnemosyne-no-such-dump.hprof");
+        graph.objects.values = crate::hprof::values::Values::file(&gone, None, 1);
+        let dominator = crate::graph::build_dominator_tree(&graph);
+        let request = AnalyzeRequest {
+            enable_threads: true,
+            enable_strings: true,
+            enable_collections: true,
+            enable_duplicate_arrays: true,
+            ..AnalyzeRequest::default()
+        };
+
+        let (_, _, _, _, threads, _, collections, strings, arrays, _, _, notes) =
+            assemble_graph_backed_analysis(&graph, &dominator, &request, &NoopOperationObserver)
+                .unwrap();
+
+        assert!(threads.is_none() && strings.is_none());
+        assert!(collections.is_none() && arrays.is_none());
+        assert!(notes[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains(DUMP_UNAVAILABLE));
+    }
 
     #[derive(Default)]
     struct RecordingOperationObserver {
@@ -1702,8 +1526,9 @@ mod tests {
     fn summary_with_size(bytes: u64) -> HeapSummary {
         HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: bytes,
+            total_objects: Some(10),
+            total_size_bytes: Some(bytes),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::UNIX_EPOCH,
             header: None,
@@ -1726,22 +1551,14 @@ mod tests {
     ) -> HeapSummary {
         HeapSummary {
             heap_path: path.into(),
-            total_objects,
-            total_size_bytes,
+            total_objects: Some(total_objects),
+            total_size_bytes: Some(total_size_bytes),
+            file_size_bytes: None,
             classes,
             generated_at: SystemTime::UNIX_EPOCH,
             header: None,
             total_records: record_stats.len() as u64,
             record_stats,
-        }
-    }
-
-    fn class_stat(name: &str, instances: u64, bytes: u64, percentage: f32) -> ClassStat {
-        ClassStat {
-            name: name.into(),
-            instances,
-            total_size_bytes: bytes,
-            percentage,
         }
     }
 
@@ -1807,7 +1624,7 @@ mod tests {
             normalized_analysis_bytes(&response),
             normalized_analysis_bytes(&response_with_graph)
         );
-        assert!(!graph.objects.is_empty());
+        assert!(graph.object_count() > 0);
         assert!(dom.node_count() > 0);
         assert_eq!(response_with_graph.graph.node_count, dom.node_count());
     }
@@ -1836,7 +1653,11 @@ mod tests {
 
         assert_eq!(response.mode, AnalysisMode::Deep);
         assert_eq!(response.summary.heap_path, "fixture.hprof");
-        assert_eq!(response.summary.total_objects, graph.object_count() as u64);
+        // One count: what the overview says is what the dominator tree holds.
+        assert_eq!(
+            response.summary.total_objects,
+            Some(response.graph.node_count as u64)
+        );
         assert!(response.histogram.is_some());
         assert!(response.classloader_report.is_some());
         assert!(response.top_instances.is_some());
@@ -1966,7 +1787,7 @@ mod tests {
 
     #[tokio::test]
     async fn analyze_heap_back_compat_byte_identical() {
-        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":6,"total_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com/example/BigCache","class_name":"com/example/BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":4,"shallow_size":4},{"name":"java/lang/Object","class_name":"java/lang/Object","object_id":"0x00002000","dominates":0,"immediate_dominator":"com/example/BigCache"}]},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com/example/BigCache","instance_count":1,"shallow_size":4,"retained_size":4},{"key":"java/lang/Object","instance_count":1,"shallow_size":0,"retained_size":0}],"total_instances":2,"total_shallow_size":4},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]},"provenance":[{"kind":"FALLBACK","detail":"Graph-backed dominator analysis was available but leak filters produced no results; heuristic fallback was used for leak detection."}]}"#;
+        const EXPECTED: &str = r#"{"summary":{"heap_path":"<fixture>","total_objects":2,"total_size_bytes":24,"file_size_bytes":314,"classes":[],"generated_at":{"secs_since_epoch":0,"nanos_since_epoch":0},"header":{"format":"JAVA PROFILE 1.0.2","identifier_size":4,"timestamp_millis":0},"total_records":6,"record_stats":[{"tag":12,"name":"HEAP_DUMP","count":1,"bytes":142},{"tag":1,"name":"STRING_IN_UTF8","count":3,"bytes":55},{"tag":2,"name":"LOAD_CLASS","count":2,"bytes":32}]},"leaks":[],"recommendations":["Graph-backed analysis complete. Retained sizes are computed from dominator tree."],"elapsed":{"secs":0,"nanos":0},"graph":{"node_count":2,"edge_count":1,"dominators":[{"name":"com.example.BigCache","class_name":"com.example.BigCache","object_id":"0x00001000","dominates":1,"immediate_dominator":null,"retained_size":24,"shallow_size":16}],"dominator_root_count":1},"ai":null,"histogram":{"group_by":"class","entries":[{"key":"com.example.BigCache","instance_count":1,"shallow_size":16,"retained_size":24},{"key":"java.lang.Object","instance_count":1,"shallow_size":8,"retained_size":8}],"total_instances":2,"total_shallow_size":24},"unreachable":{"total_count":0,"total_shallow_size":0,"by_class":[]}}"#;
 
         let fixture = write_graph_fixture_file();
         let request = request_for_fixture(fixture.path().to_str().unwrap());
@@ -2018,165 +1839,15 @@ mod tests {
     }
 
     #[test]
-    fn filters_out_leaks_below_min_severity() {
-        let summary = summary_with_size(512 * 1024 * 1024); // ~0.5 GB => Low severity.
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::High,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(leaks.is_empty());
-    }
-
-    #[test]
-    fn emits_one_entry_per_requested_kind() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024); // > 8 GB => Critical severity.
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.example".into()],
-            leak_types: vec![LeakKind::Cache, LeakKind::Thread],
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(2, leaks.len());
-        let kinds: Vec<LeakKind> = leaks.iter().map(|leak| leak.leak_kind).collect();
-        assert_eq!(kinds, vec![LeakKind::Cache, LeakKind::Thread]);
-        assert!(leaks.iter().all(|leak| leak.severity >= LeakSeverity::Low));
-    }
-
-    #[test]
-    fn cycles_package_hints_across_multiple_entries() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.one".into(), "org.two".into()],
-            leak_types: vec![LeakKind::Cache, LeakKind::Thread, LeakKind::Listener],
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(3, leaks.len());
-        assert!(leaks[0].class_name.starts_with("com.one."));
-        assert!(leaks[1].class_name.starts_with("org.two."));
-        assert!(leaks[2].class_name.starts_with("com.one."));
-    }
-
-    #[test]
-    fn synthetic_leaks_carry_provenance_markers() {
-        let summary = summary_with_size(9 * 1024 * 1024 * 1024);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_synthetic_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert!(
-            leaks[0]
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Synthetic),
-            "synthetic leak must be labeled Synthetic"
-        );
-        assert!(
-            leaks[0]
-                .provenance
-                .iter()
-                .any(|m| m.kind == ProvenanceKind::Fallback),
-            "synthetic leak must be labeled Fallback"
-        );
-    }
-
-    #[test]
-    fn class_stat_leaks_have_empty_provenance() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![class_stat("com.example.Cache", 5_000, 1_000_000_000, 25.0)],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert!(
-            leaks[0].provenance.is_empty(),
-            "class-stat leaks must have empty provenance"
-        );
-    }
-
-    #[test]
-    fn heuristic_provenance_is_partial_preview() {
-        let markers = heuristic_provenance();
+    fn no_graph_provenance_is_partial() {
+        let markers = no_graph_provenance("reason");
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].kind, ProvenanceKind::Partial);
         assert!(markers[0]
             .detail
             .as_deref()
             .unwrap_or_default()
-            .contains("preview"));
-    }
-
-    #[test]
-    fn class_stats_drive_leaks() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![
-                class_stat("com.example.UserSessionCache", 5_000, 1_000_000_000, 25.0),
-                class_stat("java.lang.String[]", 2_000, 512_000_000, 12.0),
-            ],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: Vec::new(),
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert!(!leaks.is_empty());
-        assert_eq!("com.example.UserSessionCache", leaks[0].class_name);
-        assert_eq!(LeakKind::Cache, leaks[0].leak_kind);
-        assert!(leaks[0].description.contains("retains"));
-    }
-
-    #[test]
-    fn respects_package_filters_for_real_classes() {
-        let summary = summary_with_classes(
-            "heap.hprof",
-            4 * 1024 * 1024 * 1024,
-            10_000,
-            vec![
-                class_stat("com.example.UserSessionCache", 5_000, 1_000_000_000, 25.0),
-                class_stat("org.demo.Listener", 3_000, 700_000_000, 18.0),
-            ],
-            Vec::new(),
-        );
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["org.demo".into()],
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
-
-        let leaks = synthesize_leaks(&summary, &options);
-        assert_eq!(1, leaks.len());
-        assert_eq!("org.demo.Listener", leaks[0].class_name);
+            .contains("not available"));
     }
 
     #[test]
@@ -2216,46 +1887,10 @@ mod tests {
         );
 
         let diff = build_heap_diff(before, after);
-        assert_eq!(600, diff.delta_bytes);
-        assert_eq!(20, diff.delta_objects);
-        assert_eq!(2, diff.changed_classes.len());
-        assert_eq!("com.example.Cache", diff.changed_classes[0].name);
-        assert_eq!(800, diff.changed_classes[0].after_bytes);
-    }
-
-    #[test]
-    fn heap_diff_falls_back_to_record_stats() {
-        let before = summary_with_classes(
-            "before.hprof",
-            500,
-            5,
-            Vec::new(),
-            vec![RecordStat {
-                tag: 0x21,
-                name: "INSTANCE_DUMP".into(),
-                count: 1,
-                bytes: 200,
-            }],
-        );
-
-        let after = summary_with_classes(
-            "after.hprof",
-            250,
-            15,
-            Vec::new(),
-            vec![RecordStat {
-                tag: 0x21,
-                name: "INSTANCE_DUMP".into(),
-                count: 1,
-                bytes: 50,
-            }],
-        );
-
-        let diff = build_heap_diff(before, after);
-        assert_eq!(-250, diff.delta_bytes);
-        assert_eq!(10, diff.delta_objects);
-        assert_eq!(1, diff.changed_classes.len());
-        assert_eq!(50, diff.changed_classes[0].after_bytes);
+        assert_eq!(Some(600), diff.delta_bytes);
+        assert_eq!(Some(20), diff.delta_objects);
+        // Summaries say nothing about classes; only object graphs do.
+        assert!(diff.changed_classes.is_none());
     }
 
     // -- graph-backed leak tests -------------------------------------------
@@ -2264,7 +1899,7 @@ mod tests {
     use crate::hprof::{GcRoot, GcRootType, HeapObject, ObjectGraph, ObjectKind};
 
     /// Helper: build a programmatic ObjectGraph from a compact description.
-    fn make_test_graph(objects: &[(u64, u64, u32, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
+    fn make_test_graph(objects: &[(u64, u64, u64, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
         let mut graph = ObjectGraph::new(8);
         for &(id, class_id, size, refs) in objects {
             graph.objects.insert(
@@ -2337,21 +1972,23 @@ mod tests {
 
     #[test]
     fn graph_backed_leaks_respects_package_filter() {
-        // All objects use class_id 0x100 which resolves to None → "<unknown>".
-        // "<unknown>" does not contain '.', so package filter should NOT exclude it.
-        let mut obj_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x100, 20, &[])], &[1]);
-        add_class(&mut obj_graph, 0x100, "<unknown>");
+        let mut obj_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x200, 20, &[])], &[1]);
+        add_class(&mut obj_graph, 0x100, "com.example.Cache");
+        add_class(&mut obj_graph, 0x200, "byte[]");
         let dom = build_dominator_tree(&obj_graph);
-        let options = LeakDetectionOptions {
-            min_severity: LeakSeverity::Low,
-            package_filters: vec!["com.example".into()],
-            leak_types: Vec::new(),
-            accumulation_threshold: 10.0,
-        };
 
-        let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
-        // "<unknown>" doesn't contain '.', so package filter doesn't apply
-        assert_eq!(leaks.len(), 2);
+        // Either separator names the package; a class outside it does not pass.
+        for filter in ["com.example", "com/example"] {
+            let options = LeakDetectionOptions {
+                min_severity: LeakSeverity::Low,
+                package_filters: vec![filter.into()],
+                leak_types: Vec::new(),
+                accumulation_threshold: 10.0,
+            };
+            let leaks = graph_backed_leaks(&dom, &obj_graph, &options);
+            assert_eq!(leaks.len(), 1);
+            assert_eq!(leaks[0].class_name, "com.example.Cache");
+        }
     }
 
     #[test]
@@ -2372,18 +2009,6 @@ mod tests {
             leaks[0].provenance.is_empty(),
             "graph-backed leaks must have empty provenance (real data)"
         );
-    }
-
-    #[test]
-    fn fallback_provenance_is_fallback_kind() {
-        let markers = fallback_provenance();
-        assert_eq!(markers.len(), 1);
-        assert_eq!(markers[0].kind, ProvenanceKind::Fallback);
-        assert!(markers[0]
-            .detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("heuristic fallback"));
     }
 
     #[tokio::test]
@@ -2440,10 +2065,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn detect_leaks_falls_back_to_heuristic() {
+    async fn detect_leaks_without_a_graph_is_an_error() {
         use std::io::Write;
 
-        // Write invalid HPROF data — graph path will fail, heuristic should kick in
+        // No heap dump records, so there is no object graph
         let mut file = tempfile::NamedTempFile::new().unwrap();
         // Valid HPROF header but no heap dump records
         file.write_all(b"JAVA PROFILE 1.0.2\0").unwrap();
@@ -2459,8 +2084,8 @@ mod tests {
         };
 
         let result = detect_leaks(file.path().to_str().unwrap(), options).await;
-        // Should succeed via heuristic path (may produce empty results for tiny files)
-        assert!(result.is_ok(), "heuristic fallback should not error");
+        let message = result.expect_err("no graph means no answer").to_string();
+        assert!(message.contains("not available"), "{message}");
     }
 
     #[test]
@@ -2478,7 +2103,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.Accumulator");
         add_class(&mut obj_graph, 0x300, "com.example.Payload");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -2504,7 +2129,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.BufferOwner");
         add_class(&mut obj_graph, 0x300, "com.example.Payload");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -2517,6 +2142,34 @@ mod tests {
         assert!(accumulation.is_accumulation_point);
         assert!(accumulation.ratio > 10.0);
         assert!(accumulation.dominated_count > 1);
+    }
+
+    #[test]
+    fn suspect_counts_are_right_when_suspects_are_nested() {
+        let mut obj_graph = make_test_graph(
+            &[
+                (1, 0x100, 8, &[2]),
+                (2, 0x100, 8, &[3, 5]),
+                (3, 0x100, 8, &[4]),
+                (4, 0x100, 8, &[]),
+                (5, 0x100, 8, &[]),
+            ],
+            &[1],
+        );
+        add_class(&mut obj_graph, 0x100, "com.example.Node");
+        let dom = build_dominator_tree(&obj_graph);
+        let (suspects, _) = build_leak_suspects(
+            &dom,
+            &obj_graph,
+            &LeakDetectionOptions::new(LeakSeverity::Low),
+        );
+
+        let mut counts: Vec<(ObjectId, u64)> = suspects
+            .iter()
+            .map(|suspect| (suspect.object_id, suspect.dominated_count))
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(counts, [(1, 4), (2, 3), (3, 1), (4, 0), (5, 0)]);
     }
 
     #[test]
@@ -2533,7 +2186,7 @@ mod tests {
         add_class(&mut obj_graph, 0x200, "com.example.Manager");
         add_class(&mut obj_graph, 0x300, "com.example.Leak");
         let dom = build_dominator_tree(&obj_graph);
-        let suspects = build_leak_suspects(
+        let (suspects, _) = build_leak_suspects(
             &dom,
             &obj_graph,
             &LeakDetectionOptions::new(LeakSeverity::Low),
@@ -2559,7 +2212,6 @@ mod tests {
         let mut before_graph = make_test_graph(&[(1, 0x100, 10, &[2]), (2, 0x200, 20, &[])], &[1]);
         add_class(&mut before_graph, 0x100, "com.example.Root");
         add_class(&mut before_graph, 0x200, "com.example.Cache");
-        let before_dom = build_dominator_tree(&before_graph);
 
         let mut after_graph = make_test_graph(
             &[
@@ -2571,14 +2223,8 @@ mod tests {
         );
         add_class(&mut after_graph, 0x100, "com.example.Root");
         add_class(&mut after_graph, 0x200, "com.example.Cache");
-        let after_dom = build_dominator_tree(&after_graph);
 
-        let diff = crate::diff::class::compute_class_level_diff(
-            &before_graph,
-            &before_dom,
-            &after_graph,
-            &after_dom,
-        );
+        let diff = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph).deltas;
 
         assert_eq!(diff.len(), 2);
         let cache = diff

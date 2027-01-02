@@ -68,6 +68,11 @@ export const uiTestBatches: readonly UiTestBatch[] = [
     ],
   },
   {
+    id: "workbench",
+    rssCeilingMiB: 384,
+    files: ["src/workbench/Workbench.test.tsx"],
+  },
+  {
     id: "bridge-light",
     rssCeilingMiB: 512,
     files: [
@@ -101,7 +106,7 @@ export const uiTestBatches: readonly UiTestBatch[] = [
   },
   {
     id: "investigation-assistant",
-    // Observed ~438 MiB on Bun 1.2.5/jsdom 24; keep leaner headroom for ~10Gi WSL.
+    // Observed ~257 MiB on Bun 1.2.5/jsdom 24.
     rssCeilingMiB: 560,
     files: [
       // InvestigationAssistant used to import production `routes` and OOM WSL/CI
@@ -148,14 +153,6 @@ export const uiTestBatches: readonly UiTestBatch[] = [
     files: [
       "src/features/artifact-explorer/components/histogram-hierarchy.test.ts",
       "src/features/artifact-explorer/components/HistogramExplorerPanel.test.tsx",
-    ],
-  },
-  {
-    id: "dominator-explorer",
-    rssCeilingMiB: 512,
-    files: [
-      "src/features/heap-explorer/HeapDominatorPage.test.tsx",
-      "src/features/heap-explorer/components/DominatorExplorerPanel.test.tsx",
     ],
   },
   {

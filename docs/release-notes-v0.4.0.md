@@ -18,7 +18,7 @@ Mnemosyne v0.4.0 is the first post-M16 desktop-capable release that also ships t
 
 ### Desktop and installability
 
-Tagged `v0.4.0` builds attach Tauri desktop bundles alongside CLI archives (M16). Default artifacts are **unsigned** unless release signing secrets are present. Portable Windows zips still require WebView2; AppImage needs a WebKit runtime; macOS may hit Gatekeeper on unsigned builds. See [docs/evidence/m21-portable-installability.md](evidence/m21-portable-installability.md) and [SECURITY.md](../SECURITY.md#desktop-app-distribution-m16).
+Tagged `v0.4.0` builds attach Tauri desktop bundles alongside CLI archives (M16). Default artifacts are **unsigned** unless release signing secrets are present. Portable Windows zips still require WebView2; AppImage needs a WebKit runtime; macOS may hit Gatekeeper on unsigned builds. See [docs/evidence/m21-portable-installability.md](archive/evidence/m21-portable-installability.md) and [SECURITY.md](../SECURITY.md#desktop-app-distribution-m16).
 
 ### UI workbench and AI guidance
 
@@ -34,7 +34,7 @@ No intentional breaking CLI, MCP, or report-shape changes versus v0.3.0. New com
 
 ## Known Limitations
 
-- **Native GUI launch matrix not proven from WSL.** Packaged smoke and per-platform launch evidence remain host-blocked ([docs/evidence/m21-m22-remaining.md](evidence/m21-m22-remaining.md)).
+- **Native GUI launch matrix not proven from WSL.** Packaged smoke and per-platform launch evidence remain host-blocked ([docs/evidence/m21-m22-remaining.md](archive/evidence/m21-m22-remaining.md)).
 - **MAT golden corpus / Sol closeouts still open** for M21–M23.
 - **Homebrew SHA-256 values** in `HomebrewFormula/mnemosyne.rb` are placeholders until archives exist; update in a follow-up commit after the GitHub Release assets publish.
 - **Signing secrets unset → unsigned desktop installers** (SmartScreen/Gatekeeper workarounds apply).
@@ -51,8 +51,8 @@ No intentional breaking CLI, MCP, or report-shape changes versus v0.3.0. New com
 
 - [CHANGELOG entry](../CHANGELOG.md#040---2026-09-14)
 - [STATUS](../STATUS.md)
-- [UI capability matrix](product/ui-capability-matrix.md)
-- [M21 portable install evidence](evidence/m21-portable-installability.md)
-- [M21/M22 remaining](evidence/m21-m22-remaining.md)
-- [M23 guided investigation evidence](evidence/m23-guided-investigation.md)
-- [Roadmap](roadmap.md)
+- [UI capability matrix](archive/product/ui-capability-matrix.md)
+- [M21 portable install evidence](archive/evidence/m21-portable-installability.md)
+- [M21/M22 remaining](archive/evidence/m21-m22-remaining.md)
+- [M23 guided investigation evidence](archive/evidence/m23-guided-investigation.md)
+- [Roadmap](archive/roadmap.md)

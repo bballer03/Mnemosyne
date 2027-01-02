@@ -33,7 +33,7 @@ function seedArtifact() {
         severity: "LOW",
         retainedSizeBytes: 10,
         suspectScore: 0.2,
-        instances: 1,
+        retainedObjects: 1,
         description: "low severity cache",
         provenance: [],
       },
@@ -44,7 +44,7 @@ function seedArtifact() {
         severity: "HIGH",
         retainedSizeBytes: 100,
         suspectScore: 0.9,
-        instances: 2,
+        retainedObjects: 2,
         description: "high severity cache",
         provenance: [],
       },
@@ -172,7 +172,7 @@ describe("InvestigationAssistantPage", () => {
     const links = view.getByRole("navigation", { name: /deterministic workbench links/i });
     expect(within(links).getByRole("link", { name: /dashboard/i })).toBeInTheDocument();
     expect(within(links).getByRole("link", { name: /object inspector/i })).toBeInTheDocument();
-    expect(within(links).getByRole("link", { name: /dominators/i })).toBeInTheDocument();
+    expect(within(links).getByRole("link", { name: /workbench/i })).toBeInTheDocument();
     expect(within(links).getByRole("link", { name: /query console/i })).toBeInTheDocument();
   });
 
@@ -242,6 +242,25 @@ describe("InvestigationAssistantPage", () => {
       expect(view.getByText(/mode:\s*provider/i)).toBeInTheDocument();
     });
     expect(chatCalls).toBe(1);
+  });
+
+  it("shows no provider and no model when the host bridge answers from rules", async () => {
+    const user = userEvent.setup();
+    seedArtifact();
+    window.__MNEMOSYNE_ASSISTANT_BRIDGE__ = {
+      createAiSession: async () => ({ session_id: "mcp-ui-rules" }),
+      chatSession: async () => ({ summary: "Rule-based answer.", model: null, confidence: null }),
+    };
+
+    const view = renderPage();
+    await user.type(view.getByLabelText(/ask a follow-up/i), "What next?");
+    await user.click(view.getByRole("button", { name: /^ask$/i }));
+
+    const answer = await view.findByText(/Rule-based answer/);
+    const turn = answer.closest("li")?.textContent ?? "";
+    expect(turn).toMatch(/provenance:\s*rules/i);
+    expect(turn).not.toMatch(/provider|model/i);
+    expect(view.getByText(/mode:\s*rules/i)).toBeInTheDocument();
   });
 
   it("falls back to rules with recovery guidance on provider timeout", async () => {
@@ -335,7 +354,11 @@ describe("InvestigationAssistantPage", () => {
     useInvestigationStore.getState().bumpRevisionOnArtifactChange();
     resolveChat({ summary: "stale answer", model: "provider" });
 
-    await waitFor(() => expect(view.getByRole("button", { name: /^ask$/i })).not.toBeDisabled());
+    // Assert on a boolean: a failing DOM matcher prints the node, which costs
+    // hundreds of MiB on every retry of waitFor.
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /^ask$/i }).hasAttribute("disabled")).toBe(false),
+    );
     expect(view.queryByText(/stale answer/i)).not.toBeInTheDocument();
     expect(view.queryByText(/Q: stale question/i)).not.toBeInTheDocument();
   });
@@ -376,8 +399,8 @@ describe("InvestigationAssistantPage", () => {
     expect(within(links).getByRole("link", { name: /object inspector/i }).getAttribute("href")).toBe(
       "/heap-explorer/object-inspector",
     );
-    expect(within(links).getByRole("link", { name: /dominators/i }).getAttribute("href")).toBe(
-      "/heap-explorer/dominators",
+    expect(within(links).getByRole("link", { name: /workbench/i }).getAttribute("href")).toBe(
+      "/workbench",
     );
     expect(within(links).getByRole("link", { name: /query console/i }).getAttribute("href")).toBe(
       "/heap-explorer/query-console",

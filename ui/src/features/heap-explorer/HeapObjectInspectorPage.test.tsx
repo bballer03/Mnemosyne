@@ -62,7 +62,7 @@ function createMatchingLeak() {
     leakKind: "dominator",
     severity: "high",
     retainedSizeBytes: 1024,
-    instances: 1,
+    retainedObjects: 1,
     description: "Large cache",
     provenance: [],
   };
@@ -146,7 +146,7 @@ describe("HeapObjectInspectorPage", () => {
           references_out: [],
           referrers_in: [],
           dominator_parent: null,
-          dominator_children: [],
+          dominator_children_total: 0, dominator_children: [],
         };
       },
     };

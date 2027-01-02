@@ -2,9 +2,8 @@
 
 mod commands;
 mod logging;
-mod state;
 
-use state::HeapSession;
+use mnemosyne_desktop_session::HeapSession;
 use tauri::Emitter;
 
 #[cfg(target_os = "windows")]
@@ -45,6 +44,7 @@ fn main() {
             commands::pick_heap_file,
             commands::take_startup_heap_file,
             commands::load_heap_from_source,
+            commands::choose_heap,
             commands::run_desktop_analysis,
             commands::run_ci_check,
             commands::generate_desktop_flamegraph,
@@ -54,6 +54,12 @@ fn main() {
             commands::get_references,
             commands::get_referrers,
             commands::query_heap,
+            commands::list_queries,
+            commands::run_query,
+            commands::get_query_rows,
+            commands::calculate_retained,
+            commands::get_query_selection,
+            commands::close_query_result,
             commands::regroup_histogram,
             commands::list_class_instances,
             commands::get_dominator_children,

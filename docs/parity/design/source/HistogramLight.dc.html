@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Histogram, light theme</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<dc-import name="Main" theme="light" hint-size="100%,900px"></dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

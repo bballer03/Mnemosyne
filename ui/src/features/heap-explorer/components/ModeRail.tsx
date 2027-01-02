@@ -22,8 +22,8 @@ export function ModeRail({ selectedObject }: { selectedObject?: SelectedObject }
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
       <nav aria-label="Heap explorer modes" style={{ display: "grid", gap: "0.65rem" }}>
-        <NavLink to="/heap-explorer/dominators" style={linkStyle}>
-          Dominator Tree
+        <NavLink to="/workbench" style={linkStyle}>
+          Workbench
         </NavLink>
         <NavLink to="/heap-explorer/object-inspector" style={linkStyle}>
           Object Inspector

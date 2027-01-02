@@ -26,7 +26,7 @@ severity = "critical"
 severity_filter = "critical"
 ```
 
-The current policy surface supports 10 predicates: seven overview-compatible predicates plus deep-only `leak_count`, `retained_size`, and `dominator_root_count`. For the full schema and predicate catalog, see [../design/milestone-7-2-ci-regression-policies.md](../design/milestone-7-2-ci-regression-policies.md).
+The current policy surface supports 10 predicates: seven overview-compatible predicates plus deep-only `leak_count`, `retained_size`, and `dominator_root_count`. For the full schema and predicate catalog, see [../design/milestone-7-2-ci-regression-policies.md](../archive/design/milestone-7-2-ci-regression-policies.md).
 
 ## 2. Run The Gate Locally
 

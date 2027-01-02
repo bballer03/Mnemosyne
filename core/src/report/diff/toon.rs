@@ -13,15 +13,32 @@ pub fn render_toon(diff: &HeapDiff) -> String {
     doc.push_str("section heap_diff\n");
     push_kv(&mut doc, 2, "before", &diff.before);
     push_kv(&mut doc, 2, "after", &diff.after);
-    push_kv(&mut doc, 2, "delta_bytes", diff.delta_bytes);
-    push_kv(&mut doc, 2, "delta_objects", diff.delta_objects);
+    push_kv(
+        &mut doc,
+        2,
+        "delta_bytes",
+        diff.delta_bytes
+            .map_or_else(|| "not available".into(), |n| n.to_string()),
+    );
+    push_kv(
+        &mut doc,
+        2,
+        "delta_objects",
+        diff.delta_objects
+            .map_or_else(|| "not available".into(), |n| n.to_string()),
+    );
     push_kv(
         &mut doc,
         2,
         "changed_class_count",
-        diff.changed_classes.len(),
+        diff.changed_classes
+            .as_ref()
+            .map_or_else(|| "not available".into(), |c| c.len().to_string()),
     );
-    for (idx, delta) in diff.changed_classes.iter().enumerate() {
+    if let Some(total) = diff.changed_class_total {
+        push_kv(&mut doc, 2, "changed_class_total", total);
+    }
+    for (idx, delta) in diff.changed_classes.iter().flatten().enumerate() {
         doc.push_str(&format!("  changed_class#{idx}\n"));
         push_kv(&mut doc, 4, "name", &delta.name);
         push_kv(&mut doc, 4, "before_bytes", delta.before_bytes);
@@ -29,6 +46,9 @@ pub fn render_toon(diff: &HeapDiff) -> String {
     }
 
     doc.push_str("section class_diff\n");
+    if let Some(total) = diff.class_diff_total {
+        push_kv(&mut doc, 2, "total", total);
+    }
     match &diff.class_diff {
         Some(entries) if entries.is_empty() => push_kv(&mut doc, 2, "status", "empty"),
         Some(entries) => render_class_diff_section(&mut doc, entries),
@@ -106,6 +126,14 @@ fn render_object_diff_section(doc: &mut String, report: &ObjectDiffReport) {
         report.totals.fingerprint_collisions_after,
     );
     push_kv(doc, 2, "matched_pairs", report.totals.matched_pairs);
+    push_kv(doc, 2, "added_total", report.totals.added_total);
+    push_kv(doc, 2, "removed_total", report.totals.removed_total);
+    push_kv(
+        doc,
+        2,
+        "retained_changed_total",
+        report.totals.retained_changed_total,
+    );
 
     render_object_delta_group(doc, "added", &report.added);
     render_object_delta_group(doc, "removed", &report.removed);

@@ -17,6 +17,7 @@ import {
   runSaveSnapshot,
   type SnapshotManifest,
 } from "../workflow-landing/workflow-bridge-client";
+import { describeObjectCount } from "../../lib/analysis-types";
 
 export function SnapshotManagerPage() {
   const [snapshots, setSnapshots] = useState<SnapshotManifest[]>([]);
@@ -129,7 +130,7 @@ export function SnapshotManagerPage() {
 
       setActionStatus(
         `Opened ${result.data.snapshot.displayName} ` +
-          `(${result.data.analysis.summary.totalObjects.toLocaleString()} objects) from its cached snapshot.`,
+          `(${describeObjectCount(result.data.analysis.summary.totalObjects)}) from its cached snapshot.`,
       );
     } finally {
       setBusy(false);

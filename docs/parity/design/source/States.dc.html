@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>States</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<main style="flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 20px; padding: 24px; align-content: start">
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">Nothing matches the filter</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">No class matches “acmee”</div><div style="color: var(--mut); max-width: 44ch">18,402 classes are hidden by the filter.</div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Clear filter</button></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">Calculating</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">Finding paths for 1,180,442 objects</div><div style="color: var(--mut); max-width: 44ch">Rows appear as they are found. You can keep working in other tabs.</div><div style="width: 100%; height: 4px; background: var(--line)"><div style="width: 34%; height: 4px; background: var(--acc)"></div></div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Cancel</button></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">Cancelled</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">Stopped at 34%</div><div style="color: var(--mut); max-width: 44ch">The 402,118 rows found so far are shown and marked as partial.</div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Continue</button></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">Large selection</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">This covers 9,640,212 objects</div><div style="color: var(--mut); max-width: 44ch">An exact retained size takes about a minute. An estimate is instant and is never higher than the exact value.</div><div style="display: flex; gap: 10px"><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Calculate exact</button><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Show estimate</button></div></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">Not in this dump</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">No local variables</div><div style="color: var(--mut); max-width: 44ch">This dump was written without stack frames. Take it with jmap or jcmd to include them.</div></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">No path found</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">No GC root reaches this object</div><div style="color: var(--mut); max-width: 44ch">It was already garbage when the dump was taken. It is shown because unreachable objects are kept.</div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">See unreachable objects</button></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">File problem</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">The dump ends early</div><div style="color: var(--mut); max-width: 44ch">The file stops at 1.1 of 2.3 GB, so the copy may be incomplete. Up to there it can still be read.</div><div style="display: flex; gap: 10px"><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Open what is there</button><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Choose another file</button></div></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">AI is off</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">AI needs a provider</div><div style="color: var(--mut); max-width: 44ch">Everything else works without it. Nothing is sent until you add one.</div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Set up a provider</button></div></section>
+<section style="display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; min-height: 230px"><div style="padding: 8px 14px; background: var(--pan); border-bottom: 1px solid var(--line); color: var(--mut)">New query tab</div><div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 10px; padding: 20px 24px"><div style="font-size: 16px; font-weight: 600">What do you want to look at?</div><div style="color: var(--mut); max-width: 44ch">Press Ctrl K for any query, or right-click a row in another tab.</div><button style="height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 4px">Open the histogram</button></div></section>
+</main>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>Every empty or failed result uses one of these shapes</span><span style="margin-left: auto"></span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

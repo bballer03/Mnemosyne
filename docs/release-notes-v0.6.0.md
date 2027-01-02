@@ -17,7 +17,7 @@ Product release: deepen the continuous investigation workbench to MAT-style loop
 
 ## Scope Gate
 
-- **M31+ remains gated and not started** (desktop OS integration, MAT golden/equivalence, perspectives, live JVM/plugins, signing/updater). See [m31-gated-status.md](evidence/m31-gated-status.md).
+- **M31+ remains gated and not started** (desktop OS integration, MAT golden/equivalence, perspectives, live JVM/plugins, signing/updater). See [m31-gated-status.md](archive/evidence/m31-gated-status.md).
 - Packaged Windows/macOS/Linux GUI open→inspect, live AI provider chat, and MAT golden corpus remain **NOT PROVEN** on WSL.
 
 ## Breaking Changes

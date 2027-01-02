@@ -16,32 +16,26 @@ use mnemosyne_core::hprof::{
 };
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, super_class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 /// Builds a graph with a single thread (serial 7, object id 10, class
@@ -64,41 +58,34 @@ fn build_thread_graph() -> ObjectGraph {
     add_object(&mut graph, 30, 4);
     add_object(&mut graph, 31, 4);
 
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 10,
         root_type: GcRootType::ThreadObject {
             thread_serial: 7,
             stack_trace_serial: 42,
         },
     });
-    graph.stack_traces.insert(
-        42,
-        StackTrace {
-            serial: 42,
-            thread_serial: 7,
-            frame_ids: vec![1000, 1001],
-        },
-    );
-    graph.stack_frames.insert(
-        1000,
-        StackFrame {
-            frame_id: 1000,
-            method_name: "run".into(),
-            class_name: "com.example.Worker".into(),
-            source_file: Some("Worker.java".into()),
-            line_number: 10,
-        },
-    );
-    graph.stack_frames.insert(
-        1001,
-        StackFrame {
-            frame_id: 1001,
-            method_name: "helper".into(),
-            class_name: "com.example.Worker".into(),
-            source_file: None,
-            line_number: -1,
-        },
-    );
+    graph.insert_stack_trace(StackTrace {
+        serial: 42,
+        thread_serial: 7,
+        frame_ids: vec![1000, 1001],
+    });
+    graph.insert_stack_frame(StackFrame {
+        frame_id: 1000,
+        method_name: "run".into(),
+        signature: String::new(),
+        class_name: "com.example.Worker".into(),
+        source_file: Some("Worker.java".into()),
+        line_number: 10,
+    });
+    graph.insert_stack_frame(StackFrame {
+        frame_id: 1001,
+        method_name: "helper".into(),
+        signature: String::new(),
+        class_name: "com.example.Worker".into(),
+        source_file: None,
+        line_number: -1,
+    });
 
     graph
 }
@@ -106,7 +93,7 @@ fn build_thread_graph() -> ObjectGraph {
 #[test]
 fn java_frame_root_resolves_to_correct_frame_local() {
     let mut graph = build_thread_graph();
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 30,
         root_type: GcRootType::JavaFrame {
             thread_serial: 7,
@@ -135,7 +122,7 @@ fn java_frame_root_resolves_to_correct_frame_local() {
 #[test]
 fn jni_local_root_resolves_to_correct_frame_local() {
     let mut graph = build_thread_graph();
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 31,
         root_type: GcRootType::JniLocal {
             thread_serial: 7,
@@ -162,14 +149,14 @@ fn jni_local_root_resolves_to_correct_frame_local() {
 #[test]
 fn multiple_locals_can_attach_to_the_same_frame() {
     let mut graph = build_thread_graph();
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 30,
         root_type: GcRootType::JavaFrame {
             thread_serial: 7,
             frame: 0,
         },
     });
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 31,
         root_type: GcRootType::JniLocal {
             thread_serial: 7,
@@ -212,7 +199,7 @@ fn frame_local_root_for_a_different_thread_serial_does_not_leak_in() {
     let mut graph = build_thread_graph();
     // Same frame index, but a thread_serial that does not belong to any
     // known thread in this graph -- must never attach anywhere.
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 30,
         root_type: GcRootType::JavaFrame {
             thread_serial: 999,
@@ -235,14 +222,14 @@ fn frame_local_root_with_out_of_range_frame_number_is_ignored_not_panicking() {
     // only indices 0 and 1) -- and -1 (encoded as u32::MAX per the HPROF
     // "-1 for empty stack" convention) must not be treated as a valid
     // index either.
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 30,
         root_type: GcRootType::JavaFrame {
             thread_serial: 7,
             frame: 5,
         },
     });
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 31,
         root_type: GcRootType::JniLocal {
             thread_serial: 7,

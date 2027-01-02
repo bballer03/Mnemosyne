@@ -60,7 +60,7 @@ describe("assistant-bridge-client rules mode", () => {
 
     const answer = buildRulesModeAnswer("What should I investigate first?", context);
     expect(answer.provenance).toBe("rules");
-    expect(answer.model).toBe("rules");
+    expect(answer.model).toBeUndefined();
     expect(answer.answerSummary).toMatch(/0x10/);
     expect(answer.answerSummary).toMatch(/com\.example\.Cache/);
     expect(answer.answerSummary).toMatch(/Collection waste: java\.util\.HashMap/);
@@ -92,7 +92,6 @@ describe("assistant-bridge-client history eviction", () => {
         question: `q${i}`,
         answerSummary: `a${i}`,
         provenance: "rules",
-        model: "rules",
       });
     }
 
@@ -103,7 +102,6 @@ describe("assistant-bridge-client history eviction", () => {
       question: "q12",
       answerSummary: "a12",
       provenance: "rules",
-      model: "rules",
     });
 
     expect(history).toHaveLength(12);
@@ -120,7 +118,6 @@ describe("assistant-bridge-client history eviction", () => {
           question: `q${i}`,
           answerSummary: `a${i}`,
           provenance: "rules",
-          model: "rules",
         },
         100,
       );
@@ -139,7 +136,6 @@ describe("assistant-bridge-client history eviction", () => {
           question: `q${i}`,
           answerSummary: `a${i}`,
           provenance: "rules",
-          model: "rules",
         },
         Number.NaN,
       );
@@ -210,7 +206,7 @@ describe("assistant-bridge-client create + ask fallback", () => {
           never_sends: ["api_keys", "absolute_heap_paths"],
         },
       }),
-      chatSession: async () => ({ summary: "ok", model: "rules" }),
+      chatSession: async () => ({ summary: "ok", model: null }),
     };
 
     const created = await createAiSession({ sourceId: "src-opaque" });
@@ -248,6 +244,23 @@ describe("assistant-bridge-client create + ask fallback", () => {
     expect(result.outboundNotice ?? OUTBOUND_METADATA_NOTICE).toBeTruthy();
   });
 
+  it("labels a bridge answer without a model as rules", async () => {
+    window.__MNEMOSYNE_ASSISTANT_BRIDGE__ = {
+      chatSession: async () => ({ summary: "Rule-based answer.", model: null, confidence: null }),
+    };
+
+    const result = await askWithProviderFallback({
+      question: "What next?",
+      context,
+      sessionId: "mcp-5",
+    });
+
+    expect(result.turn.answerSummary).toBe("Rule-based answer.");
+    expect(result.turn.provenance).toBe("rules");
+    expect(result.turn.model).toBeUndefined();
+    expect(result.notice).toBeUndefined();
+  });
+
   it("falls back to rules with recovery guidance on provider error", async () => {
     window.__MNEMOSYNE_ASSISTANT_BRIDGE__ = {
       createAiSession: async () => ({ session_id: "mcp-3" }),
@@ -263,7 +276,7 @@ describe("assistant-bridge-client create + ask fallback", () => {
     });
 
     expect(result.turn.provenance).toBe("fallback");
-    expect(result.turn.model).toBe("rules");
+    expect(result.turn.model).toBeUndefined();
     expect(result.notice).toBe("recovery=rules_mode_available; error=provider_timeout");
     expect(result.turn.answerSummary).not.toMatch(/sk-/i);
   });

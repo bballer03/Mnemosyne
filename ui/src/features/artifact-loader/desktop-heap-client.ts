@@ -38,6 +38,8 @@ export type DesktopHeapBridge = {
   pickHeapFile?: () => Promise<PickHeapFileResult>;
   takeStartupHeapFile?: () => Promise<PickHeapFileResult>;
   loadHeapFromSource?: (sourceId: string) => Promise<HeapLoadSummary>;
+  /** Read this heap of a file of several from the next time it is opened. */
+  chooseHeap?: (sourceId: string, number: number) => Promise<void>;
   runDesktopAnalysis?: (input: DesktopAnalysisInput) => Promise<unknown>;
   unloadHeap?: () => Promise<void>;
   getDesktopLogPath?: () => Promise<string>;
@@ -88,11 +90,21 @@ export async function pickHeapFile(): Promise<PickHeapFileResult> {
   return bridge.pickHeapFile();
 }
 
+const startupHeapTaken = new WeakSet<object>();
+
+/**
+ * The command-line dump, once per page load: Home mounts again on every visit,
+ * and opening the dump again drops the loaded heap.
+ */
 export async function takeStartupHeapFile(): Promise<PickHeapFileResult> {
   const bridge = getDesktopHeapBridge();
   if (!bridge?.takeStartupHeapFile) {
     return { status: "unavailable" };
   }
+  if (startupHeapTaken.has(bridge)) {
+    return { status: "cancelled" };
+  }
+  startupHeapTaken.add(bridge);
 
   return bridge.takeStartupHeapFile();
 }
@@ -104,6 +116,15 @@ export async function loadHeapFromSource(sourceId: string): Promise<HeapLoadSumm
   }
 
   return bridge.loadHeapFromSource(sourceId);
+}
+
+export async function chooseHeap(sourceId: string, number: number): Promise<void> {
+  const bridge = getDesktopHeapBridge();
+  if (!bridge?.chooseHeap) {
+    throw new Error("Choosing a heap is unavailable in this environment.");
+  }
+
+  await bridge.chooseHeap(sourceId, number);
 }
 
 export async function runDesktopAnalysis(input: DesktopAnalysisInput): Promise<unknown> {

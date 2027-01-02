@@ -1,16 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use crate::snapshot::{Object, Snapshot};
+use std::collections::BTreeMap;
 
-use crate::hprof::{
-    field_types, field_value_size, ClassId, ClassInfo, FieldDescriptor, HeapObject, ObjectGraph,
-    ObjectId,
-};
+use crate::hprof::{field_types, field_value_size, ClassId, FieldDescriptor, ObjectId};
 
 const OTHER_CLASS_BUCKET: &str = "<other>";
 const UNKNOWN_CLASS_BUCKET: &str = "<unknown>";
 const MAX_DISTINCT_OUTBOUND_CLASSES: usize = 64;
 
-pub(crate) fn field_shape_signature(graph: &ObjectGraph, obj_id: ObjectId) -> u64 {
-    let Some(object) = graph.get_object(obj_id) else {
+pub(crate) fn field_shape_signature(graph: &impl Snapshot, obj_id: ObjectId) -> u64 {
+    let Some(object) = graph.object(obj_id) else {
         return 0;
     };
 
@@ -28,16 +26,16 @@ pub(crate) fn field_shape_signature(graph: &ObjectGraph, obj_id: ObjectId) -> u6
     xxhash_rust::xxh64::xxh64(&bytes, 0)
 }
 
-pub(crate) fn outbound_class_set_signature(graph: &ObjectGraph, obj_id: ObjectId) -> u64 {
-    let Some(object) = graph.get_object(obj_id) else {
+pub(crate) fn outbound_class_set_signature(graph: &impl Snapshot, obj_id: ObjectId) -> u64 {
+    let Some(object) = graph.object(obj_id) else {
         return 0;
     };
 
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    for &reference_id in &object.references {
+    for reference_id in object.references() {
         let class_name = graph
-            .get_object(reference_id)
-            .and_then(|reference| graph.class_name(reference.class_id))
+            .object(reference_id)
+            .and_then(|reference| graph.class_name(reference.class_id()))
             .unwrap_or(UNKNOWN_CLASS_BUCKET)
             .to_string();
         *counts.entry(class_name).or_insert(0) += 1;
@@ -72,8 +70,8 @@ pub(crate) fn outbound_class_set_signature(graph: &ObjectGraph, obj_id: ObjectId
     xxhash_rust::xxh64::xxh64(&bytes, 0)
 }
 
-fn field_shape_entries(object: &HeapObject, graph: &ObjectGraph) -> Vec<(String, u8, u8)> {
-    let layout = class_field_layout(&graph.classes, object.class_id);
+fn field_shape_entries(object: Object<'_>, graph: &impl Snapshot) -> Vec<(String, u8, u8)> {
+    let layout = class_field_layout(graph, object.class_id());
     let mut offset = 0_usize;
     let mut entries = Vec::with_capacity(layout.len());
 
@@ -84,11 +82,11 @@ fn field_shape_entries(object: &HeapObject, graph: &ObjectGraph) -> Vec<(String,
             .map(str::to_owned)
             .unwrap_or_else(|| format!("<unnamed_field_{index}>"));
         let null_bit =
-            object_reference_null_bit(object, graph.identifier_size, offset, &descriptor);
+            object_reference_null_bit(object, graph.identifier_size(), offset, &descriptor);
 
         entries.push((name, descriptor.field_type, null_bit));
 
-        if let Some(width) = field_value_size(descriptor.field_type, graph.identifier_size) {
+        if let Some(width) = field_value_size(descriptor.field_type, graph.identifier_size()) {
             offset += usize::from(width);
         }
     }
@@ -97,7 +95,7 @@ fn field_shape_entries(object: &HeapObject, graph: &ObjectGraph) -> Vec<(String,
 }
 
 fn object_reference_null_bit(
-    object: &HeapObject,
+    object: Object<'_>,
     identifier_size: u8,
     offset: usize,
     descriptor: &FieldDescriptor,
@@ -110,7 +108,7 @@ fn object_reference_null_bit(
     else {
         return u8::MAX;
     };
-    if offset + width > object.field_data.len() {
+    if offset + width > object.field_data().len() {
         return u8::MAX;
     }
 
@@ -124,12 +122,12 @@ fn object_reference_null_bit(
     let is_null = match identifier_size {
         4 => {
             let mut bytes = [0_u8; 4];
-            bytes.copy_from_slice(&object.field_data[offset..offset + width]);
+            bytes.copy_from_slice(&object.field_data()[offset..offset + width]);
             u32::from_be_bytes(bytes) == 0
         }
         8 => {
             let mut bytes = [0_u8; 8];
-            bytes.copy_from_slice(&object.field_data[offset..offset + width]);
+            bytes.copy_from_slice(&object.field_data()[offset..offset + width]);
             u64::from_be_bytes(bytes) == 0
         }
         _ => true,
@@ -142,29 +140,22 @@ fn object_reference_null_bit(
     }
 }
 
-fn class_field_layout(
-    classes: &HashMap<ClassId, ClassInfo>,
-    class_id: ClassId,
-) -> Vec<FieldDescriptor> {
-    fn collect(
-        classes: &HashMap<ClassId, ClassInfo>,
-        class_id: ClassId,
-        fields: &mut Vec<FieldDescriptor>,
-    ) {
+fn class_field_layout(graph: &impl Snapshot, class_id: ClassId) -> Vec<FieldDescriptor> {
+    fn collect(graph: &impl Snapshot, class_id: ClassId, fields: &mut Vec<FieldDescriptor>) {
         if class_id == 0 {
             return;
         }
 
-        let Some(class_info) = classes.get(&class_id) else {
+        let Some(class_info) = graph.class(class_id) else {
             return;
         };
 
-        collect(classes, class_info.super_class_id, fields);
+        collect(graph, class_info.super_class_id, fields);
         fields.extend(class_info.instance_fields.iter().cloned());
     }
 
     let mut fields = Vec::new();
-    collect(classes, class_id, &mut fields);
+    collect(graph, class_id, &mut fields);
     fields
 }
 

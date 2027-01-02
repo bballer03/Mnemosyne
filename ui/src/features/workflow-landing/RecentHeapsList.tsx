@@ -7,6 +7,7 @@ import {
   runListSnapshots,
   type SnapshotManifest,
 } from "./workflow-bridge-client";
+import { describeObjectCount } from "../../lib/analysis-types";
 
 type ListState =
   | { status: "idle" }
@@ -86,7 +87,7 @@ export function RecentHeapsList() {
 
       setActionStatus(
         `Opened ${result.data.snapshot.displayName} ` +
-          `(${result.data.analysis.summary.totalObjects.toLocaleString()} objects) from its cached snapshot.`,
+          `(${describeObjectCount(result.data.analysis.summary.totalObjects)}) from its cached snapshot.`,
       );
     } finally {
       setBusyKey(undefined);

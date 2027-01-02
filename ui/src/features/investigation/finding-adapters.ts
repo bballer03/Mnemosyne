@@ -61,9 +61,7 @@ function artifactProvenance(artifact: AnalysisArtifact) {
 
 function buildLeakFacts(artifact: AnalysisArtifact): FindingFact[] {
   return artifact.leaks.map((leak) => {
-    const objectId = artifact.graph.dominators.find(
-      (entry) => entry.className === leak.className && entry.objectId.length > 0,
-    )?.objectId;
+    const objectId = leak.objectId === undefined ? undefined : hexObjectId(leak.objectId);
     return {
       id: `leak:${leak.id}`,
       source: "artifact",
@@ -80,7 +78,7 @@ function buildLeakFacts(artifact: AnalysisArtifact): FindingFact[] {
       provenance: leak.provenance.map((marker) => ({ ...marker })),
       metrics: {
         retainedBytes: leak.retainedSizeBytes,
-        instances: leak.instances,
+        ...(leak.retainedObjects === undefined ? {} : { retainedObjects: leak.retainedObjects }),
       },
     };
   });

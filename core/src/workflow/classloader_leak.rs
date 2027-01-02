@@ -13,6 +13,7 @@
 //! - `explain` composes a deterministic, offline summary from prior step
 //!   context (no live AI provider).
 
+use crate::snapshot::Snapshot;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -165,7 +166,7 @@ struct SelectInput {
 }
 
 fn normalize_class_name(name: &str) -> String {
-    name.trim().replace('.', "/")
+    name.trim().replace('/', ".")
 }
 
 fn parse_object_id_input(raw: &str) -> CoreResult<ObjectId> {
@@ -332,14 +333,14 @@ fn run_inspect_retention(state: &mut WorkflowState, input: &Value) -> CoreResult
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
     let inspection =
-        inspect_object(&graph, Some(&dominator), loader_object_id, false).ok_or_else(|| {
+        inspect_object(&graph, Some(&dominator), loader_object_id).ok_or_else(|| {
             workflow_step_input_mismatch(format!(
                 "loader object id {loader_object_id} was not found in heap dump '{}'",
                 state.heap_path
             ))
         })?;
 
-    let id_width = usize::from(graph.identifier_size) * 2;
+    let id_width = usize::from(graph.identifier_size()) * 2;
     let object_id_hex = format!("0x{loader_object_id:0id_width$X}");
     let gc_paths = find_all_gc_paths(&AllPathsRequest {
         heap_path: state.heap_path.clone(),
@@ -347,6 +348,7 @@ fn run_inspect_retention(state: &mut WorkflowState, input: &Value) -> CoreResult
         by_class: None,
         max_paths: AllPathsRequest::DEFAULT_MAX_PATHS,
         max_depth: None,
+        keep_unreachable: false,
     })?;
 
     let ancestor_chain = selection

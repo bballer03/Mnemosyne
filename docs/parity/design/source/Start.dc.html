@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)"><span style="font-weight: 600">Mnemosyne</span></header>
+<main style="flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 40px 56px; padding: 56px 64px; align-content: start">
+<section style="display: flex; flex-direction: column; gap: 18px"><div style="border: 1.5px dashed var(--mut); border-radius: 6px; padding: 44px 32px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px"><h1 style="margin: 0; font-size: 22px; font-weight: 600">Drop a heap dump here</h1><div style="color: var(--mut)">.hprof or .hprof.gz, any size. It stays on this computer.</div><button style="height: 36px; padding: 0 18px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Choose a file</button></div>
+<div style="padding: 18px 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--pan)"><div style="display: flex; justify-content: space-between; gap: 12px"><span class="m" style="font-weight: 600">payments-canary.hprof</span><button style="color: var(--acc)">Cancel</button></div><div role="progressbar" aria-label="Parsing" aria-valuenow="58" aria-valuemin="0" aria-valuemax="100" style="height: 6px; margin: 14px 0 10px; background: var(--line); border-radius: 3px"><div style="width: 58%; height: 6px; background: var(--acc); border-radius: 3px"></div></div><div style="display: flex; justify-content: space-between; color: var(--mut)"><span>Step 3 of 5: building the reference graph</span><span class="m">2.4 of 4.1 GB</span></div></div></section>
+<section><table class="t m" style="">
+<thead><tr><th scope="col" style="width: 42%; text-align: left">Recent dumps</th><th scope="col" style="width: 14%; text-align: right">Size</th><th scope="col" style="width: 21%; text-align: left">Last opened</th><th scope="col" style="width: 23%; text-align: left">Index</th></tr></thead>
+<tbody>
+<tr><th scope="row">orders-api-oom.hprof</th><td style="text-align: right">2.3 GB</td><td style="text-align: left">Today, 21:40</td><td style="text-align: left">Ready</td></tr>
+<tr><th scope="row">orders-api-0600.hprof</th><td style="text-align: right">1.3 GB</td><td style="text-align: left">Today, 21:12</td><td style="text-align: left">Ready</td></tr>
+<tr><th scope="row">ledger-worker-3.hprof.gz</th><td style="text-align: right">780 MB</td><td style="text-align: left">14 December</td><td style="text-align: left">Ready</td></tr>
+<tr><th scope="row">checkout-full.hprof</th><td style="text-align: right">9.8 GB</td><td style="text-align: left">2 December</td><td style="text-align: left">Needs parsing</td></tr>
+</tbody>
+</table>
+<div style="padding: 14px 12px; color: var(--mut)">An index is a file saved next to the dump, so it opens quickly next time.</div></section>
+</main>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>Ready</span><span style="margin-left: auto"></span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

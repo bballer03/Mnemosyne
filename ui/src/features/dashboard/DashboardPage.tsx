@@ -84,7 +84,7 @@ export function DashboardPage() {
             {isInRouterContext ? (
               <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
                 <Link to="/artifacts/explorer">Artifact Explorer</Link>
-                <Link to="/heap-explorer/dominators">Heap Explorer</Link>
+                <Link to="/heap-explorer">Heap Explorer</Link>
               </div>
             ) : null}
           </div>

@@ -270,7 +270,7 @@ describe("parseAnalysisArtifact", () => {
           retained_size_bytes: 1024,
           shallow_size_bytes: 64,
           suspect_score: 0.98,
-          instances: 4,
+          retained_objects: 4,
           description: "Cache retains request objects",
           provenance: [],
         },
@@ -345,7 +345,7 @@ describe("parseAnalysisArtifact", () => {
           retained_size_bytes: 1024,
           shallow_size_bytes: 64,
           suspect_score: 0.98,
-          instances: 4,
+          retained_objects: 4,
           description: "Cache retains request objects",
         },
       ],
@@ -581,7 +581,7 @@ describe("parseAnalysisArtifact", () => {
             leak_kind: "CACHE",
             severity: "HIGH",
             retained_size_bytes: 1024,
-            instances: 4,
+            retained_objects: 4,
             description: "Cache retains request objects",
             provenance: [{ kind: "FALLBACK", detail: null }],
           },
@@ -822,4 +822,13 @@ describe("parseAnalysisArtifact", () => {
     const parsed = parseAnalysisArtifact(buildArtifactWithOptionalAnalyzers());
     expect(parsed.pluginResults).toBeUndefined();
   });
+});
+
+it("keeps an unknown object count unknown", () => {
+  const input = buildArtifactWithOptionalAnalyzers();
+  const artifact = parseAnalysisArtifact({
+    ...input,
+    summary: { ...input.summary, total_objects: null },
+  });
+  expect(artifact.summary.totalObjects).toBeNull();
 });

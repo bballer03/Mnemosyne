@@ -1,19 +1,15 @@
+use crate::snapshot::Snapshot;
 use std::collections::{HashSet, VecDeque};
 
-use crate::hprof::{ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
 
 const REFERENCE_CHAIN_DEPTH: usize = 4;
 
-pub(crate) fn build_reference_chain(graph: &ObjectGraph, obj_id: ObjectId) -> Vec<String> {
+pub(crate) fn build_reference_chain(graph: &impl Snapshot, obj_id: ObjectId) -> Vec<String> {
     let gc_roots: HashSet<ObjectId> = graph
-        .gc_roots
+        .gc_roots()
         .iter()
-        .filter_map(|root| {
-            graph
-                .objects
-                .contains_key(&root.object_id)
-                .then_some(root.object_id)
-        })
+        .filter_map(|root| graph.object(root.object_id).map(|object| object.id()))
         .collect();
     let mut queue = VecDeque::from([vec![obj_id]]);
     let mut seen = HashSet::from([obj_id]);
@@ -36,10 +32,7 @@ pub(crate) fn build_reference_chain(graph: &ObjectGraph, obj_id: ObjectId) -> Ve
             continue;
         }
 
-        let mut referrers = graph.get_referrers(current);
-        referrers.sort_unstable();
-
-        for referrer in referrers {
+        for referrer in graph.inbounds(current) {
             if seen.insert(referrer) {
                 let mut next_path = path.clone();
                 next_path.push(referrer);
@@ -55,7 +48,11 @@ pub(crate) fn build_reference_chain(graph: &ObjectGraph, obj_id: ObjectId) -> Ve
     )
 }
 
-fn materialize_chain(graph: &ObjectGraph, path: &[ObjectId], include_gc_root: bool) -> Vec<String> {
+fn materialize_chain(
+    graph: &impl Snapshot,
+    path: &[ObjectId],
+    include_gc_root: bool,
+) -> Vec<String> {
     let mut chain: Vec<String> = path
         .iter()
         .rev()
@@ -69,10 +66,10 @@ fn materialize_chain(graph: &ObjectGraph, path: &[ObjectId], include_gc_root: bo
     chain
 }
 
-fn class_name_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> String {
+fn class_name_for_object(graph: &impl Snapshot, obj_id: ObjectId) -> String {
     graph
-        .get_object(obj_id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(obj_id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .unwrap_or("<unknown>")
         .to_string()
 }

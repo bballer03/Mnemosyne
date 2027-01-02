@@ -268,7 +268,7 @@ export function LeakTable({
                     <td style={{ padding: "0.9rem 0.4rem", borderTop: "1px solid #1e293b", verticalAlign: "top" }}>
                       <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{leak.className}</div>
                       <div style={{ color: "#64748b", fontSize: "0.86rem", marginTop: "0.25rem" }}>
-                        {leak.instances.toLocaleString()} instances
+                        {leak.retainedObjects?.toLocaleString() ?? "not available"} retained objects
                       </div>
                       {leak.provenance.length > 0 ? (
                         <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.45rem" }}>

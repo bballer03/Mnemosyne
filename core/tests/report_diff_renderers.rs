@@ -9,9 +9,9 @@ fn class_only_heap_diff() -> HeapDiff {
     HeapDiff {
         before: String::from("before.hprof"),
         after: String::from("after.hprof"),
-        delta_bytes: 52 * 1024 * 1024,
-        delta_objects: 3,
-        changed_classes: vec![
+        delta_bytes: Some(52 * 1024 * 1024),
+        delta_objects: Some(3),
+        changed_classes: Some(vec![
             ClassDelta {
                 name: String::from("com.example.Cache"),
                 before_bytes: 10 * 1024 * 1024,
@@ -22,7 +22,7 @@ fn class_only_heap_diff() -> HeapDiff {
                 before_bytes: 3 * 1024 * 1024,
                 after_bytes: 1024 * 1024,
             },
-        ],
+        ]),
         class_diff: Some(vec![
             ClassLevelDelta {
                 class_name: String::from("com.example.Cache"),
@@ -44,6 +44,8 @@ fn class_only_heap_diff() -> HeapDiff {
             },
         ]),
         object_diff: None,
+        changed_class_total: Some(2),
+        class_diff_total: None,
     }
 }
 
@@ -64,6 +66,7 @@ fn object_diff_report() -> ObjectDiffReport {
         fingerprint_collisions_before: 1,
         fingerprint_collisions_after: 0,
         matched_pairs: 5,
+        ..Default::default()
     };
     report.added.push(ObjectDelta {
         class_name: String::from("com.example.UserSession"),
@@ -149,10 +152,10 @@ fn text_renderer_byte_identical_to_pre_slice_f_class_diff() {
         "    - com.example.Cache: +52.00 MB (before 10.00 MB -> after 62.00 MB)\n",
         "    - com.example.Session: -2.00 MB (before 3.00 MB -> after 1.00 MB)\n",
         "  Class-level retained deltas:\n",
-        "Class               | Instances |         Shallow | Retained Delta\n",
-        "--------------------+-----------+-----------------+---------------\n",
-        "com.example.Cache   |        +2 | 5.00 -> 7.00 MB |      +55.00 MB\n",
-        "com.example.Session |        -1 | 3.00 -> 1.00 MB |       -2.00 MB",
+        "Class               | Instances |            Shallow | Retained Delta\n",
+        "--------------------+-----------+--------------------+---------------\n",
+        "com.example.Cache   |        +2 | 5.00 MB -> 7.00 MB |      +55.00 MB\n",
+        "com.example.Session |        -1 | 3.00 MB -> 1.00 MB |       -2.00 MB",
     );
 
     assert_eq!(render_text(&diff), expected);
@@ -249,4 +252,16 @@ fn toon_renderer_deterministic() {
         render(&diff, Format::Toon).expect("toon render should succeed"),
         render_toon(&diff)
     );
+}
+
+#[test]
+fn a_cut_diff_list_says_how_many_rows_there_are() {
+    let mut diff = class_only_heap_diff();
+    diff.changed_class_total = Some(12);
+    diff.class_diff_total = Some(57);
+    let text = render_text(&diff);
+    assert!(text.contains("Showing 2 of 12 changed classes."), "{text}");
+    assert!(text.contains("Showing 2 of 57 changed classes."), "{text}");
+    let toon = render_toon(&diff);
+    assert!(toon.contains("changed_class_total=12"), "{toon}");
 }

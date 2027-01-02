@@ -8,6 +8,8 @@ export type HeapQueryCell = string | number | boolean | null;
 export type HeapQueryResult = {
   columns: string[];
   rows: HeapQueryCell[][];
+  /** What was left out to keep the reply a usable size. */
+  note?: string;
 };
 
 export type HeapQueryErrorLocation = {
@@ -26,11 +28,15 @@ export type ObjectReferenceEntry = {
 export type ObjectReferencesResult = {
   objectId: string;
   references: ObjectReferenceEntry[];
+  /** How many there are; `references` holds the first of them. */
+  total: number;
 };
 
 export type ObjectReferrersResult = {
   objectId: string;
   referrers: ObjectReferenceEntry[];
+  /** How many there are; `referrers` holds the first of them. */
+  total: number;
 };
 
 export type ClassInstanceEntry = {
@@ -95,6 +101,7 @@ export type ObjectInspection = {
   referrersIn: ObjectInspectionRef[];
   dominatorParent?: ObjectInspectionRef;
   dominatorChildren: ObjectInspectionRef[];
+  dominatorChildrenTotal: number;
 };
 
 export type HeapExplorerHostBridge = {
@@ -279,6 +286,7 @@ function parseHeapQueryResult(value: unknown): HeapQueryResult {
   return {
     columns: readStringArray(value.columns, "query.columns"),
     rows: readRows(value.rows, "query.rows"),
+    ...(typeof value.note === "string" ? { note: value.note } : {}),
   };
 }
 
@@ -332,6 +340,7 @@ function parseObjectReferencesResult(value: unknown): ObjectReferencesResult {
 
   return {
     objectId: readString(value.objectId, "references.objectId"),
+    total: readCount(value.total, "references.total"),
     references: value.references.map((entry, index) => parseObjectReferenceEntry(entry, `references.references[${index}]`)),
   };
 }
@@ -347,6 +356,7 @@ function parseObjectReferrersResult(value: unknown): ObjectReferrersResult {
 
   return {
     objectId: readString(value.objectId, "referrers.objectId"),
+    total: readCount(value.total, "referrers.total"),
     referrers: value.referrers.map((entry, index) => parseObjectReferenceEntry(entry, `referrers.referrers[${index}]`)),
   };
 }
@@ -506,6 +516,7 @@ function parseObjectInspection(value: unknown): ObjectInspection {
       value.dominator_parent === null || value.dominator_parent === undefined
         ? undefined
         : parseObjectInspectionRef(value.dominator_parent, "inspection.dominator_parent"),
+    dominatorChildrenTotal: readCount(value.dominator_children_total, "inspection.dominator_children_total"),
     dominatorChildren: value.dominator_children.map((entry, index) =>
       parseObjectInspectionRef(entry, `inspection.dominator_children[${index}]`),
     ),

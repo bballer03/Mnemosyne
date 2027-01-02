@@ -1,6 +1,8 @@
+use super::{Heaps, Object, ObjectTable};
+use crate::graph::UnreachableSet;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 /// Unique identifier for a heap object (HPROF object ID).
@@ -15,33 +17,62 @@ pub type ClassId = u64;
 /// retained size computation, and all graph-backed analysis depend on.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectGraph {
-    /// All heap objects indexed by their object ID.
-    pub objects: HashMap<ObjectId, HeapObject>,
+    /// All heap objects, found by their object ID.
+    pub(crate) objects: ObjectTable,
 
     /// Class metadata indexed by class object ID.
-    pub classes: HashMap<ClassId, ClassInfo>,
+    pub(crate) classes: HashMap<ClassId, ClassInfo>,
 
     /// GC root entries — objects directly reachable from the VM root set.
-    pub gc_roots: Vec<GcRoot>,
+    pub(crate) gc_roots: Vec<GcRoot>,
 
     /// String table: HPROF string ID → string value.
     /// Used to resolve class names, field names, etc.
-    pub strings: HashMap<u64, String>,
+    pub(crate) strings: HashMap<u64, String>,
+
+    /// Each class's static fields, in the order of the dump, which is also the
+    /// order of [`ClassInfo::static_references`].
+    #[serde(default)]
+    pub(crate) statics: HashMap<ClassId, Vec<(String, FieldValue)>>,
 
     /// LOAD_CLASS entries: class serial → (class_obj_id, name_string_id).
-    pub loaded_classes: HashMap<u32, LoadedClass>,
+    pub(crate) loaded_classes: HashMap<u32, LoadedClass>,
 
     /// Parsed STACK_TRACE records keyed by trace serial.
-    pub stack_traces: HashMap<u32, StackTrace>,
+    pub(crate) stack_traces: HashMap<u32, StackTrace>,
 
     /// Parsed STACK_FRAME records keyed by frame ID.
-    pub stack_frames: HashMap<ObjectId, StackFrame>,
+    pub(crate) stack_frames: HashMap<ObjectId, StackFrame>,
+
+    /// The objects no GC root led to. They are gone from `objects` unless the
+    /// parse was asked to keep them.
+    pub(crate) unreachable: UnreachableSet,
+
+    /// The heaps of the file, and which one this graph is.
+    #[serde(default)]
+    pub(crate) heaps: Heaps,
+
+    /// When the dump was written, from the HPROF header: milliseconds since
+    /// 1970, or 0 where the file does not say.
+    #[serde(default)]
+    pub(crate) taken_millis: u64,
 
     /// The identifier size from the HPROF header (4 or 8 bytes).
-    pub identifier_size: u8,
+    pub(crate) identifier_size: u8,
+
+    /// Bytes per reference on the dumping JVM's heap: the identifier size, or 4
+    /// under compressed oops.
+    pub(crate) reference_size: u8,
+
+    /// The byte order of UTF-16 text in `byte[]` strings. It is the dumping
+    /// machine's, so little-endian unless the dump says otherwise. `char[]`
+    /// elements are always big-endian, like the rest of the file.
+    pub(crate) utf16_big_endian: bool,
 }
 
-/// A single heap object (instance, object array, or primitive array).
+/// A heap object to put into a graph built by hand in a test. The graph itself
+/// holds objects as arrays; read them as [`Object`].
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeapObject {
     /// The object's unique ID in the heap.
@@ -52,7 +83,7 @@ pub struct HeapObject {
 
     /// Shallow size in bytes (instance size for instances,
     /// header + element data for arrays).
-    pub shallow_size: u32,
+    pub shallow_size: u64,
 
     /// Object IDs referenced by this object's fields or array elements.
     /// For INSTANCE_DUMP: reference-type field values.
@@ -81,13 +112,15 @@ pub struct StackTrace {
 pub struct StackFrame {
     pub frame_id: ObjectId,
     pub method_name: String,
+    /// As the dump writes it, such as `(J)V`.
+    pub signature: String,
     pub class_name: String,
     pub source_file: Option<String>,
     pub line_number: i32,
 }
 
 /// Discriminant for the type of heap object.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ObjectKind {
     /// A class instance (INSTANCE_DUMP).
     Instance,
@@ -177,8 +210,23 @@ pub enum GcRootType {
         thread_serial: u32,
         stack_trace_serial: u32,
     },
+    /// Not in the dump: added so that kept unreachable objects are reachable.
+    Unreachable,
     /// Catch-all for root types we don't specifically handle.
     Unknown(u8),
+}
+
+impl GcRootType {
+    /// The serial of the thread whose stack or locals hold this root.
+    pub fn thread_context(&self) -> Option<u32> {
+        match *self {
+            Self::JniLocal { thread_serial, .. }
+            | Self::JavaFrame { thread_serial, .. }
+            | Self::NativeStack { thread_serial }
+            | Self::ThreadBlock { thread_serial } => Some(thread_serial),
+            _ => None,
+        }
+    }
 }
 
 /// LOAD_CLASS record data.
@@ -205,8 +253,34 @@ pub mod field_types {
     pub const LONG: u8 = 11;
 }
 
+/// A float is written as its bits: JSON has no NaN or infinity.
+mod f32_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+        u32::deserialize(deserializer).map(f32::from_bits)
+    }
+}
+
+/// As [`f32_bits`].
+mod f64_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        u64::deserialize(deserializer).map(f64::from_bits)
+    }
+}
+
 /// Typed representation of a single field value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FieldValue {
     Boolean(bool),
     Byte(i8),
@@ -214,8 +288,8 @@ pub enum FieldValue {
     Short(i16),
     Int(i32),
     Long(i64),
-    Float(f32),
-    Double(f64),
+    Float(#[serde(with = "f32_bits")] f32),
+    Double(#[serde(with = "f64_bits")] f64),
     ObjectRef(Option<ObjectId>),
 }
 
@@ -232,28 +306,29 @@ pub fn field_value_size(field_type: u8, identifier_size: u8) -> Option<u8> {
     }
 }
 
-/// Read a single named field from a HeapObject's field_data.
+/// Read a single named field from an object's field data.
 /// Returns None if the field is not found or field_data is empty.
 pub fn read_field(
-    object: &HeapObject,
+    object: Object<'_>,
     classes: &HashMap<ClassId, ClassInfo>,
     field_name: &str,
     id_size: u8,
 ) -> Option<FieldValue> {
-    if object.field_data.is_empty() {
+    let data = object.field_data();
+    if data.is_empty() {
         return None;
     }
 
     let mut offset = 0usize;
     for descriptor in class_field_layout(classes, object.class_id) {
         let width = usize::from(field_value_size(descriptor.field_type, id_size)?);
-        if offset + width > object.field_data.len() {
+        if offset + width > data.len() {
             return None;
         }
 
         if descriptor.name.as_deref() == Some(field_name) {
             return read_field_value(
-                &object.field_data[offset..offset + width],
+                &data[offset..offset + width],
                 descriptor.field_type,
                 id_size,
             );
@@ -265,13 +340,14 @@ pub fn read_field(
     None
 }
 
-/// Read all fields from a HeapObject.
+/// Read all fields of an object.
 pub fn read_all_fields(
-    object: &HeapObject,
+    object: Object<'_>,
     classes: &HashMap<ClassId, ClassInfo>,
     id_size: u8,
 ) -> Vec<(String, FieldValue)> {
-    if object.field_data.is_empty() {
+    let data = object.field_data();
+    if data.is_empty() {
         return Vec::new();
     }
 
@@ -285,12 +361,12 @@ pub fn read_all_fields(
         let Some(width) = field_value_size(descriptor.field_type, id_size).map(usize::from) else {
             break;
         };
-        if offset + width > object.field_data.len() {
+        if offset + width > data.len() {
             break;
         }
 
         if let Some(value) = read_field_value(
-            &object.field_data[offset..offset + width],
+            &data[offset..offset + width],
             descriptor.field_type,
             id_size,
         ) {
@@ -323,8 +399,8 @@ fn class_field_layout(
             return;
         };
 
-        collect(classes, class_info.super_class_id, fields);
         fields.extend(class_info.instance_fields.iter().cloned());
+        collect(classes, class_info.super_class_id, fields);
     }
 
     let mut fields = Vec::new();
@@ -332,7 +408,7 @@ fn class_field_layout(
     fields
 }
 
-fn read_field_value(bytes: &[u8], field_type: u8, id_size: u8) -> Option<FieldValue> {
+pub(crate) fn read_field_value(bytes: &[u8], field_type: u8, id_size: u8) -> Option<FieldValue> {
     let mut cursor = Cursor::new(bytes);
     match field_type {
         field_types::BOOLEAN => Some(FieldValue::Boolean(bytes.first().copied()? != 0)),
@@ -359,63 +435,207 @@ impl ObjectGraph {
     /// Create an empty object graph.
     pub fn new(identifier_size: u8) -> Self {
         Self {
-            objects: HashMap::new(),
+            objects: ObjectTable::default(),
             classes: HashMap::new(),
             gc_roots: Vec::new(),
             strings: HashMap::new(),
+            statics: HashMap::new(),
             loaded_classes: HashMap::new(),
             stack_traces: HashMap::new(),
             stack_frames: HashMap::new(),
+            unreachable: UnreachableSet::default(),
             identifier_size,
+            reference_size: identifier_size,
+            heaps: Heaps::default(),
+            taken_millis: 0,
+            utf16_big_endian: false,
         }
     }
 
+    /// Add an object, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_object(&mut self, object: HeapObject) {
+        self.objects.insert(object.id, object);
+    }
+
+    /// Add a class, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_class(&mut self, class: ClassInfo) {
+        self.classes.insert(class.class_obj_id, class);
+    }
+
+    /// A copy of an object, to change in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn copy_object(&self, id: ObjectId) -> HeapObject {
+        let object = self.objects.get(&id).expect("an object to copy");
+        HeapObject {
+            id,
+            class_id: object.class_id,
+            shallow_size: object.shallow_size,
+            references: object.references().collect(),
+            field_data: object.field_data().to_vec(),
+            kind: object.kind,
+        }
+    }
+
+    /// Change an object, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn change_object(&mut self, id: ObjectId, change: impl FnOnce(&mut HeapObject)) {
+        let mut object = self.copy_object(id);
+        change(&mut object);
+        self.objects.insert(id, object);
+    }
+
+    /// Add a stack trace, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_stack_trace(&mut self, trace: StackTrace) {
+        self.stack_traces.insert(trace.serial, trace);
+    }
+
+    /// Add a stack frame, in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_stack_frame(&mut self, frame: StackFrame) {
+        self.stack_frames.insert(frame.frame_id, frame);
+    }
+
+    /// Add a GC root record, to build a graph by hand in a test.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn insert_gc_root(&mut self, root: GcRoot) {
+        self.gc_roots.push(root);
+    }
+
     /// Resolve the fully-qualified class name for a given class ID.
-    pub fn class_name(&self, class_id: ClassId) -> Option<&str> {
+    pub(crate) fn class_name(&self, class_id: ClassId) -> Option<&str> {
         self.classes.get(&class_id)?.name.as_deref()
     }
 
-    /// Returns all objects that reference the given object ID.
-    /// Note: this is O(n) over all objects. For frequent use,
-    /// an inverted index should be built separately.
-    pub fn referrers(&self, target: ObjectId) -> Vec<ObjectId> {
+    /// Everything that keeps alive from `object`: its class, then its fields,
+    /// elements or (for a class object) superclass, loader and statics.
+    pub(crate) fn outgoing<'a>(&self, object: Object<'a>) -> impl Iterator<Item = ObjectId> + 'a {
+        // Class id 0 means unknown; object 0 is the system class loader.
+        (object.class_id != 0)
+            .then_some(object.class_id)
+            .into_iter()
+            .chain(object.references())
+    }
+
+    /// [`Self::outgoing`] by object number, without the references that have
+    /// no object.
+    pub(crate) fn outgoing_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
         self.objects
+            .class_object(number as usize)
+            .into_iter()
+            .chain(self.objects.target_numbers(number as usize))
+    }
+
+    pub(crate) fn incoming_numbers(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
+        self.objects.inbound(number as usize).iter().copied()
+    }
+
+    pub(crate) fn shallow_size(&self, number: u32) -> u64 {
+        self.objects.shallow_size(number as usize)
+    }
+
+    /// The `at`-th place of [`Self::outgoing_numbers`], counting those that
+    /// have no object: `None` past the last one. The first is the class.
+    pub(crate) fn outgoing_slot(&self, number: u32, at: u32) -> Option<Option<u32>> {
+        match at.checked_sub(1) {
+            None => Some(self.objects.class_object(number as usize)),
+            Some(reference) => self.objects.target(number as usize, reference as usize),
+        }
+    }
+
+    /// The roots that reachability starts from. A thread's locals and stack
+    /// entries are not among them: the thread object references them, so it
+    /// dominates them. `gc_roots` still lists every record of the dump.
+    pub(crate) fn root_object_ids(&self) -> HashSet<ObjectId> {
+        self.root_records().map(|root| root.object_id).collect()
+    }
+
+    /// The records behind [`Self::root_object_ids`].
+    pub(crate) fn root_records(&self) -> impl Iterator<Item = &GcRoot> + '_ {
+        let threads: HashSet<u32> = self.threads().map(|(serial, _)| serial).collect();
+        self.gc_roots.iter().filter(move |root| {
+            root.root_type
+                .thread_context()
+                .is_none_or(|serial| !threads.contains(&serial))
+                && self.objects.contains_key(&root.object_id)
+        })
+    }
+
+    /// (thread serial, thread object) for each thread object in the dump. The
+    /// HPROF agent also writes threads without an object, with id 0: their
+    /// locals are roots on their own.
+    pub(crate) fn threads(&self) -> impl Iterator<Item = (u32, ObjectId)> + '_ {
+        self.gc_roots
             .iter()
-            .filter(|(_, obj)| obj.references.contains(&target))
-            .map(|(id, _)| *id)
-            .collect()
+            .filter_map(|root| match root.root_type {
+                GcRootType::ThreadObject { thread_serial, .. }
+                    if root.object_id != 0 && self.objects.contains_key(&root.object_id) =>
+                {
+                    Some((thread_serial, root.object_id))
+                }
+                _ => None,
+            })
+    }
+
+    /// The elements of the object array with this number, null as `None`.
+    /// Empty for anything else, and if the dump cannot be read.
+    pub(crate) fn elements(&self, number: u32) -> impl Iterator<Item = Option<ObjectId>> + '_ {
+        let width = usize::from(self.identifier_size).clamp(1, 8);
+        let bytes = self.objects.element_bytes(number as usize, width);
+        bytes.chunks_exact(width).map(|element| {
+            let id = element.iter().fold(0, |id, &b| id << 8 | u64::from(b));
+            (id != 0).then_some(id)
+        })
+    }
+
+    /// `class`'s static fields.
+    pub(crate) fn statics(&self, class: ClassId) -> &[(String, FieldValue)] {
+        self.statics.get(&class).map_or(&[], Vec::as_slice)
+    }
+
+    /// The element at `at` of the object array with this number, null as
+    /// `None`; `None` outside it.
+    pub(crate) fn element(&self, number: u32, at: usize) -> Option<Option<ObjectId>> {
+        let width = usize::from(self.identifier_size).clamp(1, 8);
+        let bytes = self.objects.element_bytes(number as usize, width);
+        let element = bytes.chunks_exact(width).nth(at)?;
+        let id = element.iter().fold(0, |id, &b| id << 8 | u64::from(b));
+        Some((id != 0).then_some(id))
+    }
+
+    /// The objects `id` references, its class first, each once: MAT's outbound
+    /// references. Null fields and references to missing objects are left out.
+    pub(crate) fn outbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        self.objects.number_of(id).map_or_else(Vec::new, |number| {
+            let numbers = self.objects.outbound(number).into_iter();
+            numbers.map(|to| self.objects.ids()[to as usize]).collect()
+        })
+    }
+
+    /// The objects that reference `id`, each once, in address order: MAT's
+    /// inbound references. A class object's include its instances.
+    pub(crate) fn inbounds(&self, id: ObjectId) -> Vec<ObjectId> {
+        self.objects.number_of(id).map_or_else(Vec::new, |number| {
+            let numbers = self.objects.inbound(number).iter();
+            numbers
+                .map(|&from| self.objects.ids()[from as usize])
+                .collect()
+        })
     }
 
     /// Returns the total number of objects in the graph.
-    pub fn object_count(&self) -> usize {
+    pub(crate) fn object_count(&self) -> usize {
         self.objects.len()
     }
 
     /// Returns the total shallow size of all objects.
-    pub fn total_shallow_size(&self) -> u64 {
-        self.objects
-            .values()
-            .map(|obj| u64::from(obj.shallow_size))
+    pub(crate) fn total_shallow_size(&self) -> u64 {
+        // The sizes only: an object built whole reads every column.
+        (0..self.objects.len())
+            .map(|number| self.objects.shallow_size(number))
             .sum()
-    }
-
-    /// Look up a specific object by ID.
-    pub fn get_object(&self, id: ObjectId) -> Option<&HeapObject> {
-        self.objects.get(&id)
-    }
-
-    /// Returns the outgoing references (objects this object points to).
-    pub fn get_references(&self, id: ObjectId) -> Vec<ObjectId> {
-        self.objects
-            .get(&id)
-            .map(|obj| obj.references.clone())
-            .unwrap_or_default()
-    }
-
-    /// Returns objects that reference the given object ID.
-    /// Delegates to the existing `referrers()` method.
-    pub fn get_referrers(&self, id: ObjectId) -> Vec<ObjectId> {
-        self.referrers(id)
     }
 }
 
@@ -444,81 +664,12 @@ mod tests {
     }
 
     fn encode_test_field_data() -> Vec<u8> {
+        // HPROF order: the class's own fields, then the inherited ones.
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&42i32.to_be_bytes());
         bytes.extend_from_slice(&0x99u64.to_be_bytes());
         bytes.push(1);
+        bytes.extend_from_slice(&42i32.to_be_bytes());
         bytes
-    }
-
-    fn make_test_graph() -> ObjectGraph {
-        let mut graph = ObjectGraph::new(8);
-
-        graph.objects.insert(
-            1,
-            HeapObject {
-                id: 1,
-                class_id: 100,
-                shallow_size: 32,
-                references: vec![2, 3],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-        graph.objects.insert(
-            2,
-            HeapObject {
-                id: 2,
-                class_id: 100,
-                shallow_size: 16,
-                references: vec![3],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-        graph.objects.insert(
-            3,
-            HeapObject {
-                id: 3,
-                class_id: 100,
-                shallow_size: 8,
-                references: vec![],
-                field_data: Vec::new(),
-                kind: ObjectKind::Instance,
-            },
-        );
-
-        graph
-    }
-
-    #[test]
-    fn get_object_returns_existing() {
-        let graph = make_test_graph();
-        let obj = graph.get_object(1).unwrap();
-        assert_eq!(obj.id, 1);
-        assert_eq!(obj.shallow_size, 32);
-        assert!(graph.get_object(999).is_none());
-    }
-
-    #[test]
-    fn get_references_returns_outgoing() {
-        let graph = make_test_graph();
-        let refs = graph.get_references(1);
-        assert_eq!(refs, vec![2, 3]);
-        let refs2 = graph.get_references(3);
-        assert!(refs2.is_empty());
-        let refs_missing = graph.get_references(999);
-        assert!(refs_missing.is_empty());
-    }
-
-    #[test]
-    fn get_referrers_returns_incoming() {
-        let graph = make_test_graph();
-        let mut referrers = graph.get_referrers(3);
-        referrers.sort();
-        assert_eq!(referrers, vec![1, 2]);
-        let referrers1 = graph.get_referrers(1);
-        assert!(referrers1.is_empty());
     }
 
     #[test]
@@ -559,18 +710,21 @@ mod tests {
         };
 
         assert_eq!(
-            read_field(&object, &graph.classes, "count", 8),
+            read_field(Object::from(&object), &graph.classes, "count", 8),
             Some(FieldValue::Int(42))
         );
         assert_eq!(
-            read_field(&object, &graph.classes, "next", 8),
+            read_field(Object::from(&object), &graph.classes, "next", 8),
             Some(FieldValue::ObjectRef(Some(0x99)))
         );
         assert_eq!(
-            read_field(&object, &graph.classes, "active", 8),
+            read_field(Object::from(&object), &graph.classes, "active", 8),
             Some(FieldValue::Boolean(true))
         );
-        assert_eq!(read_field(&object, &graph.classes, "missing", 8), None);
+        assert_eq!(
+            read_field(Object::from(&object), &graph.classes, "missing", 8),
+            None
+        );
     }
 
     #[test]
@@ -610,13 +764,13 @@ mod tests {
             kind: ObjectKind::Instance,
         };
 
-        let fields = read_all_fields(&object, &graph.classes, 8);
+        let fields = read_all_fields(Object::from(&object), &graph.classes, 8);
         assert_eq!(fields.len(), 3);
-        assert_eq!(fields[0], ("count".into(), FieldValue::Int(42)));
         assert_eq!(
-            fields[1],
+            fields[0],
             ("next".into(), FieldValue::ObjectRef(Some(0x99)))
         );
-        assert_eq!(fields[2], ("active".into(), FieldValue::Boolean(true)));
+        assert_eq!(fields[1], ("active".into(), FieldValue::Boolean(true)));
+        assert_eq!(fields[2], ("count".into(), FieldValue::Int(42)));
     }
 }

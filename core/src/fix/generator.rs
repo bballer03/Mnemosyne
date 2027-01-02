@@ -53,7 +53,9 @@ pub struct FixSuggestion {
     pub target_file: String,
     pub description: String,
     pub diff: String,
-    pub confidence: f32,
+    /// What the provider that wrote the fix said; absent for a template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     pub style: FixStyle,
 }
 
@@ -61,14 +63,18 @@ pub struct FixSuggestion {
 pub struct FixResponse {
     pub suggestions: Vec<FixSuggestion>,
     pub project_root: Option<PathBuf>,
+    /// Why there is no suggestion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_available: Option<String>,
     /// Provenance markers (e.g. synthetic / placeholder when real fix pipeline is not wired).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provenance: Vec<ProvenanceMarker>,
 }
 
-/// Generate fix suggestions for a heap + leak combination. The current path
-/// falls back to lightweight placeholder guidance until provider-backed
-/// source-aware remediation is available.
+/// Generate fix suggestions for a heap + leak combination. A suggestion needs a
+/// source file under `project_root`; without one the response says why. The
+/// current path falls back to a template patch for that file until
+/// provider-backed source-aware remediation is available.
 pub async fn propose_fix(request: FixRequest) -> CoreResult<FixResponse> {
     let mut config = AppConfig::default();
     config.ai.enabled = true;
@@ -84,15 +90,22 @@ pub async fn propose_fix_with_config(
     let mut analysis_config = config.clone();
     analysis_config.ai.enabled = false;
 
+    // The suspects `leaks` shows; a suspect asked for by id may be a lower one.
+    let mut leak_options = crate::analysis::LeakDetectionOptions::from(&config.analysis);
+    if request.leak_id.is_some() {
+        leak_options.min_severity = LeakSeverity::Low;
+    }
+
     let analysis = analyze_heap(AnalyzeRequest {
         heap_path: request.heap_path.clone(),
         config: analysis_config,
-        leak_options: crate::analysis::LeakDetectionOptions::new(LeakSeverity::Low),
+        leak_options,
         enable_ai: false,
         histogram_group_by: HistogramGroupBy::Class,
         ..AnalyzeRequest::default()
     })
     .await?;
+    analysis.require_leak_suspects()?;
 
     propose_fix_for_leaks_with_config(&analysis.leaks, &request, &config).await
 }
@@ -108,84 +121,85 @@ pub(crate) async fn propose_fix_for_leaks_with_config(
 
     let leaks = focus_leaks(leaks, request.leak_id.as_deref());
     let Some(leak) = leaks.into_iter().next() else {
-        return Ok(FixResponse {
-            suggestions: Vec::new(),
-            project_root: request.project_root.clone(),
-            provenance: Vec::new(),
-        });
+        return Ok(no_fix(request, "no leak suspects detected".into()));
     };
+
+    let class = &leak.class_name;
+    let Some(root) = request.project_root.as_deref() else {
+        let reason = format!("no project root was given to find the source file of {class}");
+        return Ok(no_fix(request, reason));
+    };
+    let Some(source) = source_snippet_for_leak(&leak, root) else {
+        let reason = format!("no source file for {class} under {}", root.display());
+        return Ok(no_fix(request, reason));
+    };
+    let template = || build_suggestion(&leak, &source.target_file, &request.style);
 
     let mut provenance = Vec::new();
     let suggestion = if config.ai.enabled
         && matches!(config.ai.mode, crate::config::AiMode::Provider)
     {
-        if let Some(root) = request.project_root.as_deref() {
-            if let Some(source) = source_snippet_for_leak(&leak, root) {
-                let prompt = build_provider_fix_prompt(
-                    &leak,
-                    &request.style,
-                    &source.diff_target_file,
-                    &source.snippet,
-                    &request.heap_path,
-                );
-                let prompt = crate::analysis::redact_provider_prompt(prompt, &config.ai)?;
-                let ai_config = config.ai.clone();
-                let draft_result = tokio::task::spawn_blocking(move || {
-                    crate::analysis::complete_provider_prompt(prompt, &ai_config)
-                        .and_then(|raw| parse_provider_fix_response(&raw))
-                })
-                .await;
-                match draft_result.map_err(|err| crate::CoreError::Other(err.into())) {
-                    Ok(Ok(draft))
-                        if validate_provider_fix_diff(&draft.diff, &source.diff_target_file) =>
-                    {
-                        FixSuggestion {
-                            leak_id: leak.id.clone(),
-                            class_name: leak.class_name.clone(),
-                            target_file: source.target_file,
-                            description: draft.description,
-                            diff: draft.diff,
-                            confidence: draft.confidence,
-                            style: request.style.clone(),
-                        }
-                    }
-                    Ok(Ok(_)) => {
-                        provenance = fallback_provenance(
-                            "Provider-backed fix generation returned a diff that failed local validation.",
-                        );
-                        build_suggestion(&leak, request.project_root.as_deref(), &request.style)
-                    }
-                    Ok(Err(_)) | Err(_) => {
-                        provenance = fallback_provenance(
-                            "Provider-backed fix generation was unavailable; returned heuristic guidance instead.",
-                        );
-                        build_suggestion(&leak, request.project_root.as_deref(), &request.style)
-                    }
+        let prompt = build_provider_fix_prompt(
+            &leak,
+            &request.style,
+            &source.diff_target_file,
+            &source.snippet,
+            &request.heap_path,
+        );
+        let prompt = crate::analysis::redact_provider_prompt(prompt, &config.ai)?;
+        let ai_config = config.ai.clone();
+        let draft_result = tokio::task::spawn_blocking(move || {
+            crate::analysis::complete_provider_prompt(prompt, &ai_config)
+                .and_then(|raw| parse_provider_fix_response(&raw))
+        })
+        .await;
+        match draft_result.map_err(|err| crate::CoreError::Other(err.into())) {
+            Ok(Ok(draft)) if validate_provider_fix_diff(&draft.diff, &source.diff_target_file) => {
+                FixSuggestion {
+                    leak_id: leak.id.clone(),
+                    class_name: leak.class_name.clone(),
+                    target_file: source.target_file.clone(),
+                    description: draft.description,
+                    diff: draft.diff,
+                    confidence: Some(draft.confidence),
+                    style: request.style.clone(),
                 }
-            } else {
-                provenance = fallback_provenance(
-                    "Provider-backed fix generation was skipped because source targeting or snippet extraction was unavailable.",
-                );
-                build_suggestion(&leak, request.project_root.as_deref(), &request.style)
             }
-        } else {
-            provenance = fallback_provenance(
-                "Provider-backed fix generation was skipped because project_root was not provided.",
-            );
-            build_suggestion(&leak, request.project_root.as_deref(), &request.style)
+            Ok(Ok(_)) => {
+                provenance = fallback_provenance(
+                    "Provider-backed fix generation returned a diff that failed local validation.",
+                );
+                template()
+            }
+            Ok(Err(_)) | Err(_) => {
+                provenance = fallback_provenance(
+                    "Provider-backed fix generation was unavailable; returned heuristic guidance instead.",
+                );
+                template()
+            }
         }
     } else {
         provenance = fallback_provenance(
             "Provider-backed fix generation was skipped because AI provider mode is not active.",
         );
-        build_suggestion(&leak, request.project_root.as_deref(), &request.style)
+        template()
     };
 
     Ok(FixResponse {
         suggestions: vec![suggestion],
         project_root: request.project_root.clone(),
+        not_available: None,
         provenance,
     })
+}
+
+fn no_fix(request: &FixRequest, reason: String) -> FixResponse {
+    FixResponse {
+        suggestions: Vec::new(),
+        project_root: request.project_root.clone(),
+        not_available: Some(reason),
+        provenance: Vec::new(),
+    }
 }
 
 fn parse_provider_fix_response(response: &str) -> CoreResult<ProviderFixDraft> {
@@ -394,45 +408,21 @@ fn source_snippet_for_leak(leak: &LeakInsight, project_root: &Path) -> Option<So
     })
 }
 
-fn build_suggestion(
-    leak: &LeakInsight,
-    project_root: Option<&Path>,
-    style: &FixStyle,
-) -> FixSuggestion {
-    let target_file = resolve_file_hint(leak, project_root);
+fn build_suggestion(leak: &LeakInsight, target_file: &str, style: &FixStyle) -> FixSuggestion {
     let (description, diff) = match style {
-        FixStyle::Minimal => minimal_fix(leak, &target_file),
-        FixStyle::Defensive => defensive_fix(leak, &target_file),
-        FixStyle::Comprehensive => comprehensive_fix(leak, &target_file),
-    };
-
-    let base_confidence = match leak.severity {
-        LeakSeverity::Low => 0.45,
-        LeakSeverity::Medium => 0.55,
-        LeakSeverity::High => 0.65,
-        LeakSeverity::Critical => 0.72,
+        FixStyle::Minimal => minimal_fix(leak, target_file),
+        FixStyle::Defensive => defensive_fix(leak, target_file),
+        FixStyle::Comprehensive => comprehensive_fix(leak, target_file),
     };
 
     FixSuggestion {
         leak_id: leak.id.clone(),
         class_name: leak.class_name.clone(),
-        target_file,
+        target_file: target_file.to_string(),
         description,
         diff,
-        confidence: (base_confidence + 0.1_f32).min(0.95_f32),
+        confidence: None,
         style: style.clone(),
-    }
-}
-
-fn resolve_file_hint(leak: &LeakInsight, project_root: Option<&Path>) -> String {
-    let relative = leak.class_name.replace('.', "/") + ".java";
-    if let Some(root) = project_root {
-        root.join("src/main/java")
-            .join(&relative)
-            .display()
-            .to_string()
-    } else {
-        relative
     }
 }
 
@@ -484,28 +474,32 @@ mod tests {
             retained_size_bytes: 10,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 2,
+            object_id: None,
+            retained_objects: Some(2),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         };
-        let suggestion = build_suggestion(&leak, None, &FixStyle::Minimal);
+        let suggestion = build_suggestion(&leak, "Foo.java", &FixStyle::Minimal);
         assert!(suggestion.diff.contains("SAFE_CAPACITY"));
         assert_eq!(suggestion.leak_id, leak.id);
+        assert_eq!(suggestion.confidence, None);
     }
 
     #[tokio::test]
     async fn propose_fix_runs_analysis() {
+        let project = project_with_source();
         // Write a tiny fake heap file so analyze_heap has something to parse.
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
         let path = file.path().to_string_lossy().into_owned();
 
         let response = propose_fix_with_config(
             FixRequest {
                 heap_path: path,
-                leak_id: None,
+                leak_id: Some("com.example.CacheLeak".into()),
                 style: FixStyle::Minimal,
-                project_root: None,
+                project_root: Some(project.path().to_path_buf()),
             },
             &AppConfig::default(),
         )
@@ -530,43 +524,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn propose_fix_uses_passed_app_config_for_ai_mode() {
+    async fn propose_fix_without_a_source_file_gives_no_patch() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
-        let path = file.path().to_string_lossy().into_owned();
+        write_leak_hprof(&mut file);
+        let empty = tempfile::tempdir().unwrap();
 
-        let mut config = AppConfig::default();
-        config.ai.enabled = true;
-        config.ai.mode = crate::config::AiMode::Provider;
+        for project_root in [None, Some(empty.path().to_path_buf())] {
+            let response = propose_fix_with_config(
+                FixRequest {
+                    heap_path: file.path().to_string_lossy().into_owned(),
+                    leak_id: Some("com.example.CacheLeak".into()),
+                    style: FixStyle::Minimal,
+                    project_root,
+                },
+                &AppConfig::default(),
+            )
+            .await
+            .unwrap();
 
+            assert!(response.suggestions.is_empty());
+            let reason = response.not_available.unwrap();
+            assert!(reason.contains("com.example.CacheLeak"), "{reason}");
+        }
+
+        // At the default severity `leaks` shows no suspect here, so nor does `fix`.
         let response = propose_fix_with_config(
             FixRequest {
-                heap_path: path,
+                heap_path: file.path().to_string_lossy().into_owned(),
                 leak_id: None,
                 style: FixStyle::Minimal,
-                project_root: None,
+                project_root: Some(project_with_source().path().to_path_buf()),
             },
-            &config,
+            &AppConfig::default(),
         )
         .await
         .unwrap();
-
-        assert!(
-            response.provenance.iter().any(|marker| {
-                marker.kind == ProvenanceKind::Fallback
-                    && marker
-                        .detail
-                        .as_deref()
-                        .is_some_and(|detail| detail.contains("project_root was not provided"))
-            }),
-            "provider-mode config should drive the project_root fallback path"
-        );
+        assert!(response.suggestions.is_empty());
+        assert_eq!(response.not_available.unwrap(), "no leak suspects detected");
     }
 
     #[tokio::test]
     async fn propose_fix_does_not_attempt_provider_when_ai_is_disabled() {
+        let project = project_with_source();
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
         let path = file.path().to_string_lossy().into_owned();
 
         let mut config = AppConfig::default();
@@ -576,9 +577,9 @@ mod tests {
         let response = propose_fix_with_config(
             FixRequest {
                 heap_path: path,
-                leak_id: None,
+                leak_id: Some("com.example.CacheLeak".into()),
                 style: FixStyle::Minimal,
-                project_root: None,
+                project_root: Some(project.path().to_path_buf()),
             },
             &config,
         )
@@ -707,7 +708,9 @@ mod tests {
             retained_size_bytes: 1024,
             shallow_size_bytes: Some(256),
             suspect_score: None,
-            instances: 3,
+            object_id: None,
+            retained_objects: Some(3),
+            suspects_total: None,
             description: "Session cache retains stale entries".into(),
             provenance: Vec::new(),
         };
@@ -729,14 +732,15 @@ mod tests {
 
     #[tokio::test]
     async fn propose_fix_keeps_public_single_argument_entrypoint() {
+        let project = project_with_source();
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut file);
+        write_leak_hprof(&mut file);
 
         let response = propose_fix(FixRequest {
             heap_path: file.path().to_string_lossy().into_owned(),
-            leak_id: None,
+            leak_id: Some("com.example.CacheLeak".into()),
             style: FixStyle::Minimal,
-            project_root: None,
+            project_root: Some(project.path().to_path_buf()),
         })
         .await
         .unwrap();
@@ -782,22 +786,9 @@ mod tests {
         });
 
         let mut heap = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut heap);
+        write_leak_hprof(&mut heap);
 
-        let project = tempfile::tempdir().unwrap();
-        let source_dir = project
-            .path()
-            .join("src")
-            .join("main")
-            .join("java")
-            .join("com")
-            .join("example");
-        std::fs::create_dir_all(&source_dir).unwrap();
-        std::fs::write(
-            source_dir.join("CacheLeak.java"),
-            "package com.example;\npublic class CacheLeak {\n  void retain() {}\n}\n",
-        )
-        .unwrap();
+        let project = project_with_source();
 
         let mut config = AppConfig::default();
         config.ai.enabled = true;
@@ -813,7 +804,7 @@ mod tests {
             .block_on(propose_fix_with_config(
                 FixRequest {
                     heap_path: heap.path().to_string_lossy().into_owned(),
-                    leak_id: None,
+                    leak_id: Some("com.example.CacheLeak".into()),
                     style: FixStyle::Minimal,
                     project_root: Some(project.path().to_path_buf()),
                 },
@@ -835,8 +826,9 @@ mod tests {
 
     #[tokio::test]
     async fn propose_fix_falls_back_to_template_when_provider_fix_is_unavailable() {
+        let project = project_with_source();
         let mut heap = tempfile::NamedTempFile::new().unwrap();
-        write_minimal_hprof(&mut heap);
+        write_leak_hprof(&mut heap);
 
         let mut config = AppConfig::default();
         config.ai.enabled = true;
@@ -845,9 +837,9 @@ mod tests {
         let response = propose_fix_with_config(
             FixRequest {
                 heap_path: heap.path().to_string_lossy().into_owned(),
-                leak_id: None,
+                leak_id: Some("com.example.CacheLeak".into()),
                 style: FixStyle::Minimal,
-                project_root: None,
+                project_root: Some(project.path().to_path_buf()),
             },
             &config,
         )
@@ -866,11 +858,24 @@ mod tests {
             .any(|m| m.kind == ProvenanceKind::Placeholder));
     }
 
-    fn write_minimal_hprof(file: &mut tempfile::NamedTempFile) {
+    /// A project that holds the source file of the fixture's suspect.
+    fn project_with_source() -> tempfile::TempDir {
+        let project = tempfile::tempdir().unwrap();
+        let source_dir = project.path().join("src/main/java/com/example");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(
+            source_dir.join("CacheLeak.java"),
+            "package com.example;\npublic class CacheLeak {\n  void retain() {}\n}\n",
+        )
+        .unwrap();
+        project
+    }
+
+    /// A dump with one leak suspect.
+    fn write_leak_hprof(file: &mut tempfile::NamedTempFile) {
         use std::io::Write;
-        file.write_all(b"JAVA PROFILE 1.0.2\0").unwrap();
-        file.write_all(&4u32.to_be_bytes()).unwrap();
-        file.write_all(&0u64.to_be_bytes()).unwrap();
+        let bytes = crate::hprof::test_fixtures::build_leak_fixture(&["com.example.CacheLeak"]);
+        file.write_all(&bytes).unwrap();
         file.flush().unwrap();
     }
 }

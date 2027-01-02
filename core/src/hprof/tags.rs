@@ -21,20 +21,22 @@ pub const SUB_ROOT_STICKY_CLASS: u8 = 0x05;
 pub const SUB_ROOT_THREAD_BLOCK: u8 = 0x06;
 pub const SUB_ROOT_MONITOR_USED: u8 = 0x07;
 pub const SUB_ROOT_THREAD_OBJECT: u8 = 0x08;
-pub const SUB_ROOT_UNKNOWN: u8 = 0x09;
-pub const SUB_ROOT_INTERNED_STRING: u8 = 0x0A;
-pub const SUB_ROOT_FINALIZING: u8 = 0x0B;
-pub const SUB_ROOT_DEBUGGER: u8 = 0x0C;
-pub const SUB_ROOT_REFERENCE_CLEANUP: u8 = 0x0D;
-pub const SUB_ROOT_VM_INTERNAL: u8 = 0x0E;
-pub const SUB_ROOT_JNI_MONITOR: u8 = 0x0F;
-pub const SUB_ROOT_UNREACHABLE: u8 = 0x10;
 pub const SUB_CLASS_DUMP: u8 = 0x20;
 pub const SUB_INSTANCE_DUMP: u8 = 0x21;
 pub const SUB_OBJ_ARRAY_DUMP: u8 = 0x22;
 pub const SUB_PRIM_ARRAY_DUMP: u8 = 0x23;
+// Standard HPROF.
+pub const SUB_ROOT_UNKNOWN: u8 = 0xFF;
+// Android only.
+pub const SUB_ROOT_INTERNED_STRING: u8 = 0x89;
+pub const SUB_ROOT_FINALIZING: u8 = 0x8A;
+pub const SUB_ROOT_DEBUGGER: u8 = 0x8B;
+pub const SUB_ROOT_REFERENCE_CLEANUP: u8 = 0x8C;
+pub const SUB_ROOT_VM_INTERNAL: u8 = 0x8D;
+pub const SUB_ROOT_JNI_MONITOR: u8 = 0x8E;
+pub const SUB_ROOT_UNREACHABLE: u8 = 0x90;
+pub const SUB_PRIMITIVE_ARRAY_NODATA: u8 = 0xC3;
 pub const SUB_HEAP_DUMP_INFO: u8 = 0xFE;
-pub const SUB_PRIMITIVE_ARRAY_NODATA: u8 = 0xFF;
 
 pub fn tag_name(tag: u8) -> &'static str {
     match tag {

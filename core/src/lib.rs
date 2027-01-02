@@ -3,6 +3,9 @@
 //! This crate hosts the domain logic shared between the CLI
 //! application and future MCP / IDE integrations.
 
+// The MCP method catalogue is one large `json!` value.
+#![recursion_limit = "256"]
+
 pub mod analysis;
 pub mod config;
 pub mod diff;
@@ -40,10 +43,10 @@ pub use fix::{
     propose_fix, propose_fix_with_config, FixRequest, FixResponse, FixStyle, FixSuggestion,
 };
 pub use graph::{
-    build_dominator_tree, build_histogram, enumerate_gc_paths, find_all_gc_paths, find_gc_path,
-    find_unreachable_objects, resolve_live_instances_by_class, AllPathsRequest, DominatorNode,
-    DominatorTree, GcPathNode, GcPathRequest, GcPathResult, GraphMetrics, HistogramEntry,
-    HistogramGroupBy, HistogramResult, UnreachableClassEntry, UnreachableSet, VIRTUAL_ROOT_ID,
+    build_dominator_tree, build_histogram, depth_limit, enumerate_gc_paths, find_all_gc_paths,
+    find_gc_path, resolve_live_instances_by_class, AllPathsRequest, DominatorNode, DominatorTree,
+    GcPathNode, GcPathRequest, GcPathResult, GraphMetrics, HistogramEntry, HistogramGroupBy,
+    HistogramResult, UnreachableClassEntry, UnreachableSet, VIRTUAL_ROOT_ID,
 };
 pub use hprof::{
     parse_heap, parse_hprof, parse_hprof_file, parse_hprof_file_controlled,
@@ -56,17 +59,20 @@ pub use hprof::{
 };
 pub use mapper::{CodeLocation, GitMetadata, MapToCodeRequest, SourceMapResult};
 pub use operation::{
-    CancellationToken, NoopOperationObserver, OperationObserver, OperationPhase,
-    OperationProgressSnapshot,
+    cancellable, cancellable_future, observe_process, CancellationToken, NoopOperationObserver,
+    OperationObserver, OperationPhase, OperationProgressSnapshot,
 };
 pub use plugin::{
     AnalyzerFinding, AnalyzerPlugin, AnalyzerResult, PluginRegistry, ReportFormatterPlugin,
 };
 pub use policy::{
-    evaluate, Comparison, Evaluation, ModeRequirement, Policy, PolicyInput, PolicyResult,
-    PolicyRule, Predicate, Severity, SkipReason, SkippedRule, Violation,
+    evaluate, evaluate_with_graph, Comparison, Evaluation, ModeRequirement, Policy, PolicyInput,
+    PolicyResult, PolicyRule, Predicate, Severity, SkipReason, SkippedRule, Violation,
 };
-pub use report::{render_report, render_report_with_plugins, ReportArtifact, ReportRequest};
+pub use report::{
+    escape_controls, render_extra_reports, render_report, render_report_with_plugins,
+    render_text_before_tables, ReportArtifact, ReportRequest,
+};
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use hprof::test_fixtures;

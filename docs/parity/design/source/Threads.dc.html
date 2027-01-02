@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Threads</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--acc)}
+.dark{--bg:#141517;--pan:#1b1d20;--up:#25282c;--line:#2f3337;--tx:#e8e6e1;--mut:#a3a6a9;--dim:#8d9195;--acc:#f0b429;--sel:#3a3018;--bar:#8f7325;--bad:#f58a6e}
+.light{--bg:#fafbfb;--pan:#f0f2f3;--up:#ffffff;--line:#d9dddf;--tx:#1b1d1f;--mut:#555a5e;--dim:#62676b;--acc:#855600;--sel:#fbebc2;--bar:#e0b040;--bad:#ad3217}
+.app{font:400 13px/1.4 'IBM Plex Sans',system-ui,sans-serif;color:var(--tx);background:var(--bg)}
+.m{font-family:'IBM Plex Mono',ui-monospace,monospace;font-size:12.5px}
+.app button,.app input{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0}
+.app button{cursor:pointer}.app :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;table-layout:fixed}
+.t th,.t td{height:25px;padding:0 12px;border-bottom:1px solid var(--line);text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.t thead th{height:28px;color:var(--mut);background:var(--pan);font-size:12px}
+.t th:first-child,.t td:first-child{text-align:left}
+.t .s th,.t .s td{background:var(--sel)}
+.app i{font-style:normal;color:var(--dim)}
+.t b{display:inline-block;height:8px;background:var(--bar);vertical-align:0;margin-right:8px}
+</style>
+</helmet>
+<div class="app {{theme}}" style="position: relative; min-height: 100vh; display: flex; flex-direction: column">
+<header style="display: flex; align-items: center; gap: 20px; height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line)">
+<span style="font-weight: 600">Mnemosyne</span>
+<button style="display: flex; gap: 8px; align-items: center"><span class="m" style="font-weight: 500">orders-api-oom.hprof</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
+<span style="color: var(--mut)">1,842.6 MB heap · 31,204,118 objects · 18,402 classes</span>
+<button style="margin-left: auto; display: flex; justify-content: space-between; width: 300px; height: 28px; align-items: center; padding: 0 10px; background: var(--pan); border: 1px solid var(--line); border-radius: 4px; color: var(--mut)"><span>Run a query or open an address</span><span class="m">Ctrl K</span></button>
+<button style="height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px">Ask AI</button>
+</header>
+<nav aria-label="Results" style="display: flex; align-items: stretch; height: 34px; background: var(--pan); border-bottom: 1px solid var(--line)">
+<a href="Overview.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Overview</a>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Histogram</a>
+<a href="Dominators.dc.html" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); color: var(--mut)">Dominator tree</a>
+<a href="Threads.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 6px; padding: 0 16px; border-right: 1px solid var(--line); background: var(--bg); box-shadow: inset 0 2px 0 var(--acc); font-weight: 500">Threads</a>
+<button aria-label="New query tab" style="width: 38px; color: var(--mut); font-size: 17px">+</button>
+</nav>
+<div style="flex: 1; display: flex; min-height: 0">
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; flex-wrap: wrap; gap: 18px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--line)"><div style="display: flex; align-items: center; gap: 8px"><span style="color: var(--mut)">Sort by</span><button style="font-weight: 500; box-shadow: 0 1px 0 var(--acc)">Retained</button><button style="color: var(--mut)">Name</button><button style="color: var(--mut)">State</button></div><button style="margin-left: auto; color: var(--mut)">Expand all stacks</button><button style="color: var(--mut)">Copy stack</button><button style="color: var(--mut)">Export</button></div>
+<table class="t m" style="">
+<thead><tr><th scope="col" style="width: 48%; text-align: left">Thread, frame, local</th><th scope="col" style="width: 22%; text-align: left">Class or line</th><th scope="col" style="width: 12%; text-align: left">State</th><th scope="col" style="width: 10%; text-align: right">Retained</th><th scope="col" style="width: 8%; text-align: right">Frames</th></tr></thead>
+<tbody>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>main</span></th><td style="text-align: left">java.lang.Thread</td><td style="text-align: left">WAITING</td><td style="text-align: right">0.4</td><td style="text-align: right">2</td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M1.5 3 4.5 7 7.5 3z"/></svg>http-nio-8080-exec-7</span></th><td style="text-align: left">…TaskThread</td><td style="text-align: left">RUNNABLE</td><td style="text-align: right">44.9</td><td style="text-align: right">38</td></tr>
+<tr><th scope="row"><span style="padding-left: 18px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg><span style="color: var(--mut)">at </span>java.util.Arrays.copyOf</span></th><td style="text-align: left">Arrays.java:3512</td><td style="text-align: left"><br></td><td style="text-align: right"><br></td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 18px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg><span style="color: var(--mut)">at </span>java.lang.AbstractStringBuilder.append</span></th><td style="text-align: left">AbstractStringBuilder.java:587</td><td style="text-align: left"><br></td><td style="text-align: right"><br></td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 18px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M1.5 3 4.5 7 7.5 3z"/></svg><span style="color: var(--mut)">at </span>com.acme.orders.OrderExporter.toCsv</span></th><td style="text-align: left">OrderExporter.java:84</td><td style="text-align: left"><br></td><td style="text-align: right">44.1</td><td style="text-align: right"><br></td></tr>
+<tr class="s"><th scope="row"><span style="padding-left: 36px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg><span style="color: var(--mut)">local </span><i>java.lang.</i>StringBuilder <i>@ 0x6d9000a10</i> length 23,068,672</span></th><td style="text-align: left"><br></td><td style="text-align: left"><br></td><td style="text-align: right">44.0</td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 36px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg><span style="color: var(--mut)">local </span><i>java.util.</i>ArrayList <i>@ 0x6d90a1140</i> size 51</span></th><td style="text-align: left"><br></td><td style="text-align: left"><br></td><td style="text-align: right">0.1</td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 18px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg><span style="color: var(--mut)">at </span>com.acme.orders.OrderController.export</span></th><td style="text-align: left">OrderController.java:131</td><td style="text-align: left"><br></td><td style="text-align: right"><br></td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 18px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"></svg><button style="color: var(--acc)">Show 34 more frames</button></span></th><td style="text-align: left"><br></td><td style="text-align: left"><br></td><td style="text-align: right"><br></td><td style="text-align: right"><br></td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>http-nio-8080-exec-3</span></th><td style="text-align: left">…TaskThread</td><td style="text-align: left">BLOCKED</td><td style="text-align: right">1.2</td><td style="text-align: right">41</td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>http-nio-8080-exec-1</span></th><td style="text-align: left">…TaskThread</td><td style="text-align: left">WAITING</td><td style="text-align: right">0.3</td><td style="text-align: right">12</td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>HikariPool-1 housekeeper</span></th><td style="text-align: left">java.lang.Thread</td><td style="text-align: left">TIMED_WAITING</td><td style="text-align: right">0.1</td><td style="text-align: right">9</td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>kafka-producer-network-thread | orders-1</span></th><td style="text-align: left">…KafkaThread</td><td style="text-align: left">RUNNABLE</td><td style="text-align: right">0.9</td><td style="text-align: right">14</td></tr>
+<tr><th scope="row"><span style="padding-left: 0px"><svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" aria-hidden="true" style="margin-right: 7px; color: var(--mut)"><path d="M3 1.5 7 4.5 3 7.5z"/></svg>Finalizer</span></th><td style="text-align: left">java.lang.ref.Finalizer$FinalizerThread</td><td style="text-align: left">WAITING</td><td style="text-align: right">&lt;0.1</td><td style="text-align: right">4</td></tr>
+</tbody>
+</table>
+</main>
+<aside aria-label="Inspector" style="width: 340px; border-left: 1px solid var(--line); background: var(--pan); display: flex; flex-direction: column">
+<div style="padding: 12px 14px; border-bottom: 1px solid var(--line)">
+<div style="color: var(--mut); font-size: 12px">Inspector</div>
+<div class="m" style="margin-top: 4px; font-weight: 600; font-size: 14px; overflow-wrap: anywhere">java.lang.StringBuilder</div>
+<div class="m" style="margin-top: 2px; color: var(--mut)">@ 0x6d9000a10</div>
+</div>
+<table class="t m" style="width: 100%">
+<thead><tr><th scope="col" style="width: 40%">Fields</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">value</th><td style="text-align: left"><button style="color: var(--acc)">byte[46137346]</button></td></tr>
+<tr><th scope="row">count</th><td style="text-align: left">23,068,672</td></tr>
+<tr><th scope="row">coder</th><td style="text-align: left">1</td></tr>
+</tbody>
+</table>
+<table class="t m" style="width: 100%; margin-top: 14px">
+<thead><tr><th scope="col" style="width: 40%">Statics</th><th scope="col" style="width: 60%; text-align: left">Value</th></tr></thead>
+<tbody>
+<tr><th scope="row">VERSION</th><td style="text-align: left"><button style="color: var(--acc)">4383685877147921099</button></td></tr>
+</tbody>
+</table>
+<div style="padding: 14px; display: flex; flex-direction: column; gap: 6px">
+<div style="color: var(--mut); font-size: 12px">Class</div>
+<div class="m">AbstractStringBuilder › <span style="font-weight: 600">StringBuilder</span></div>
+<div class="m" style="color: var(--mut)">Loaded by the boot loader</div>
+</div>
+<div style="margin-top: auto; padding: 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px">
+<div>A local variable in a running method.</div>
+<a href="Paths.dc.html" style="display: flex; align-items: center; justify-content: center; height: 32px; background: var(--acc); color: var(--bg); border-radius: 4px; font-weight: 600">Show path to GC root</a>
+</div>
+</aside></div>
+<footer style="display: flex; align-items: center; gap: 20px; height: 26px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--pan); color: var(--mut); font-size: 12px"><span>8 of 64 threads shown · 1 selected · 44.0 MB retained</span><span style="margin-left: auto">Local variables come from the dump</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return { theme: this.props.theme ?? 'dark' }; }
+}
+</script>
+</body>
+</html>

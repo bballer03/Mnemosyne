@@ -13,6 +13,9 @@ pub struct FlameGraphEnvelope {
     pub subcommand: String,
     pub version: String,
     pub strategy: FlameRoot,
+    /// The used heap. The stacks and `not_shown` add up to it.
+    pub heap_bytes: u64,
+    pub not_shown: u64,
     pub total_weight: u64,
     pub truncated_to_other: u64,
     pub frame_count: usize,
@@ -26,6 +29,8 @@ impl From<&FoldedStacks> for FlameGraphEnvelope {
             subcommand: String::from("flamegraph"),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             strategy: stacks.strategy,
+            heap_bytes: stacks.heap_bytes,
+            not_shown: stacks.not_shown(),
             total_weight: stacks.total_weight,
             truncated_to_other: stacks.truncated_to_other,
             frame_count: stacks.frame_count,
@@ -46,7 +51,8 @@ mod tests {
     fn sample_stacks() -> FoldedStacks {
         FoldedStacks {
             strategy: FlameRoot::ClassHierarchy,
-            total_weight: 36,
+            heap_bytes: 50,
+            total_weight: 40,
             truncated_to_other: 4,
             frame_count: 6,
             stacks: vec![
@@ -100,6 +106,8 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_slice(&out).expect("json output should parse");
         assert_eq!(parsed["total_weight"], stacks.total_weight);
+        assert_eq!(parsed["heap_bytes"], 50);
+        assert_eq!(parsed["not_shown"], 14);
         assert_eq!(parsed["truncated_to_other"], stacks.truncated_to_other);
         assert_eq!(parsed["frame_count"], stacks.frame_count);
     }

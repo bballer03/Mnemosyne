@@ -158,13 +158,12 @@ fn run_inspect(state: &mut WorkflowState, input: &Value) -> CoreResult<Value> {
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
 
-    let inspection =
-        inspect_object(&graph, Some(&dominator), object_id, false).ok_or_else(|| {
-            workflow_step_input_mismatch(format!(
-                "object_id '{object_id_str}' was not found in heap dump '{}'",
-                state.heap_path
-            ))
-        })?;
+    let inspection = inspect_object(&graph, Some(&dominator), object_id).ok_or_else(|| {
+        workflow_step_input_mismatch(format!(
+            "object_id '{object_id_str}' was not found in heap dump '{}'",
+            state.heap_path
+        ))
+    })?;
 
     let value = serde_json::to_value(&inspection)?;
     state.context["current_object_id"] = json!(inspection.object_id);

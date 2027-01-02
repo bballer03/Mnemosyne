@@ -12,7 +12,6 @@ import { ArtifactLoaderPage } from "../features/artifact-loader/ArtifactLoaderPa
 import { ArtifactExplorerPage } from "../features/artifact-explorer/ArtifactExplorerPage";
 import { ComparisonPage } from "../features/comparison/ComparisonPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
-import { HeapDominatorPage } from "../features/heap-explorer/HeapDominatorPage";
 import { HeapExplorerLayout } from "../features/heap-explorer/HeapExplorerLayout";
 import { HeapObjectInspectorPage } from "../features/heap-explorer/HeapObjectInspectorPage";
 import { HeapQueryConsolePage } from "../features/heap-explorer/HeapQueryConsolePage";
@@ -32,6 +31,7 @@ import { FindingsAdvisoryPane } from "../features/investigation/FindingsAdvisory
 import { HeapSessionBar } from "../features/investigation/HeapSessionBar";
 import { PerspectiveSwitcher } from "../features/investigation/PerspectiveSwitcher";
 import { ComparisonWorkbenchPanel } from "../features/comparison/ComparisonWorkbenchPanel";
+import { Workbench } from "../workbench/Workbench";
 
 /**
  * Persistent Open another / Close chrome for every route once a heap is loaded.
@@ -42,16 +42,72 @@ function InvestigationChromeLayout() {
   const location = useLocation();
 
   return (
-    <>
-      <div style={{ display: "grid", gap: "0.75rem", marginBottom: "1rem" }}>
-        <DesktopOpenHeapMenuHandler />
-        <HeapSessionBar />
-        <PerspectiveSwitcher />
-        <FindingsAdvisoryPane />
-        {location.pathname === "/compare" ? null : <ComparisonWorkbenchPanel variant="chrome" />}
+    <div
+      style={{
+        minHeight: "100vh",
+        background:
+          "radial-gradient(circle at top, rgba(14, 165, 233, 0.12), transparent 28%), #020617",
+        color: "#e2e8f0",
+      }}
+    >
+      <header
+        style={{
+          position: "sticky",
+          top: 0,
+          zIndex: 1,
+          backdropFilter: "blur(14px)",
+          background: "rgba(2, 6, 23, 0.82)",
+          borderBottom: "1px solid #0f172a",
+        }}
+      >
+        <div
+          style={{
+            maxWidth: "1200px",
+            margin: "0 auto",
+            padding: "1rem 1.5rem",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "1rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+          <h1>Mnemosyne</h1>
+            <p style={{ margin: "0.35rem 0 0", color: "#94a3b8" }}>Heap analysis console</p>
+          </div>
+          <div
+            style={{
+              border: "1px solid #1e293b",
+              borderRadius: 999,
+              padding: "0.45rem 0.8rem",
+              color: "#67e8f9",
+              fontSize: "0.82rem",
+              letterSpacing: "0.08em",
+              textTransform: "uppercase",
+            }}
+          >
+            Browser-first local workflow
+          </div>
+        </div>
+      </header>
+      <div
+        style={{
+          maxWidth: "1200px",
+          margin: "0 auto",
+          padding: "2rem 1.5rem 3rem",
+        }}
+      >
+        <div style={{ display: "grid", gap: "0.75rem", marginBottom: "1rem" }}>
+          <DesktopOpenHeapMenuHandler />
+          <HeapSessionBar />
+          <PerspectiveSwitcher />
+          <FindingsAdvisoryPane />
+          {location.pathname === "/compare" ? null : <ComparisonWorkbenchPanel variant="chrome" />}
+        </div>
+        <Outlet />
       </div>
-      <Outlet />
-    </>
+    </div>
   );
 }
 
@@ -111,11 +167,7 @@ const pageRoutes: RouteObject[] = [
     children: [
       {
         index: true,
-        element: <Navigate to="dominators" replace />,
-      },
-      {
-        path: "dominators",
-        element: <HeapDominatorPage />,
+        element: <Navigate to="query-console" replace />,
       },
       {
         path: "object-inspector",
@@ -164,6 +216,8 @@ const pageRoutes: RouteObject[] = [
 ];
 
 export const routes: RouteObject[] = [
+  // The new workbench has its own shell, so it is outside the old one.
+  { path: "/workbench", element: <Workbench /> },
   {
     element: <InvestigationChromeLayout />,
     children: pageRoutes,

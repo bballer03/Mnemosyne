@@ -32,7 +32,7 @@ function seedArtifact() {
             retainedSizeBytes: 1024,
             shallowSizeBytes: 64,
             suspectScore: 0.98,
-            instances: 4,
+            retainedObjects: 4,
             description: "Cache retains request objects",
             provenance: [],
           },
@@ -44,7 +44,7 @@ function seedArtifact() {
             retainedSizeBytes: 512,
             shallowSizeBytes: 48,
             suspectScore: 0.76,
-            instances: 2,
+            retainedObjects: 2,
             description: "Session registry retains expired entries",
             provenance: [],
           },
@@ -155,7 +155,7 @@ describe("LeakSourceMapPage", () => {
     expect(view.getByText(/git metadata: present/i)).toBeInTheDocument();
   });
 
-  it("renders source-map fallback when mapping returns unmapped results", async () => {
+  it("says the location is not available when no source file was found", async () => {
     seedArtifact();
 
     if (!globalWindow.window) {
@@ -169,15 +169,7 @@ describe("LeakSourceMapPage", () => {
     globalWindow.window.__MNEMOSYNE_LEAK_WORKSPACE_BRIDGE__ = {
       mapToCode: async () => ({
         leak_id: "leak-1",
-        locations: [
-          {
-            file: ".mnemosyne/unmapped/com/example/Cache.java",
-            line: 1,
-            symbol: "com.example.Cache",
-            code_snippet: "",
-            git: null,
-          },
-        ],
+        locations: [],
       }),
     };
 
@@ -186,7 +178,7 @@ describe("LeakSourceMapPage", () => {
     });
     const view = render(<RouterProvider router={router} />);
 
-    expect(await view.findByText(/mapping fell back to an unmapped placeholder/i)).toBeInTheDocument();
+    expect(await view.findByText(/source location not available: no source file was found/i)).toBeInTheDocument();
   });
 
   it("does not show stale source-map data from a previous leak while a new leak loads", async () => {
@@ -199,15 +191,7 @@ describe("LeakSourceMapPage", () => {
     globalWindow.window.__MNEMOSYNE_LEAK_WORKSPACE_BRIDGE__ = {
       mapToCode: async ({ leakId }: { leakId: string }) => ({
         leak_id: leakId,
-        locations: [
-          {
-            file: ".mnemosyne/unmapped/com/example/Cache.java",
-            line: 1,
-            symbol: "com.example.Cache",
-            code_snippet: "",
-            git: null,
-          },
-        ],
+        locations: [],
       }),
     };
 
@@ -239,7 +223,7 @@ describe("LeakSourceMapPage", () => {
     expect(view.getByText(/loading source map/i)).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(view.getByText(/mapping fell back to an unmapped placeholder/i)).toBeInTheDocument();
+      expect(view.getByText(/source location not available: no source file was found/i)).toBeInTheDocument();
     });
 
     expect(view.queryByText(/src\/old\/LeakOne\.java/i)).not.toBeInTheDocument();
@@ -255,15 +239,7 @@ describe("LeakSourceMapPage", () => {
     globalWindow.window.__MNEMOSYNE_LEAK_WORKSPACE_BRIDGE__ = {
       mapToCode: async ({ leakId }: { leakId: string }) => ({
         leak_id: leakId,
-        locations: [
-          {
-            file: ".mnemosyne/unmapped/com/example/Cache.java",
-            line: 1,
-            symbol: "com.example.Cache",
-            code_snippet: "",
-            git: null,
-          },
-        ],
+        locations: [],
       }),
     };
 
@@ -301,7 +277,7 @@ describe("LeakSourceMapPage", () => {
     const view = render(<RouterProvider router={router} />);
 
     await waitFor(() => {
-      expect(view.getByText(/mapping fell back to an unmapped placeholder/i)).toBeInTheDocument();
+      expect(view.getByText(/source location not available: no source file was found/i)).toBeInTheDocument();
     });
 
     expect(view.queryByText(/source map unavailable: repository source index is unavailable\./i)).not.toBeInTheDocument();

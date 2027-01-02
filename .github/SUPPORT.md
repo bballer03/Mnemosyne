@@ -11,7 +11,7 @@ Before filing: check [open and closed issues](https://github.com/bballer03/Mnemo
 
 ## I want to propose a new capability
 
-[Open a Feature Request](https://github.com/bballer03/Mnemosyne/issues/new?template=feature_request.yml). Include the user problem, sketched UX, and acceptance criteria. Cross-check against [`docs/roadmap.md`](../docs/roadmap.md) first.
+[Open a Feature Request](https://github.com/bballer03/Mnemosyne/issues/new?template=feature_request.yml). Include the user problem, sketched UX, and acceptance criteria. Cross-check against [`docs/parity/ledger.csv`](../docs/parity/ledger.csv) first.
 
 ## I have a question or want to discuss design
 
@@ -23,12 +23,12 @@ Use [GitHub Discussions](https://github.com/bballer03/Mnemosyne/discussions) —
 
 ## I want to contribute code
 
-1. Read [`ARCHITECTURE.md`](../ARCHITECTURE.md), [`STATUS.md`](../STATUS.md), [`docs/roadmap.md`](../docs/roadmap.md), and [`docs/agent-workflow.md`](../docs/agent-workflow.md).
-2. Check the [agent workflow](copilot-instructions.md) — Mnemosyne enforces a pre-coding design gate, mandatory tests, and structured handoffs.
+1. Read [`ARCHITECTURE.md`](../ARCHITECTURE.md), [`CONTRIBUTING.md`](../CONTRIBUTING.md) and [`docs/parity/NOW.md`](../docs/parity/NOW.md).
+2. Follow the working rules in [`CLAUDE.md`](../CLAUDE.md).
 3. Open a small PR. Fill the [PR template](PULL_REQUEST_TEMPLATE.md) end-to-end — risk, contract, performance, rollback all matter.
 
 ## I want to know what's coming next
 
-- Roadmap: [`docs/roadmap.md`](../docs/roadmap.md)
-- Status snapshot: [`STATUS.md`](../STATUS.md)
+- Parity tracker: [`docs/parity/ledger.csv`](../docs/parity/ledger.csv)
+- Next step: [`docs/parity/NOW.md`](../docs/parity/NOW.md)
 - Recent changes: [`CHANGELOG.md`](../CHANGELOG.md)

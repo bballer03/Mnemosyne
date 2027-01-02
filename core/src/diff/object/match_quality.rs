@@ -1,6 +1,8 @@
+use crate::operation::until_stopped;
+use crate::snapshot::Snapshot;
 use std::collections::HashMap;
 
-use crate::{errors::CoreResult, graph::DominatorTree, hprof::ObjectGraph};
+use crate::{errors::CoreResult, graph::DominatorTree};
 
 use super::{
     fingerprint::ObjectFingerprint,
@@ -24,7 +26,7 @@ impl CollisionStats {
 }
 
 pub fn compute_collision_rate(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     strategy: IdentityStrategy,
     bucket_bits: u8,
@@ -37,9 +39,9 @@ pub fn compute_collision_rate(
 }
 
 pub(crate) fn compute_match_quality(
-    before_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
-    after_graph: &ObjectGraph,
+    after_graph: &impl Snapshot,
     after_dom: &DominatorTree,
     strategy: IdentityStrategy,
     bucket_bits: u8,
@@ -81,13 +83,14 @@ pub(crate) fn compute_match_quality(
         fingerprint_collisions_before: before_stats.collision_count,
         fingerprint_collisions_after: after_stats.collision_count,
         matched_pairs: 0,
+        ..Default::default()
     };
 
     Ok((match_quality, totals))
 }
 
 fn compute_collision_stats(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     strategy: IdentityStrategy,
     bucket_bits: u8,
@@ -96,7 +99,8 @@ fn compute_collision_stats(
     let mut counts = HashMap::new();
     let mut object_count = 0_u64;
 
-    for &obj_id in graph.objects.keys() {
+    for object in until_stopped(graph.objects()) {
+        let obj_id = object.id();
         if dom.retained_size(obj_id) < min_retained_bytes {
             continue;
         }

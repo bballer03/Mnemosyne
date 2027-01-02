@@ -27,6 +27,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p mnemosyne-cli
 
 COPY cli/src ./cli/src
+COPY core/build.rs ./core/build.rs
 COPY core/src ./core/src
 COPY core/benches ./core/benches
 

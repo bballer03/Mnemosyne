@@ -19,6 +19,7 @@ import { ArtifactDropzone } from "./ArtifactDropzone";
 import { getDesktopLogPath, takeStartupHeapFile } from "./desktop-heap-client";
 import { loadAnalysisArtifactFromText } from "./load-analysis-artifact";
 import { useArtifactStore } from "./use-artifact-store";
+import { describeObjectCount } from "../../lib/analysis-types";
 
 function formatBytes(bytes: number) {
   if (bytes >= 1024 * 1024) {
@@ -57,8 +58,8 @@ function panelStyle() {
 // M14 Slice 14.D landing-page-restructure decision (design doc §5's "Files
 // owned" note leaves this to implementation): this page keeps ALL of its
 // existing markup, copy, and post-load behavior completely unchanged --
-// including the auto-navigate-to-`/dashboard` effect below
-// (`NavigateToDashboardOnSuccess`), which several regression tests in
+// including the auto-navigate effect below
+// (`NavigateOnSuccess`), which several regression tests in
 // `ArtifactLoaderPage.test.tsx` assert on directly (e.g. the "mnemosyne
 // triage dashboard" heading appearing after upload). Rather than replacing
 // this page's content with the guided landing (design doc §5's diagram
@@ -86,7 +87,7 @@ function panelStyle() {
 // satisfies this slice's concrete requirement -- every power route
 // reachable from the landing page without any workflow step first -- while
 // touching zero other routes. Guarded by `isInRouterContext` exactly like
-// `NavigateToDashboardOnSuccess` below, since `<NavLink>` requires a
+// `NavigateOnSuccess` below, since `<NavLink>` requires a
 // `<Router>` ancestor and this page is rendered without one in several of
 // its own existing tests.
 export function ArtifactLoaderPage() {
@@ -111,8 +112,8 @@ export function ArtifactLoaderPage() {
     "[00:00:01] waiting for analysis json selection",
   ]);
   const latestRequestId = useRef(0);
-  const startupHeapAttempted = useRef(false);
-  const [shouldNavigateToDashboard, setShouldNavigateToDashboard] = useState(false);
+  // Where a new load goes: a heap to the workbench, a JSON artifact to the dashboard.
+  const [destination, setDestination] = useState<"/workbench" | "/dashboard">();
   const isInRouterContext = useInRouterContext();
 
   useEffect(() => {
@@ -136,11 +137,6 @@ export function ArtifactLoaderPage() {
   }, []);
 
   useEffect(() => {
-    if (startupHeapAttempted.current) {
-      return;
-    }
-    startupHeapAttempted.current = true;
-
     void takeStartupHeapFile()
       .then(async (picked) => {
         if (picked.status !== "selected") {
@@ -171,9 +167,9 @@ export function ArtifactLoaderPage() {
 
         const loadedAt = new Date();
         applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-        setShouldNavigateToDashboard(true);
+        setDestination("/workbench");
         setDesktopHeapMessage(
-          `Analyzed ${result.displayName}: ${result.artifact.summary.totalObjects.toLocaleString()} objects in artifact view.`,
+          `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
         );
         setStatusLines((current) => [
           `[${formatTimestamp(loadedAt)}] command-line analysis ready: ${result.displayName}`,
@@ -209,7 +205,7 @@ export function ArtifactLoaderPage() {
 
       setArtifact(file.name, parsed);
       resetDashboardState();
-      setShouldNavigateToDashboard(true);
+      setDestination("/dashboard");
       addRecentLoad({
         fileName: file.name,
         sizeLabel: formatBytes(file.size),
@@ -268,9 +264,9 @@ export function ArtifactLoaderPage() {
 
     const loadedAt = new Date();
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-    setShouldNavigateToDashboard(true);
+    setDestination("/workbench");
     setDesktopHeapMessage(
-      `Analyzed ${result.displayName}: ${result.artifact.summary.totalObjects.toLocaleString()} objects in artifact view.`,
+      `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
     );
     setStatusLines((current) => [
       `[${formatTimestamp(loadedAt)}] desktop analysis ready: ${result.displayName}`,
@@ -299,7 +295,7 @@ export function ArtifactLoaderPage() {
 
     const loadedAt = new Date();
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-    setShouldNavigateToDashboard(true);
+    setDestination("/workbench");
     setDesktopHeapMessage(`Reopened ${result.displayName}.`);
     setStatusLines((current) => [
       `[${formatTimestamp(loadedAt)}] recent heap analysis ready: ${result.displayName}`,
@@ -311,7 +307,7 @@ export function ArtifactLoaderPage() {
     {
       title: "Summary",
       description: artifact
-        ? `${artifact.summary.totalObjects.toLocaleString()} objects across ${artifact.summary.totalRecords.toLocaleString()} records.`
+        ? `${describeObjectCount(artifact.summary.totalObjects)} across ${artifact.summary.totalRecords.toLocaleString()} records.`
         : "High-level heap health metrics and snapshot summary.",
     },
     {
@@ -609,30 +605,24 @@ export function ArtifactLoaderPage() {
       <GuidedLanding heapPath={artifact?.summary.heapPath} />
 
       {isInRouterContext ? (
-        <NavigateToDashboardOnSuccess active={shouldNavigateToDashboard} onNavigated={() => setShouldNavigateToDashboard(false)} />
+        <NavigateOnSuccess to={destination} onNavigated={() => setDestination(undefined)} />
       ) : null}
       </main>
     </>
   );
 }
 
-function NavigateToDashboardOnSuccess({
-  active,
-  onNavigated,
-}: {
-  active: boolean;
-  onNavigated: () => void;
-}) {
+function NavigateOnSuccess({ to, onNavigated }: { to: string | undefined; onNavigated: () => void }) {
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!active) {
+    if (!to) {
       return;
     }
 
-    navigate("/dashboard");
+    navigate(to);
     onNavigated();
-  }, [active, navigate, onNavigated]);
+  }, [to, navigate, onNavigated]);
 
   return null;
 }

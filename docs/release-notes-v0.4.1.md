@@ -20,7 +20,7 @@ None. Additive fix only.
 
 ## Known Limitations
 
-- Same as v0.4.0: unsigned desktop by default; native launch matrix / MAT golden / Sol closeouts still open — [docs/evidence/m21-m22-remaining.md](evidence/m21-m22-remaining.md).
+- Same as v0.4.0: unsigned desktop by default; native launch matrix / MAT golden / Sol closeouts still open — [docs/evidence/m21-m22-remaining.md](archive/evidence/m21-m22-remaining.md).
 - Homebrew SHA-256 values are placeholders until this tag’s macOS CLI archives publish; fill in a follow-up commit.
 - This release does **not** ship the heap-first workbench IA (that is **v0.5.0 / M24**).
 
@@ -33,6 +33,6 @@ None. Additive fix only.
 
 ## Links
 
-- Design / next: [M24 Continuous Heap Investigation](superpowers/specs/2026-09-14-m24-continuous-heap-investigation-design.md) → target product release **v0.5.0**
+- Design / next: [M24 Continuous Heap Investigation](archive/superpowers/specs/2026-09-14-m24-continuous-heap-investigation-design.md) → target product release **v0.5.0**
 - Changelog: [CHANGELOG.md](../CHANGELOG.md)
-- Evidence leftovers: [m21-m22-remaining.md](evidence/m21-m22-remaining.md)
+- Evidence leftovers: [m21-m22-remaining.md](archive/evidence/m21-m22-remaining.md)

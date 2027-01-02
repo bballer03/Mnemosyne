@@ -68,7 +68,7 @@ describe("DesktopOpenHeapMenuHandler", () => {
           ),
           children: [
             { path: "/", element: <div>Home</div> },
-            { path: "/dashboard", element: <div>Dashboard</div> },
+            { path: "/workbench", element: <div>Workbench</div> },
           ],
         },
       ],
@@ -80,7 +80,7 @@ describe("DesktopOpenHeapMenuHandler", () => {
     act(() => openFromMenu?.());
 
     await waitFor(() => {
-      expect(within(view.container).getByText("Dashboard")).toBeInTheDocument();
+      expect(within(view.container).getByText("Workbench")).toBeInTheDocument();
     });
     expect(analyzedSourceId).toBe("opaque-menu-source");
     expect(useArtifactStore.getState().artifactName).toBe("menu.hprof");

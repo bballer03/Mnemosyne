@@ -63,10 +63,14 @@ export type ThreadReport = {
 export type AnalysisArtifact = {
   summary: {
     heapPath: string;
-    totalObjects: number;
-    totalSizeBytes: number;
+    /** null when the dump gave no object graph to count. */
+    totalObjects: number | null;
+    /** Used heap; null when the dump gave no object graph. */
+    totalSizeBytes: number | null;
     generatedAt?: string;
     totalRecords: number;
+    /** Absent when the source was not a file. */
+    fileSizeBytes?: number;
   };
   leaks: Array<{
     id: string;
@@ -76,7 +80,8 @@ export type AnalysisArtifact = {
     retainedSizeBytes: number;
     shallowSizeBytes?: number;
     suspectScore?: number;
-    instances: number;
+    objectId?: number;
+    retainedObjects?: number;
     description: string;
     provenance: ArtifactProvenanceMarker[];
   }>;
@@ -86,6 +91,8 @@ export type AnalysisArtifact = {
     nodeCount: number;
     edgeCount: number;
     dominatorCount: number;
+    /** How many top-level dominators the heap has; `dominators` may hold fewer. */
+    dominatorRootCount?: number;
     dominators: Array<{
       name: string;
       className: string;
@@ -226,6 +233,14 @@ function readString(value: unknown, field: string): string {
   }
 
   return value;
+}
+
+export function formatObjectCount(count: number | null): string {
+  return count === null ? "not available" : count.toLocaleString();
+}
+
+export function describeObjectCount(count: number | null): string {
+  return count === null ? "object count not available" : `${count.toLocaleString()} objects`;
 }
 
 function readNumber(value: unknown, field: string): number {
@@ -1064,10 +1079,18 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
   return {
     summary: {
       heapPath: readString(input.summary.heap_path, "summary.heap_path"),
-      totalObjects: readNumber(input.summary.total_objects, "summary.total_objects"),
-      totalSizeBytes: readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
+      totalObjects:
+        input.summary.total_objects === null
+          ? null
+          : readNumber(input.summary.total_objects, "summary.total_objects"),
+      totalSizeBytes:
+        input.summary.total_size_bytes === null
+          ? null
+          : readNumber(input.summary.total_size_bytes, "summary.total_size_bytes"),
       generatedAt: readOptionalGeneratedAt(input.summary.generated_at, "summary.generated_at"),
       totalRecords: readNumber(input.summary.total_records, "summary.total_records"),
+      fileSizeBytes:
+        typeof input.summary.file_size_bytes === "number" ? input.summary.file_size_bytes : undefined,
     },
     leaks: input.leaks.map((entry, index) => {
       if (!isRecord(entry)) {
@@ -1088,7 +1111,11 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
           `leaks[${index}].shallow_size_bytes`,
         ),
         suspectScore: readOptionalNumber(entry.suspect_score, `leaks[${index}].suspect_score`),
-        instances: readNumber(entry.instances, `leaks[${index}].instances`),
+        objectId: readOptionalNumber(entry.object_id, `leaks[${index}].object_id`),
+        retainedObjects: readOptionalNumber(
+          entry.retained_objects,
+          `leaks[${index}].retained_objects`,
+        ),
         description: readString(entry.description, `leaks[${index}].description`),
         provenance: readProvenanceMarkers(entry.provenance, `leaks[${index}].provenance`),
       };
@@ -1099,6 +1126,7 @@ export function parseAnalysisArtifact(input: unknown): AnalysisArtifact {
       nodeCount: readNumber(input.graph.node_count, "graph.node_count"),
       edgeCount: readNumber(input.graph.edge_count, "graph.edge_count"),
       dominatorCount: dominators.length,
+      dominatorRootCount: readOptionalNumber(input.graph.dominator_root_count, "graph.dominator_root_count"),
       dominators,
     },
     histogram,

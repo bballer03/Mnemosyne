@@ -457,21 +457,11 @@ describe("live detail client", () => {
     expect(getLeakWorkspaceBridgeStatus()).toEqual({ bridge: "ready", provider: "ready" });
   });
 
-  it("marks unmapped source results as fallback", () => {
-    const result = normalizeSourceMapResult({
-      leak_id: "leak-1",
-      locations: [
-        {
-          file: ".mnemosyne/unmapped/com/example/LeakHotspot.java",
-          line: 1,
-          symbol: "Unknown",
-          code_snippet: "",
-          git: null,
-        },
-      ],
-    });
+  it("keeps a source result with no location as it is", () => {
+    const result = normalizeSourceMapResult({ leak_id: "leak-1", locations: [] });
 
-    expect(result.status).toBe("fallback");
+    expect(result.status).toBe("ready");
+    expect(result.data?.locations).toEqual([]);
   });
 
   it("marks heuristic fix results with provenance as fallback", () => {

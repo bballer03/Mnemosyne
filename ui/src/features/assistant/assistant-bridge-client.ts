@@ -21,7 +21,8 @@ export type AssistantChatTurn = {
   question: string;
   answerSummary: string;
   provenance: AssistantProvenance;
-  model: string;
+  /** Only set when a provider wrote the answer. */
+  model?: string;
 };
 
 export type AssistantSessionContext = Readonly<{
@@ -158,7 +159,6 @@ export function buildRulesModeAnswer(
     question,
     answerSummary: `Rules-mode guidance (offline): investigate ${selectionLine}.${findingLine}${objectLine}${workflowLine} Use the deterministic workbench links for GC paths, dominators, and inspector views — this text is advisory, not a measured fact.`,
     provenance: "rules",
-    model: "rules",
   };
 }
 
@@ -293,7 +293,7 @@ export async function runProviderChat(input: {
   sessionId: string;
   question: string;
   focusLeakId?: string;
-}): Promise<AssistantBridgeResult<{ summary: string; model: string }>> {
+}): Promise<AssistantBridgeResult<{ summary: string; model?: string }>> {
   const bridge = getAssistantBridge();
   if (!bridge?.chatSession) {
     return { status: "unavailable" };
@@ -311,7 +311,7 @@ export async function runProviderChat(input: {
         : typeof record.answer_summary === "string"
           ? record.answer_summary
           : undefined;
-    const model = typeof record.model === "string" ? record.model : "provider";
+    const model = typeof record.model === "string" ? record.model : undefined;
     if (!summary) {
       throw new TypeError("Invalid assistant bridge payload: expected summary string.");
     }
@@ -387,7 +387,8 @@ export async function askWithProviderFallback(input: {
       turn: {
         question: input.question,
         answerSummary: result.data.summary,
-        provenance: "provider",
+        // The host names a model only when a provider wrote the answer.
+        provenance: result.data.model ? "provider" : "rules",
         model: result.data.model,
       },
       sessionId,

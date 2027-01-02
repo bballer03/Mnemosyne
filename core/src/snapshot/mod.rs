@@ -20,7 +20,7 @@
 //! [`SnapshotStore::load_checked`] -- the loud counterpart to
 //! `find_fresh_for_heap` used by CLI `--snapshot <key>` call sites -- and
 //! wires everything into the CLI (`cli/src/main.rs`). MCP wiring remains
-//! Slice 9.D. See `docs/design/milestone-9-snapshot-persistence.md`.
+//! Slice 9.D. See `docs/archive/design/milestone-9-snapshot-persistence.md`.
 //!
 //! ## Design note: where staleness checking lives (Slice 9.B decision)
 //!
@@ -64,29 +64,50 @@
 //!   [`SnapshotStore::load_checked`] method on this same store, not inlined
 //!   separately at each CLI call site. Both loud checks (schema version,
 //!   source hash) need the same two inputs (`key`, `heap_path`) and the
-//!   same `sha256_hex` helper this module already owns privately, so a
+//!   same `sha256_of_file` helper this module already owns privately, so a
 //!   shared method avoids duplicating hashing/error-construction logic
 //!   across five CLI command handlers (`analyze`, `leaks`, `gc-path`,
 //!   `inspect`, `query`) plus `snapshot load`. `load` itself remains
 //!   untouched, preserving Slice 9.A's contract for every existing caller.
 
-use std::{fmt::Write as _, fs, path::PathBuf};
+mod api;
+pub(crate) mod column;
+mod index;
+pub use api::{Object, ObjectIds, Snapshot};
+
+use crate::hprof::heaps::{self, selected_heap};
+use crate::operation::{self, NoopOperationObserver, OperationPhase};
+use std::{
+    fmt::Write as _,
+    fs::{self, File},
+    io::Read,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::hprof::values::{self, Values};
 use crate::{
     errors::{CoreError, CoreResult},
     graph::DominatorTree,
     hprof::ObjectGraph,
     mcp::session::{replace_session_file, timestamp_now},
 };
+use std::path::Path;
 
 /// Snapshot payload schema version. Bump this whenever the serialized shape
 /// of `ObjectGraph`/`DominatorTree` (or `SnapshotPayload` itself) changes in
 /// a wire-incompatible way. `mnemosyne_version` is informational only --
 /// `schema_version` is the enforced compatibility contract.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 11;
+
+/// Hash of the parser, graph and snapshot source this binary was built from
+/// (see `build.rs`). A snapshot written by other code may hold wrong numbers,
+/// so it counts as a schema mismatch.
+const ENGINE_FINGERPRINT: &str = env!("ENGINE_FINGERPRINT");
 
 /// Small header describing a saved snapshot. Serialized alongside the full
 /// payload today (Slice 9.A); a future slice may also persist it standalone
@@ -107,14 +128,35 @@ pub struct SnapshotManifest {
     pub created_at: String,
     pub mnemosyne_version: String,
     pub object_count: usize,
-    /// True when any object in the graph carries non-empty `field_data`,
-    /// i.e. the graph was parsed with `ParseOptions { retain_field_data: true }`.
-    pub has_field_data: bool,
+    /// Which parser and graph code wrote this snapshot. Empty in snapshots
+    /// written before it was recorded.
+    #[serde(default)]
+    pub engine_fingerprint: String,
 }
 
-/// The full on-disk snapshot contents: the manifest header plus the
-/// serialized object graph and dominator tree.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl SnapshotManifest {
+    fn check_compatible(&self) -> CoreResult<()> {
+        if self.schema_version != SNAPSHOT_SCHEMA_VERSION {
+            return Err(snapshot_error(
+                "snapshot_schema_mismatch",
+                format!(
+                    "cached snapshot schema_version={}, running binary expects schema_version={SNAPSHOT_SCHEMA_VERSION}",
+                    self.schema_version
+                ),
+            ));
+        }
+        if self.engine_fingerprint != ENGINE_FINGERPRINT {
+            return Err(snapshot_error(
+                "snapshot_schema_mismatch",
+                "cached snapshot was written by a build with different parser or graph code",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A dump as the index holds it.
+#[derive(Debug, Clone)]
 pub struct SnapshotPayload {
     pub manifest: SnapshotManifest,
     pub object_graph: ObjectGraph,
@@ -138,7 +180,7 @@ impl SnapshotStore {
     }
 
     /// Hash `heap_path`'s bytes, build a [`SnapshotPayload`] from `graph`
-    /// and `dominator`, and atomically write it to `<sha256>.json` under
+    /// and `dominator`, and atomically write it to `<sha256>.mnidx` under
     /// this store's root. Returns the manifest that was written -- notably
     /// including `heap_sha256`, the key `load` expects.
     pub fn save(
@@ -148,47 +190,87 @@ impl SnapshotStore {
         dominator: &DominatorTree,
     ) -> CoreResult<SnapshotManifest> {
         self.ensure_root()?;
+        self.remove_dead_writes();
 
-        let heap_bytes = fs::read(heap_path)?;
-        let heap_sha256 = sha256_hex(&heap_bytes);
-
-        let manifest = SnapshotManifest {
+        // The dump is hashed while the index is written, which holds this in
+        // place of the hash until then.
+        let unknown = "0".repeat(64);
+        let mut manifest = SnapshotManifest {
             schema_version: SNAPSHOT_SCHEMA_VERSION,
-            heap_sha256: heap_sha256.clone(),
+            heap_sha256: unknown.clone(),
             heap_path: heap_path.to_string(),
             created_at: timestamp_now(),
             mnemosyne_version: env!("CARGO_PKG_VERSION").to_string(),
-            object_count: graph.objects.len(),
-            has_field_data: graph.objects.values().any(|obj| !obj.field_data.is_empty()),
+            object_count: dominator.node_count(),
+            engine_fingerprint: ENGINE_FINGERPRINT.to_string(),
         };
 
-        let payload = SnapshotPayload {
-            manifest: manifest.clone(),
-            object_graph: graph.clone(),
-            dominator_tree: dominator.clone(),
+        // A name of its own, so that two writers cannot share one file.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let temp = self.root.join(format!(
+            "{unknown}.{}-{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let started = Instant::now();
+        let step = |done| {
+            operation::report_step(
+                &NoopOperationObserver,
+                OperationPhase::Committing,
+                started,
+                done,
+                1,
+            )
         };
-
-        let target = self.path_for(&heap_sha256);
-        let temp = self.root.join(format!("{heap_sha256}.tmp"));
-        let bytes = serde_json::to_vec_pretty(&payload)?;
-        fs::write(&temp, &bytes)?;
-        replace_session_file(&temp, &target)?;
+        step(0);
+        let file = File::create(&temp)?;
+        // Held until the file has its final name: see `remove_dead_writes`. A
+        // file system without locks refuses the other side too.
+        let _ = file.lock();
+        let written = std::thread::scope(|scope| {
+            let hash = scope.spawn(|| sha256_of_file(heap_path));
+            let at = index::write(&file, &manifest, graph, dominator)?;
+            let hash = hash.join().expect("hashing does not panic")?;
+            index::set_hash(&file, at, &hash)?;
+            Ok::<_, CoreError>(hash)
+        });
+        let heap_sha256 = match written {
+            Ok(hash) => hash,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        manifest.heap_sha256 = heap_sha256.clone();
+        replace_session_file(
+            &temp,
+            &self.path_for(&index_key(&heap_sha256, graph.heaps.number())),
+        )?;
+        drop(file);
+        step(1);
+        // The cache of builds before the index, no longer read.
+        let _ = fs::remove_file(self.root.join(format!("{heap_sha256}.json")));
 
         Ok(manifest)
     }
 
     /// Load a previously saved snapshot by its SHA-256 key.
     ///
-    /// Returns a structured `snapshot_not_found`/`snapshot_corrupt` error
-    /// (never a panic) when the key doesn't exist or the file can't be
-    /// deserialized -- e.g. truncated by a crash mid-write, or edited by
-    /// hand into invalid JSON.
+    /// Returns a structured `snapshot_not_found`/`snapshot_schema_mismatch`/
+    /// `snapshot_corrupt` error (never a panic) when the key doesn't exist,
+    /// another build wrote it, or the file can't be deserialized -- e.g.
+    /// truncated by a crash mid-write, or edited by hand into invalid JSON.
     pub fn load(&self, key: &str) -> CoreResult<SnapshotPayload> {
         let path = self.path_for(key);
-        let bytes = fs::read(&path).map_err(|err| map_load_error(key, err))?;
-        let payload: SnapshotPayload =
-            serde_json::from_slice(&bytes).map_err(|err| snapshot_corrupt(key, err))?;
-        Ok(payload)
+        let error = |err| match err {
+            index::ReadError::Io(err) => map_load_error(key, err),
+            index::ReadError::Corrupt(reason) => snapshot_corrupt(key, &reason),
+        };
+        // The manifest first: another build's index may not read at all, and
+        // is then not corrupt.
+        let manifest = index::read_manifest(&path).map_err(error)?;
+        manifest.check_compatible()?;
+        index::read(&path, manifest).map_err(error)
     }
 
     /// Load a previously saved snapshot by `key`, then loudly validate it
@@ -206,10 +288,8 @@ impl SnapshotStore {
     /// `query`) plus `snapshot load`.
     ///
     /// Checks, in order:
-    /// 1. `manifest.schema_version` against [`SNAPSHOT_SCHEMA_VERSION`] --
-    ///    mismatch surfaces `snapshot_schema_mismatch` (never silently
-    ///    proceeds with a payload shape the running binary may not
-    ///    understand).
+    /// 1. [`SnapshotStore::load`]'s schema and engine-code check --
+    ///    mismatch surfaces `snapshot_schema_mismatch`.
     /// 2. `heap_path`'s *current* on-disk SHA-256 against
     ///    `manifest.heap_sha256` -- mismatch surfaces `snapshot_stale_source`
     ///    (the heap file changed since the snapshot was taken).
@@ -219,20 +299,17 @@ impl SnapshotStore {
     /// exactly the distinction the design doc's exit-code table (§7, codes
     /// 11/12) requires for explicit `--snapshot` usage.
     pub fn load_checked(&self, key: &str, heap_path: &str) -> CoreResult<SnapshotPayload> {
-        let payload = self.load(key)?;
+        // A key names the dump; the index of the chosen heap may be beside it.
+        let chosen = index_key(key, selected_heap()?);
+        let held = if self.path_for(&chosen).exists() {
+            chosen.as_str()
+        } else {
+            key
+        };
+        let mut payload = self.load(held)?;
 
-        if payload.manifest.schema_version != SNAPSHOT_SCHEMA_VERSION {
-            return Err(snapshot_error(
-                "snapshot_schema_mismatch",
-                format!(
-                    "cached snapshot schema_version={}, running binary expects schema_version={SNAPSHOT_SCHEMA_VERSION}",
-                    payload.manifest.schema_version
-                ),
-            ));
-        }
-
-        let heap_bytes = fs::read(heap_path)?;
-        let current_sha256 = sha256_hex(&heap_bytes);
+        let stamp = values::stamp(Path::new(heap_path));
+        let current_sha256 = sha256_of_file(heap_path)?;
         if payload.manifest.heap_sha256 != current_sha256 {
             return Err(snapshot_error(
                 "snapshot_stale_source",
@@ -241,19 +318,24 @@ impl SnapshotStore {
                 ),
             ));
         }
+        let heap = payload.object_graph.heaps.number();
+        if heap != selected_heap()? {
+            return Err(snapshot_error(
+                "snapshot_stale_source",
+                format!("snapshot '{key}' holds heap #{heap} of the file, not the one chosen"),
+            ));
+        }
+        heaps::remember(&payload.object_graph.heaps);
+        read_from(&mut payload, heap_path, stamp);
 
         Ok(payload)
     }
 
     /// List the manifests of every snapshot currently in this store.
     ///
-    /// Scans the store root for `*.json` files and extracts just the
-    /// `manifest` field of each (via `serde_json::Value`, not a full
-    /// `SnapshotPayload` deserialize -- cheaper, and per §6 point 2 of the
-    /// design doc the manifest is specifically meant to be "cheap to read
-    /// without deserializing the full payload"). A file that fails to parse,
-    /// or whose `manifest` field doesn't match [`SnapshotManifest`]'s shape,
-    /// is skipped (with a `tracing::warn`) rather than failing the whole
+    /// Scans the store root for `*.mnidx` files and reads only the header of
+    /// each, not its arrays. A file that fails to parse, or whose manifest
+    /// doesn't match [`SnapshotManifest`]'s shape, is skipped (with a `tracing::warn`) rather than failing the whole
     /// listing -- one corrupt entry must not hide every other valid one from
     /// `snapshot list`.
     pub fn list(&self) -> CoreResult<Vec<SnapshotManifest>> {
@@ -263,16 +345,16 @@ impl SnapshotStore {
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("mnidx") {
                 continue;
             }
 
-            match read_manifest_only(&path) {
+            match index::read_manifest(&path) {
                 Ok(manifest) => manifests.push(manifest),
                 Err(err) => {
                     tracing::warn!(
                         path = %path.display(),
-                        error = %err,
+                        error = ?err,
                         "skipping unreadable snapshot entry during list()"
                     );
                 }
@@ -299,7 +381,7 @@ impl SnapshotStore {
     ///
     /// Returns `Ok(None)` -- never an error -- for every flavor of "no usable
     /// cache entry": nothing has ever been saved for this heap, the cached
-    /// entry's `schema_version` no longer matches [`SNAPSHOT_SCHEMA_VERSION`],
+    /// entry's `schema_version` or engine code does not match this build,
     /// its recorded `heap_sha256` doesn't match the hash we just computed
     /// (re-derived explicitly here rather than assumed, guarding against a
     /// hand-edited manifest whose `heap_sha256` field was changed without
@@ -312,47 +394,50 @@ impl SnapshotStore {
     /// `heap_path` itself (e.g. it doesn't exist) still propagates as an
     /// error -- that's a problem with the caller's input, not a cache-miss.
     pub fn find_fresh_for_heap(&self, heap_path: &str) -> CoreResult<Option<SnapshotPayload>> {
-        let heap_bytes = fs::read(heap_path)?;
-        let current_sha256 = sha256_hex(&heap_bytes);
+        // Before hashing, so that a later change to the file is seen.
+        let stamp = values::stamp(Path::new(heap_path));
+        let current_sha256 = sha256_of_file(heap_path)?;
 
-        let path = self.path_for(&current_sha256);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(CoreError::Io(err)),
-        };
-
-        let payload: SnapshotPayload = match serde_json::from_slice(&bytes) {
+        let key = index_key(&current_sha256, selected_heap()?);
+        let mut payload = match self.load(&key) {
             Ok(payload) => payload,
-            Err(_) => return Ok(None), // corrupt cache entry: treat as a miss, not an error
+            // Absent, unreadable or from other code: a miss, not an error.
+            Err(_) => return Ok(None),
         };
 
-        if payload.manifest.schema_version != SNAPSHOT_SCHEMA_VERSION {
-            return Ok(None);
-        }
         if payload.manifest.heap_sha256 != current_sha256 {
             return Ok(None);
         }
 
+        heaps::remember(&payload.object_graph.heaps);
+        read_from(&mut payload, heap_path, stamp);
         Ok(Some(payload))
     }
 
-    fn path_for(&self, key: &str) -> PathBuf {
-        self.root.join(format!("{key}.json"))
+    /// Delete the temporary files of index writes that never finished. A writer
+    /// holds a lock on its file, and the lock goes with the process, so a file
+    /// that can be locked has no writer.
+    fn remove_dead_writes(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if !is_index_temp(&path) {
+                continue;
+            }
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            // An empty file may be a new writer's, not yet locked.
+            if file.metadata().is_ok_and(|data| data.len() > 0) && file.try_lock().is_ok() {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
-}
 
-/// Deserialize just the `manifest` field of a snapshot file at `path`,
-/// without paying the cost of deserializing the full `object_graph`/
-/// `dominator_tree` payload alongside it. Used by [`SnapshotStore::list`].
-fn read_manifest_only(path: &std::path::Path) -> CoreResult<SnapshotManifest> {
-    let bytes = fs::read(path)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let manifest_value = value
-        .get("manifest")
-        .ok_or_else(|| CoreError::Unsupported("missing 'manifest' field".to_string()))?;
-    let manifest: SnapshotManifest = serde_json::from_value(manifest_value.clone())?;
-    Ok(manifest)
+    fn path_for(&self, key: &str) -> PathBuf {
+        self.root.join(format!("{key}.mnidx"))
+    }
 }
 
 /// Crate-shared lock serializing `MNEMOSYNE_SNAPSHOT_DIR` mutation across
@@ -371,13 +456,52 @@ pub(crate) fn test_snapshot_env_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+/// The index is found by content, so it may come from another copy of the
+/// dump. Names and values are read from the file just hashed.
+fn read_from(payload: &mut SnapshotPayload, heap_path: &str, stamp: Option<values::Stamp>) {
+    let heap = payload.object_graph.heaps.number();
+    payload.object_graph.objects.values = Values::file(Path::new(heap_path), stamp, heap);
+    payload.manifest.heap_path = heap_path.to_string();
+}
+
+/// Whether a file of the cache is an index being written: `<sha256>.….tmp`.
+fn is_index_temp(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "tmp")
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(key, _)| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The key of the index of one heap of a dump. Heap 1, all there is in most
+/// files, is under the dump's hash alone.
+fn index_key(sha256: &str, heap: u32) -> String {
+    match heap {
+        1 => sha256.to_string(),
+        heap => format!("{sha256}.heap{heap}"),
+    }
+}
+
+/// Hex SHA-256 of a file, read in pieces: a dump is too large to hold.
+fn sha256_of_file(path: &str) -> CoreResult<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 16];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(CoreError::Io(err)),
+        }
+    }
+    let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut hex, "{byte:02x}");
     }
-    hex
+    Ok(hex)
 }
 
 fn map_load_error(key: &str, err: std::io::Error) -> CoreError {
@@ -390,10 +514,10 @@ fn map_load_error(key: &str, err: std::io::Error) -> CoreError {
     CoreError::Io(err)
 }
 
-fn snapshot_corrupt(key: &str, err: serde_json::Error) -> CoreError {
+fn snapshot_corrupt(key: &str, reason: &str) -> CoreError {
     snapshot_error(
         "snapshot_corrupt",
-        format!("failed to deserialize snapshot '{key}': {err}"),
+        format!("failed to read snapshot '{key}': {reason}"),
     )
 }
 
@@ -402,6 +526,20 @@ fn snapshot_corrupt(key: &str, err: serde_json::Error) -> CoreError {
 /// (see `core::diff::diff_feature_unavailable`).
 fn snapshot_error(code: &str, message: impl Into<String>) -> CoreError {
     CoreError::Unsupported(format!("{code}: {}", message.into()))
+}
+
+/// Change bytes of an index in place, for tests of unusable ones. `from` and
+/// `to` are the same length, so that every offset stays right.
+#[cfg(test)]
+pub(crate) fn edit_index(path: &std::path::Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes
+        .windows(from.len())
+        .position(|window| window == from.as_bytes())
+        .expect("the text is in the index");
+    bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    fs::write(path, bytes).unwrap();
 }
 
 #[cfg(test)]
@@ -451,6 +589,30 @@ mod tests {
     }
 
     #[test]
+    fn save_removes_the_temporary_files_of_dead_writers_only() {
+        let heap_file = write_temp_heap(b"a dump");
+        let root = tempfile::tempdir().unwrap();
+        let name = |end: &str| root.path().join(format!("{}{end}", "a".repeat(64)));
+        let (dead, alive, empty) = (name(".1-0.tmp"), name(".2-0.tmp"), name(".3-0.tmp"));
+        let other = root.path().join("other.tmp");
+        for path in [&dead, &alive, &other] {
+            fs::write(path, b"part of an index").unwrap();
+        }
+        fs::write(&empty, b"").unwrap();
+        let writer = File::open(&alive).unwrap();
+        writer.lock().unwrap();
+
+        let graph = make_graph();
+        let dominator = build_dominator_tree(&graph);
+        SnapshotStore::new(root.path().to_path_buf())
+            .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+
+        assert!(!dead.exists());
+        assert!(alive.exists() && empty.exists() && other.exists());
+    }
+
+    #[test]
     fn save_then_load_round_trips_manifest_fields() {
         let store_dir = tempfile::tempdir().unwrap();
         let store = SnapshotStore::new(store_dir.path().to_path_buf());
@@ -464,11 +626,42 @@ mod tests {
 
         assert_eq!(manifest.schema_version, SNAPSHOT_SCHEMA_VERSION);
         assert_eq!(manifest.object_count, 2);
-        assert!(!manifest.has_field_data);
 
         let loaded = store.load(&manifest.heap_sha256).unwrap();
         assert_eq!(loaded.manifest.heap_sha256, manifest.heap_sha256);
         assert_eq!(loaded.object_graph.objects.len(), 2);
+    }
+
+    /// JSON has no NaN or infinity, and `java.lang.Float` and `Double` hold them
+    /// as static fields.
+    #[test]
+    fn static_numbers_that_are_not_finite_are_read_back() {
+        use crate::hprof::FieldValue;
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let heap_file = write_temp_heap(b"pretend hprof bytes");
+        let mut graph = make_graph();
+        let values = [
+            FieldValue::Float(f32::NAN),
+            FieldValue::Float(f32::NEG_INFINITY),
+            FieldValue::Double(f64::NAN),
+            FieldValue::Double(f64::INFINITY),
+        ];
+        let statics = values.map(|value| ("F".to_string(), value)).to_vec();
+        graph.statics.insert(1, statics.clone());
+        let dominator = build_dominator_tree(&graph);
+
+        let manifest = store
+            .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+        let loaded = store.load(&manifest.heap_sha256).unwrap();
+
+        // NaN is not equal to itself, so compare what is written.
+        assert_eq!(
+            format!("{:?}", loaded.object_graph.statics(1)),
+            format!("{statics:?}")
+        );
     }
 
     #[test]
@@ -486,11 +679,32 @@ mod tests {
         let store_dir = tempfile::tempdir().unwrap();
         let store = SnapshotStore::new(store_dir.path().to_path_buf());
         store.ensure_root().unwrap();
-        fs::write(store_dir.path().join("deadbeef.json"), b"{ not valid json").unwrap();
+        fs::write(store_dir.path().join("deadbeef.mnidx"), b"not an index").unwrap();
 
         let err = store.load("deadbeef").unwrap_err();
 
         assert!(err.to_string().contains("snapshot_corrupt"));
+    }
+
+    #[test]
+    fn cache_of_a_removed_copy_reads_the_dump_that_is_open() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let copy = write_temp_heap(b"pretend hprof bytes");
+        let other = write_temp_heap(b"pretend hprof bytes");
+        let graph = make_graph();
+        let dominator = build_dominator_tree(&graph);
+        let manifest = store
+            .save(copy.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+        drop(copy);
+        let other = other.path().to_str().unwrap();
+
+        let found = store.find_fresh_for_heap(other).unwrap().unwrap();
+        let checked = store.load_checked(&manifest.heap_sha256, other).unwrap();
+
+        assert_eq!(found.manifest.heap_path, other);
+        assert_eq!(checked.manifest.heap_path, other);
     }
 
     #[test]
@@ -519,20 +733,18 @@ mod tests {
         let graph = make_graph();
         let dominator = build_dominator_tree(&graph);
 
-        let mut manifest = store
+        let manifest = store
             .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
             .unwrap();
 
-        // Hand-edit the persisted manifest's schema_version to simulate a
-        // snapshot saved by an older/newer binary.
-        let payload_path = store_dir
-            .path()
-            .join(format!("{}.json", manifest.heap_sha256));
-        let mut payload: SnapshotPayload =
-            serde_json::from_slice(&fs::read(&payload_path).unwrap()).unwrap();
-        payload.manifest.schema_version = SNAPSHOT_SCHEMA_VERSION + 1;
-        manifest.schema_version = payload.manifest.schema_version;
-        fs::write(&payload_path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+        // A snapshot saved by an older or newer binary.
+        edit_index(
+            &store_dir
+                .path()
+                .join(format!("{}.mnidx", manifest.heap_sha256)),
+            &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
+            &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
+        );
 
         let err = store
             .load_checked(&manifest.heap_sha256, heap_file.path().to_str().unwrap())
@@ -576,5 +788,60 @@ mod tests {
             .unwrap_err();
 
         assert!(err.to_string().contains("snapshot_not_found"));
+    }
+
+    #[test]
+    fn a_reopened_index_holds_the_same_graph_and_dominator_tree() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let heap_file = write_temp_heap(b"pretend hprof bytes");
+        let mut graph = make_graph();
+        graph.objects.number_references(|| false);
+        let dominator = build_dominator_tree(&graph);
+        let manifest = store
+            .save(heap_file.path().to_str().unwrap(), &graph, &dominator)
+            .unwrap();
+
+        let loaded = store.load(&manifest.heap_sha256).unwrap();
+
+        let bytes = |graph: &ObjectGraph, tree: &DominatorTree| {
+            let columns = graph.objects.columns().into_iter().chain(tree.columns());
+            columns.map(|c| c.bytes().to_vec()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bytes(&loaded.object_graph, &loaded.dominator_tree),
+            bytes(&graph, &dominator)
+        );
+        assert_eq!(loaded.object_graph.gc_roots.len(), 1);
+    }
+
+    #[test]
+    fn a_cut_off_or_damaged_index_is_corrupt_and_a_miss() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(store_dir.path().to_path_buf());
+        let heap_file = write_temp_heap(b"pretend hprof bytes");
+        let heap_path = heap_file.path().to_str().unwrap();
+        let graph = make_graph();
+        let dominator = build_dominator_tree(&graph);
+        let manifest = store.save(heap_path, &graph, &dominator).unwrap();
+        let path = store_dir
+            .path()
+            .join(format!("{}.mnidx", manifest.heap_sha256));
+        let whole = fs::read(&path).unwrap();
+
+        // The last array loses a value, then a number points past its array.
+        let cut = whole[..whole.len() - 8].to_vec();
+        let mut outside = whole.clone();
+        let last = outside.len() - 8;
+        outside.truncate(last);
+        outside.extend_from_slice(&[0xff; 4]);
+        for damaged in [cut, outside, whole[..20].to_vec()] {
+            fs::write(&path, damaged).unwrap();
+
+            let err = store.load(&manifest.heap_sha256).unwrap_err();
+
+            assert!(err.to_string().contains("snapshot_corrupt"), "{err}");
+            assert!(store.find_fresh_for_heap(heap_path).unwrap().is_none());
+        }
     }
 }

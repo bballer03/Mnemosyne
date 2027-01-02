@@ -3,15 +3,20 @@
  *
  * Source of truth for desktop IPC wiring (was previously dead code under
  * `tauri/src/bridge.ts`, which never entered the Vite `ui/dist` bundle).
- * No-ops in browser / Vitest so browser-first flows stay honest.
+ * A page served by the local server (`mnemosyne-web`) gets the same bridges over
+ * HTTP. No-ops in any other browser / Vitest so browser-first flows stay honest.
  */
+import type { QueryPage } from "../workbench/query-client";
 import { formatHostError } from "./format-host-error";
+import { localHostToken, localInvoke } from "./local-host";
 import type { PickHeapFileResult } from "../features/artifact-loader/desktop-heap-client";
 import { useInvestigationStore } from "../features/investigation/investigation-store";
 import {
+  createOperationId,
   isOperationEnvelope,
   isOperationCancelledError,
   parseCancelOperationResult,
+  OPERATION_CANCELLED_CODE,
   parseOperationProgress,
   type CancelOperationResult,
   type OperationContext,
@@ -40,7 +45,10 @@ async function invokeOrThrow<T>(
   try {
     return await invoke<T>(cmd, args);
   } catch (error) {
-    const message = formatHostError(error, `${cmd} failed`);
+    // A cancel keeps its code: callers tell it apart, and formatting it again words it.
+    const message = isOperationCancelledError(error)
+      ? OPERATION_CANCELLED_CODE
+      : formatHostError(error, `${cmd} failed`);
     if (options?.logRawError === false) {
       console.error(`[mnemosyne] ${cmd} failed`);
     } else {
@@ -50,17 +58,18 @@ async function invokeOrThrow<T>(
   }
 }
 
+function applyOperationProgress(payload: unknown): void {
+  const progress = parseOperationProgress(payload);
+  if (progress) {
+    useInvestigationStore.getState().updateOperationProgress(progress);
+  }
+}
+
 async function subscribeToOperationProgress(): Promise<void> {
   if (!operationProgressSubscription) {
     operationProgressSubscription = import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen<unknown>(OPERATION_PROGRESS_EVENT, ({ payload }) => {
-          const progress = parseOperationProgress(payload);
-          if (!progress) {
-            return;
-          }
-          useInvestigationStore.getState().updateOperationProgress(progress);
-        }),
+        listen<unknown>(OPERATION_PROGRESS_EVENT, ({ payload }) => applyOperationProgress(payload)),
       )
       .catch((error) => {
         operationProgressSubscription = undefined;
@@ -119,16 +128,30 @@ async function cancelOperationWithInvoke(
   return result;
 }
 
+/** The one place that chooses how the UI reaches its host, if it has one. */
+async function hostInvoke(): Promise<InvokeFn | undefined> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke as InvokeFn;
+  }
+  const token = localHostToken();
+  if (token) {
+    return <T>(cmd: string, args?: Record<string, unknown>) =>
+      localInvoke<T>(token, cmd, args, applyOperationProgress);
+  }
+  return undefined;
+}
+
 export async function cancelOperation(operationId: string): Promise<CancelOperationResult> {
-  if (!isTauriRuntime()) {
+  const invoke = await hostInvoke();
+  if (!invoke) {
     throw new Error("Operation cancellation is unavailable in this environment.");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
-  return cancelOperationWithInvoke(invoke as InvokeFn, operationId);
+  return cancelOperationWithInvoke(invoke, operationId);
 }
 
 export function getOperationCancellationHost(): OperationCancellationHost | undefined {
-  return isTauriRuntime() ? { cancelOperation } : undefined;
+  return isTauriRuntime() || localHostToken() ? { cancelOperation } : undefined;
 }
 
 /** Accept camelCase (current) or snake_case (v0.4.1 regression) pick payloads. */
@@ -164,16 +187,18 @@ export function normalizePickHeapFileResult(raw: unknown): PickHeapFileResult {
 
 export async function injectHostBridges(): Promise<boolean> {
   const hostWindow = globalThis.window;
-  if (!hostWindow || !isTauriRuntime()) {
+  const invoke = hostWindow ? await hostInvoke() : undefined;
+  if (!hostWindow || !invoke) {
     return false;
   }
-
-  const { invoke } = await import("@tauri-apps/api/core");
   const call = <T>(cmd: string, args?: Record<string, unknown>) =>
-    invokeOrThrow<T>(invoke as InvokeFn, cmd, args);
+    invokeOrThrow<T>(invoke, cmd, args);
   const callWithoutRawError = <T>(cmd: string, args?: Record<string, unknown>) =>
-    invokeOrThrow<T>(invoke as InvokeFn, cmd, args, { logRawError: false });
-  await subscribeToOperationProgress();
+    invokeOrThrow<T>(invoke, cmd, args, { logRawError: false });
+  // The local server sends progress inside each response instead.
+  if (isTauriRuntime()) {
+    await subscribeToOperationProgress();
+  }
 
   hostWindow.__MNEMOSYNE_DESKTOP_HEAP_BRIDGE__ = {
     pickHeapFile: async () => normalizePickHeapFileResult(await call("pick_heap_file")),
@@ -181,12 +206,13 @@ export async function injectHostBridges(): Promise<boolean> {
       normalizePickHeapFileResult(await call("take_startup_heap_file")),
     loadHeapFromSource: (sourceId) =>
       invokeOperation("open", (context) => call("load_heap_from_source", { sourceId, context })),
+    chooseHeap: (sourceId, number) => call("choose_heap", { sourceId, number }),
     runDesktopAnalysis: (input) =>
       invokeOperation("analyze", (context) =>
         call("run_desktop_analysis", { input: { ...input, context } }),
       ),
     unloadHeap: () => call("unload_heap"),
-    getDesktopLogPath: () => call("get_desktop_log_path"),
+    getDesktopLogPath: isTauriRuntime() ? () => call("get_desktop_log_path") : undefined,
     runCiCheck: (input) => call("run_ci_check", { input }),
     generateFlamegraph: (input) =>
       invokeOperation("flamegraph", (context) =>
@@ -236,6 +262,35 @@ export async function injectHostBridges(): Promise<boolean> {
       ),
     mapToCode: (input) => call("map_to_code", input as Record<string, unknown>),
     proposeFix: (input) => call("propose_fix", input as Record<string, unknown>),
+  };
+
+  // Not through `invokeOperation`: such a call must not take the place of the
+  // running query, whose progress is shown and which Cancel stops.
+  async function beside(command: string, input: object, operationId = createOperationId()): Promise<QueryPage> {
+    const { workspaceId, revision } = useInvestigationStore.getState();
+    const context = { workspaceId, revision, operationId };
+    const result = await call<unknown>(command, { input: { ...input, context } });
+    if (!isOperationEnvelope<QueryPage>(result)) {
+      throw new Error("Operation host returned a response without an operation envelope.");
+    }
+    return result.data;
+  }
+
+  hostWindow.__MNEMOSYNE_QUERY_BRIDGE__ = {
+    listQueries: () => call("list_queries"),
+    runQuery: (command, from) =>
+      invokeOperation("query", (context) => call("run_query", { input: { command, from, context } })),
+    getQueryRows: (input, operationId) => beside("get_query_rows", input, operationId),
+    heapClasses: () => beside("run_query", { command: ["histogram"] }),
+    inspect: (address) => beside("run_query", { command: ["object_info", address] }),
+    calculateRetained: (resultId, rows, precise) =>
+      invokeOperation("query", (context) =>
+        call("calculate_retained", { input: { resultId, rows, precise, context } }),
+      ),
+    closeQueryResult: (resultId) => call("close_query_result", { resultId }),
+    getSelection: (from) => call("get_query_selection", { input: from }),
+    objectValues: (from, limit) => beside("run_query", { command: ["object_values"], from, limit }),
+    referenceFields: (args, from, limit) => beside("run_query", { command: ["reference_fields", ...args], from, limit }),
   };
 
   hostWindow.__MNEMOSYNE_COMPARISON_BRIDGE__ = {

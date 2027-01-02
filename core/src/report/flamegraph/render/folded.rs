@@ -7,6 +7,11 @@ pub fn render_folded_stacks(stacks: &FoldedStacks, w: &mut impl Write) -> CoreRe
         w.write_all(stack.to_folded_line().as_bytes())?;
         w.write_all(b"\n")?;
     }
+    // Without this line the text and the SVG would look like the whole heap.
+    let not_shown = stacks.not_shown();
+    if not_shown > 0 {
+        writeln!(w, "<not shown> {not_shown}")?;
+    }
 
     Ok(())
 }
@@ -19,6 +24,7 @@ mod tests {
     fn sample_stacks() -> FoldedStacks {
         FoldedStacks {
             strategy: FlameRoot::Dominator,
+            heap_bytes: 24,
             total_weight: 24,
             truncated_to_other: 0,
             frame_count: 8,
@@ -50,6 +56,17 @@ mod tests {
 
         let text = String::from_utf8(out).expect("folded output should be utf-8");
         assert_eq!(text.lines().count(), 2);
+    }
+
+    #[test]
+    fn render_folded_adds_up_to_the_used_heap() {
+        let mut stacks = sample_stacks();
+        stacks.heap_bytes = 100;
+        let mut out = Vec::new();
+        render_folded_stacks(&stacks, &mut out).expect("render should succeed");
+
+        let text = String::from_utf8(out).expect("folded output should be utf-8");
+        assert_eq!(text.lines().last(), Some("<not shown> 76"));
     }
 
     #[test]

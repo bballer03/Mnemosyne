@@ -10,7 +10,7 @@ use mnemosyne_core::{
     analysis::{inspect_object, ObjectRef},
     build_dominator_tree,
     hprof::test_fixtures::build_graph_fixture,
-    parse_hprof_file_with_options,
+    parse_hprof, parse_hprof_file_with_options,
     report::inspect::{render, Format},
     ParseOptions,
 };
@@ -30,11 +30,10 @@ const CHILD_OBJECT_ID: u64 = 0x2000;
 #[test]
 fn inspects_known_object_with_correct_size_refs_and_dominator_context() {
     let bytes = build_graph_fixture();
-    let graph =
-        parse_hprof_file_with_options_from_bytes(&bytes, false).expect("fixture must parse");
+    let graph = parse_hprof(&bytes).expect("fixture must parse");
     let dominator = build_dominator_tree(&graph);
 
-    let inspection = inspect_object(&graph, Some(&dominator), ROOT_OBJECT_ID, false)
+    let inspection = inspect_object(&graph, Some(&dominator), ROOT_OBJECT_ID)
         .expect("root object must be found");
 
     assert_eq!(inspection.object_id, "0x00001000");
@@ -57,11 +56,10 @@ fn inspects_known_object_with_correct_size_refs_and_dominator_context() {
 #[test]
 fn child_object_reports_parent_as_dominator_and_root_as_referrer() {
     let bytes = build_graph_fixture();
-    let graph =
-        parse_hprof_file_with_options_from_bytes(&bytes, false).expect("fixture must parse");
+    let graph = parse_hprof(&bytes).expect("fixture must parse");
     let dominator = build_dominator_tree(&graph);
 
-    let inspection = inspect_object(&graph, Some(&dominator), CHILD_OBJECT_ID, false)
+    let inspection = inspect_object(&graph, Some(&dominator), CHILD_OBJECT_ID)
         .expect("child object must be found");
 
     assert_eq!(inspection.class_name, "java.lang.Object");
@@ -78,47 +76,54 @@ fn child_object_reports_parent_as_dominator_and_root_as_referrer() {
 }
 
 #[test]
-fn retain_field_data_flag_gates_the_fields_section() {
-    let bytes = build_graph_fixture();
+fn fields_are_read_from_the_dump() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut file, &build_graph_fixture()).unwrap();
+    let path = file.path().to_string_lossy().into_owned();
+    let graph = parse_hprof_file_with_options(&path, ParseOptions::default()).unwrap();
 
-    // Parsed WITHOUT retain_field_data: fields must stay None even when
-    // the caller passes retain_field_data=true to inspect_object, because
-    // the graph itself never retained field bytes.
-    let graph_without = parse_hprof_file_with_options_from_bytes(&bytes, false).unwrap();
-    let inspection_without = inspect_object(&graph_without, None, ROOT_OBJECT_ID, true).unwrap();
-    assert_eq!(inspection_without.fields, None);
+    let inspection = inspect_object(&graph, None, ROOT_OBJECT_ID).unwrap();
 
-    // Parsed WITH retain_field_data, but the caller does not request
-    // fields: still None.
-    let graph_with = parse_hprof_file_with_options_from_bytes(&bytes, true).unwrap();
-    let inspection_flag_off = inspect_object(&graph_with, None, ROOT_OBJECT_ID, false).unwrap();
-    assert_eq!(inspection_flag_off.fields, None);
-
-    // Parsed WITH retain_field_data AND the caller requests fields: the
-    // BigCache root has one declared field ("entries" -> 0x2000).
-    let inspection_flag_on = inspect_object(&graph_with, None, ROOT_OBJECT_ID, true).unwrap();
-    let fields = inspection_flag_on.fields.expect("fields must be Some");
+    let fields = inspection.fields.expect("fields must be Some");
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0].name, "entries");
     assert_eq!(fields[0].type_name, "java.lang.Object");
     assert_eq!(fields[0].value, "0x00002000");
+    assert_eq!(inspection.fields_unavailable, None);
+}
+
+#[test]
+fn a_changed_dump_gives_not_available() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut file, &build_graph_fixture()).unwrap();
+    let path = file.path().to_string_lossy().into_owned();
+    let graph = parse_hprof_file_with_options(&path, ParseOptions::default()).unwrap();
+    std::io::Write::write_all(&mut file, b"changed").unwrap();
+
+    let inspection = inspect_object(&graph, None, ROOT_OBJECT_ID).unwrap();
+
+    assert_eq!(inspection.fields, None);
+    assert_eq!(
+        inspection.fields_unavailable.as_deref(),
+        Some("not available: dump file missing or changed")
+    );
 }
 
 #[test]
 fn unknown_object_id_returns_none() {
     let bytes = build_graph_fixture();
-    let graph = parse_hprof_file_with_options_from_bytes(&bytes, false).unwrap();
+    let graph = parse_hprof(&bytes).unwrap();
     let dominator = build_dominator_tree(&graph);
 
-    assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF, false).is_none());
+    assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF).is_none());
 }
 
 #[test]
 fn text_renderer_shows_class_resolved_refs_and_dominator_context() {
     let bytes = build_graph_fixture();
-    let graph = parse_hprof_file_with_options_from_bytes(&bytes, false).unwrap();
+    let graph = parse_hprof(&bytes).unwrap();
     let dominator = build_dominator_tree(&graph);
-    let inspection = inspect_object(&graph, Some(&dominator), CHILD_OBJECT_ID, false).unwrap();
+    let inspection = inspect_object(&graph, Some(&dominator), CHILD_OBJECT_ID).unwrap();
 
     let text = render(&inspection, Format::Text).unwrap();
 
@@ -131,27 +136,13 @@ fn text_renderer_shows_class_resolved_refs_and_dominator_context() {
 #[test]
 fn json_renderer_round_trips_object_inspection() {
     let bytes = build_graph_fixture();
-    let graph = parse_hprof_file_with_options_from_bytes(&bytes, true).unwrap();
+    let graph = parse_hprof(&bytes).unwrap();
     let dominator = build_dominator_tree(&graph);
-    let inspection = inspect_object(&graph, Some(&dominator), ROOT_OBJECT_ID, true).unwrap();
+    let inspection = inspect_object(&graph, Some(&dominator), ROOT_OBJECT_ID).unwrap();
 
     let rendered = render(&inspection, Format::Json).unwrap();
     let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
 
     assert_eq!(value["object_id"], "0x00001000");
     assert!(value["fields"].as_array().unwrap().len() == 1);
-}
-
-fn parse_hprof_file_with_options_from_bytes(
-    bytes: &[u8],
-    retain_field_data: bool,
-) -> mnemosyne_core::CoreResult<mnemosyne_core::hprof::ObjectGraph> {
-    use std::io::Write;
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    file.write_all(bytes).unwrap();
-    file.flush().unwrap();
-    parse_hprof_file_with_options(
-        file.path().to_string_lossy().as_ref(),
-        ParseOptions { retain_field_data },
-    )
 }

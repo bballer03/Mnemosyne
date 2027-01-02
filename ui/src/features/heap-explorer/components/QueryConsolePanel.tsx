@@ -216,6 +216,7 @@ export function QueryConsolePanel({ heapPath }: QueryConsolePanelProps) {
       ) : null}
       {result?.status === "ready" ? (
         <div style={{ overflowX: "auto" }}>
+          {result.data.note ? <p role="status">{result.data.note}</p> : null}
           <table>
             <thead>
               <tr>

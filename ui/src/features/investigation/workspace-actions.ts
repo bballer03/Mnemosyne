@@ -1,4 +1,4 @@
-import { parseAnalysisArtifact, type AnalysisArtifact } from "../../lib/analysis-types";
+import { parseAnalysisArtifact, type AnalysisArtifact, describeObjectCount } from "../../lib/analysis-types";
 import { formatHostError } from "../../host/format-host-error";
 import {
   pickHeapFile,
@@ -7,6 +7,7 @@ import {
 } from "../artifact-loader/desktop-heap-client";
 import {
   clearRememberedDesktopHeapSource,
+  getRememberedDesktopHeapSource,
   rememberDesktopHeapSource,
 } from "../artifact-loader/desktop-heap-session";
 import { useArtifactStore } from "../artifact-loader/use-artifact-store";
@@ -81,11 +82,24 @@ async function analyzeDesktopHeapSource(
     rememberDesktopHeapSource(sourceId, displayName);
     return { status: "ready", displayName, sourceId, artifact };
   } catch (error) {
-    return {
-      status: "error",
-      message: formatHostError(error, "Failed to open heap dump"),
-    };
+    let message = formatHostError(error, "Failed to open heap dump");
+    if (getRememberedDesktopHeapSource()) {
+      message = await closeLostHeap(message);
+    }
+    return { status: "error", message };
   }
+}
+
+/**
+ * The host drops the loaded heap before it reads a dump again, so after a failed
+ * analysis the UI closes its heap too. Returns the message the loader page shows.
+ */
+export async function closeLostHeap(failure: string): Promise<string> {
+  const message = `${failure.replace(/\.$/, "")}. The previous heap was closed; no heap is open.`;
+  const { recentLoads } = useArtifactStore.getState();
+  await closeInvestigationWorkspace();
+  useArtifactStore.setState({ recentLoads, loadError: message });
+  return message;
 }
 
 /** Reopen a session-local recent heap via its opaque host source id. */
@@ -152,7 +166,7 @@ export function applyOpenedHeap(displayName: string, artifact: AnalysisArtifact,
   useDashboardStore.getState().reset();
   useArtifactStore.getState().addRecentLoad({
     fileName: displayName,
-    sizeLabel: `${artifact.summary.totalObjects.toLocaleString()} objects`,
+    sizeLabel: `${describeObjectCount(artifact.summary.totalObjects)}`,
     loadedAtLabel: recentTimestamp(),
     heapPath: displayNameForPath(artifact.summary.heapPath),
     sourceId,
@@ -165,7 +179,7 @@ export function applySnapshotWorkspaceHydrate(hydrate: SnapshotWorkspaceHydrate)
   const nextRevision = useInvestigationStore.getState().revision + 1;
   const recentLoad = {
     fileName: snapshot.displayName,
-    sizeLabel: `${analysis.summary.totalObjects.toLocaleString()} objects`,
+    sizeLabel: `${describeObjectCount(analysis.summary.totalObjects)}`,
     loadedAtLabel: recentTimestamp(),
     heapPath: snapshot.displayName,
     sourceId: snapshot.sourceId,

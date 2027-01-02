@@ -1,11 +1,13 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BinaryHeap, HashMap, VecDeque},
-    fs::File,
-    io::{BufReader, Cursor, Read},
+    io::{Cursor, Read},
     path::Path,
 };
 
+use super::binary_parser::ParserProgress;
+use super::gzip::DumpReader;
+use super::heaps::{self, HeapCounter};
 use super::{
     binary_parser::read_id,
     object_graph::{field_types, field_value_size},
@@ -13,7 +15,10 @@ use super::{
     tags::*,
 };
 use crate::analysis::ProvenanceMarker;
+use crate::analysis::LIST_CEILING;
 use crate::errors::{CoreError, CoreResult};
+use crate::hprof::{decode_name, java_class_name};
+use crate::operation::NoopOperationObserver;
 use byteorder::{BigEndian, ReadBytesExt};
 use serde::{Deserialize, Serialize};
 
@@ -28,14 +33,10 @@ pub const DEFAULT_MAX_THREAD_FRAMES: usize = 1024;
 pub struct OverviewSummary {
     pub heap_path: String,
     pub total_bytes_processed: u64,
-    pub total_size_bytes: u64,
     pub total_record_count: u64,
-    /// Count of instance-like heap entries seen in overview mode.
-    ///
-    /// Slice M7-2.B treats this as the inclusive total across regular
-    /// instances, object arrays, and primitive arrays so policy evaluation has
-    /// a single summary field to consume in overview mode.
-    pub total_instances: u64,
+    /// Instance, object array and primitive array records in the file,
+    /// unreachable ones included. Not the object count of an analysis.
+    pub total_object_records: u64,
     pub loaded_class_count: u64,
     pub class_stats: OverviewClassStats,
     pub top_instances: Vec<OverviewInstanceStat>,
@@ -78,9 +79,8 @@ impl OverviewSummary {
         Self {
             heap_path: heap_path.into(),
             total_bytes_processed,
-            total_size_bytes: total_bytes_processed,
             total_record_count,
-            total_instances,
+            total_object_records: total_instances,
             loaded_class_count,
             class_stats,
             top_instances,
@@ -140,6 +140,8 @@ pub enum GcRootKind {
     MonitorUsed,
     ThreadObject,
     Unknown,
+    /// The root added for kept unreachable objects.
+    Unreachable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -402,7 +404,7 @@ impl OverviewAccumulators {
         Self {
             classes: ClassAccumulator::new(options.max_class_table_size),
             total_instances: 0,
-            top_instances: TopNCollector::new(options.top_n_instances),
+            top_instances: TopNCollector::new(options.top_n_instances.min(LIST_CEILING)),
             gc_root_counts: GcRootCounter::default(),
             thread_frames: ThreadFrameBuffer::new(options.max_thread_frames),
             class_names: HashMap::new(),
@@ -411,7 +413,12 @@ impl OverviewAccumulators {
     }
 
     pub(crate) fn record_class_name(&mut self, class_id: u64, class_name: impl Into<String>) {
-        self.class_names.insert(class_id, class_name.into());
+        self.class_names
+            .insert(class_id, java_class_name(&class_name.into()));
+    }
+
+    fn has_class_name(&self, class_id: u64) -> bool {
+        self.class_names.contains_key(&class_id)
     }
 
     pub(crate) fn add_class_instance(&mut self, class_id: u64, approx_shallow_bytes: u64) {
@@ -446,9 +453,19 @@ struct RawStackFrame {
 }
 
 pub fn parse_hprof_overview<R: Read>(
+    reader: R,
+    options: &OverviewOptions,
+    heap_path: &str,
+) -> CoreResult<OverviewSummary> {
+    read_overview(reader, options, heap_path, |_| {})
+}
+
+/// [`parse_hprof_overview`], telling `read` how far into the dump it is.
+fn read_overview<R: Read>(
     mut reader: R,
     options: &OverviewOptions,
     heap_path: &str,
+    mut read: impl FnMut(u64),
 ) -> CoreResult<OverviewSummary> {
     let header = parse_hprof_header(&mut reader)?;
     let id_size = match header.identifier_size {
@@ -468,6 +485,7 @@ pub fn parse_hprof_overview<R: Read>(
     let mut class_name_string_ids_by_serial = HashMap::new();
     let mut stack_frames = HashMap::new();
 
+    let mut counter = HeapCounter::new(heaps::selected_heap()?);
     loop {
         let tag = match reader.read_u8() {
             Ok(tag) => tag,
@@ -475,7 +493,7 @@ pub fn parse_hprof_overview<R: Read>(
             Err(err) => return Err(err.into()),
         };
 
-        let _time_delta = reader.read_u32::<BigEndian>()?;
+        let time_delta = reader.read_u32::<BigEndian>()?;
         let length = reader.read_u32::<BigEndian>()?;
         total_bytes_processed += 9 + u64::from(length);
         total_record_count += 1;
@@ -488,6 +506,7 @@ pub fn parse_hprof_overview<R: Read>(
                 &mut strings,
                 &mut pending_class_ids_by_string_id,
                 &mut accumulators,
+                counter.passed(),
             )?,
             TAG_LOAD_CLASS => parse_load_class_record(
                 &mut reader,
@@ -496,6 +515,7 @@ pub fn parse_hprof_overview<R: Read>(
                 &mut pending_class_ids_by_string_id,
                 &mut class_name_string_ids_by_serial,
                 &mut accumulators,
+                counter.passed(),
             )?,
             TAG_STACK_FRAME => {
                 parse_stack_frame_record(&mut reader, id_size, length, &mut stack_frames)?
@@ -509,12 +529,29 @@ pub fn parse_hprof_overview<R: Read>(
                 &class_name_string_ids_by_serial,
                 &mut accumulators,
             )?,
+            // One heap dump of the file, as in the object graph.
             TAG_HEAP_DUMP | TAG_HEAP_DUMP_SEGMENT => {
-                parse_heap_dump_segment_record(&mut reader, id_size, length, &mut accumulators)?;
+                if counter.dump_record(tag, time_delta) {
+                    parse_heap_dump_segment_record(
+                        &mut reader,
+                        id_size,
+                        length,
+                        &mut accumulators,
+                    )?;
+                } else {
+                    skip_bytes(&mut reader, u64::from(length))?;
+                }
+            }
+            TAG_HEAP_DUMP_END => {
+                counter.end_record();
+                skip_bytes(&mut reader, u64::from(length))?;
             }
             _ => skip_bytes(&mut reader, u64::from(length))?,
         }
+        read(total_bytes_processed);
     }
+
+    counter.finish()?;
 
     Ok(OverviewSummary::from_accumulators(
         heap_path,
@@ -529,10 +566,20 @@ pub fn parse_hprof_overview_file(
     options: &OverviewOptions,
 ) -> CoreResult<OverviewSummary> {
     let canonical = path.as_ref().canonicalize()?;
-    let file = File::open(&canonical)?;
-    let reader = BufReader::new(file);
+    let reader = DumpReader::open(&canonical)?;
     let heap_path = canonical.to_string_lossy().into_owned();
-    parse_hprof_overview(reader, options, &heap_path)
+    let total_bytes = reader.file_length;
+    let mut progress = ParserProgress::new(
+        &NoopOperationObserver,
+        total_bytes,
+        reader.packed_read.clone(),
+    );
+    progress.report(0, true);
+    let summary = read_overview(reader, options, &heap_path, |read| {
+        progress.report(read, false)
+    })?;
+    progress.report(total_bytes, true);
+    Ok(summary)
 }
 
 fn parse_string_record<R: Read>(
@@ -542,6 +589,7 @@ fn parse_string_record<R: Read>(
     strings: &mut HashMap<u64, String>,
     pending_class_ids_by_string_id: &mut HashMap<u64, Vec<u64>>,
     accumulators: &mut OverviewAccumulators,
+    passed: bool,
 ) -> CoreResult<()> {
     if length < u32::from(id_size) {
         return Err(CoreError::HprofParseError {
@@ -554,7 +602,11 @@ fn parse_string_record<R: Read>(
     let string_len = length as usize - id_size as usize;
     let mut buffer = vec![0u8; string_len];
     reader.read_exact(&mut buffer)?;
-    let value = String::from_utf8_lossy(&buffer).into_owned();
+    let value = decode_name(buffer);
+    // As in the object graph: later dumps may add names, not replace them.
+    if passed && strings.contains_key(&string_id) {
+        return Ok(());
+    }
     strings.insert(string_id, value.clone());
 
     if let Some(class_ids) = pending_class_ids_by_string_id.remove(&string_id) {
@@ -573,12 +625,16 @@ fn parse_load_class_record<R: Read>(
     pending_class_ids_by_string_id: &mut HashMap<u64, Vec<u64>>,
     class_name_string_ids_by_serial: &mut HashMap<u32, u64>,
     accumulators: &mut OverviewAccumulators,
+    passed: bool,
 ) -> CoreResult<()> {
     let serial = reader.read_u32::<BigEndian>()?;
     let class_id = read_id(reader, id_size)?;
     let _stack_serial = reader.read_u32::<BigEndian>()?;
     let name_string_id = read_id(reader, id_size)?;
 
+    if passed && accumulators.has_class_name(class_id) {
+        return Ok(());
+    }
     class_name_string_ids_by_serial.insert(serial, name_string_id);
     if let Some(class_name) = strings.get(&name_string_id) {
         accumulators.record_class_name(class_id, class_name.clone());
@@ -648,7 +704,7 @@ fn parse_stack_trace_record<R: Read>(
         let class_name = class_name_string_ids_by_serial
             .get(&frame.class_serial)
             .and_then(|string_id| strings.get(string_id))
-            .cloned()
+            .map(|name| java_class_name(name))
             .unwrap_or_else(|| format!("<unknown_class_serial_{}>", frame.class_serial));
         let method_name = strings
             .get(&frame.method_name_id)
@@ -945,17 +1001,14 @@ fn primitive_array_class_name(element_type: u8) -> String {
         field_types::LONG => "long",
         _ => "unknown",
     };
-    format!("<{type_name}[]>")
+    format!("{type_name}[]")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hprof::{
-        parse_hprof,
-        test_fixtures::{
-            build_segment_fixture, build_thread_stack_fixture, HeapDumpBuilder, HprofBuilder,
-        },
+    use crate::hprof::test_fixtures::{
+        build_segment_fixture, build_thread_stack_fixture, HeapDumpBuilder, HprofBuilder,
     };
     use std::collections::HashSet;
     use std::io::Cursor;
@@ -1134,9 +1187,8 @@ mod tests {
 
         let summary = OverviewSummary::from_accumulators("heap.hprof", 2048, 17, accumulators);
 
-        assert_eq!(summary.total_size_bytes, 2048);
         assert_eq!(summary.loaded_class_count, 2);
-        assert_eq!(summary.total_instances, 3);
+        assert_eq!(summary.total_object_records, 3);
     }
 
     #[test]
@@ -1186,14 +1238,23 @@ mod tests {
             "segment-fixture.hprof",
         )
         .expect("overview parser should succeed");
-        let graph = parse_hprof(&bytes).expect("deep parser should succeed on the same fixture");
+        // The fixture has no GC roots.
+        let graph = crate::hprof::parse_hprof_with_options(
+            &bytes,
+            crate::hprof::ParseOptions {
+                keep_unreachable: true,
+                ..Default::default()
+            },
+        )
+        .expect("deep parser should succeed on the same fixture");
 
         let overview_classes = summary
             .class_stats
             .entries
             .iter()
             .map(|entry| entry.class_name.clone())
-            .filter(|class_name| !class_name.starts_with('<'))
+            // The fixture loads no class for its primitive array.
+            .filter(|class_name| !class_name.starts_with('<') && class_name != "int[]")
             .collect::<HashSet<_>>();
         let deep_class_name_ids = graph
             .loaded_classes
@@ -1205,7 +1266,8 @@ mod tests {
             .values()
             .filter_map(|object| (object.class_id != 0).then_some(object.class_id))
             .filter_map(|class_id| deep_class_name_ids.get(&class_id))
-            .filter_map(|string_id| graph.strings.get(string_id).cloned())
+            .filter_map(|string_id| graph.strings.get(string_id))
+            .map(|name| java_class_name(name))
             .collect::<HashSet<_>>();
 
         assert_eq!(overview_classes, deep_classes);
@@ -1287,8 +1349,8 @@ mod tests {
             .map(|entry| entry.class_name.as_str())
             .collect::<HashSet<_>>();
 
-        assert!(class_names.contains("com/example/Node"));
-        assert!(class_names.contains("[Lcom/example/Node;"));
+        assert!(class_names.contains("com.example.Node"));
+        assert!(class_names.contains("com.example.Node[]"));
         assert!(summary.top_instances.len() >= 3);
     }
 

@@ -23,16 +23,15 @@
 //!   [`crate::graph::gc_root_path::gc_root_kind`], the exact same
 //!   classification `core::graph::gc_root_path` already uses for GC-root-path
 //!   lookups -- made `pub(crate)` specifically for this reuse, so this step
-//!   does not duplicate that 9-arm match a second time) and sums
-//!   [`crate::graph::DominatorTree::retained_size`] per root. The grouping
-//!   *aggregation* itself (loop + `BTreeMap` accumulation) is simple enough
-//!   glue to write inline here rather than a new top-level analyzer -- no
-//!   new retained-size math is introduced, only composition of two existing
-//!   primitives (design doc §4 point 2 / §3.3's "zero new analysis logic").
+//!   does not duplicate that 9-arm match a second time) and reports
+//!   the retained set of each kind's roots taken together
+//!   ([`crate::graph::group_retained_sizes`]).
 //! - `thread_local_review` calls [`crate::analysis::inspect_threads`] as-is.
 //! - `top_retainers` calls [`crate::graph::DominatorTree::top_retained`] as-is.
 
-use std::collections::BTreeMap;
+use crate::analysis::LIST_CEILING;
+use crate::snapshot::Snapshot;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,7 +39,7 @@ use serde_json::{json, Value};
 use crate::{
     analysis::inspect_threads,
     errors::CoreResult,
-    graph::{build_dominator_tree, gc_root_path::gc_root_kind},
+    graph::{build_dominator_tree, gc_root_path::gc_root_kind, group_retained_sizes},
     hprof::{parse_hprof_file_with_options, GcRootKind, ParseOptions},
     workflow::{
         workflow_step_input_mismatch, ParamDescription, StepDescription, StepRecord,
@@ -83,11 +82,11 @@ pub fn describe() -> WorkflowDescription {
         steps: vec![
             StepDescription {
                 name: STEP_ROOT_KIND_BREAKDOWN.into(),
-                description: "Group GC roots by kind (thread locals, JNI globals, sticky classes, monitor-used, etc.) and sum retained size per kind. Diagnostic data only -- Mnemosyne never touches a live JVM or applies a GC flag itself; this is meant to inform a human's own manual GC-tuning decisions (heap sizing, generation ratios, retention root-causing), not to perform any tuning action.".into(),
+                description: "Group GC roots by kind (thread locals, JNI globals, sticky classes, monitor-used, etc.) and report the retained size of each kind. Diagnostic data only -- Mnemosyne never touches a live JVM or applies a GC flag itself; this is meant to inform a human's own manual GC-tuning decisions (heap sizing, generation ratios, retention root-causing), not to perform any tuning action.".into(),
                 expected_input: vec![],
                 underlying_primitives: vec![
                     "ObjectGraph::gc_roots".into(),
-                    "DominatorTree::retained_size".into(),
+                    "group_retained_sizes".into(),
                 ],
             },
             StepDescription {
@@ -146,18 +145,24 @@ fn run_root_kind_breakdown(state: &mut WorkflowState, input: &Value) -> CoreResu
     reject_non_empty_input(input, STEP_ROOT_KIND_BREAKDOWN)?;
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
-    let dominator = build_dominator_tree(&graph);
-
-    // Thin composition, not a new analyzer (module doc comment / design doc
-    // §3.3): `gc_root_kind` and `DominatorTree::retained_size` already exist
-    // and are already tested; this loop only aggregates their outputs.
-    let mut totals: BTreeMap<GcRootKind, (usize, u64)> = BTreeMap::new();
-    for root in &graph.gc_roots {
+    let mut roots: BTreeMap<GcRootKind, (usize, HashSet<u64>)> = BTreeMap::new();
+    for root in graph.gc_roots() {
         let kind = gc_root_kind(root.root_type.clone());
-        let entry = totals.entry(kind).or_insert((0, 0));
+        let entry = roots.entry(kind).or_default();
         entry.0 += 1;
-        entry.1 += dominator.retained_size(root.object_id);
+        entry.1.insert(root.object_id);
     }
+
+    // A kind retains its roots together: one can lie below another.
+    let totals: BTreeMap<GcRootKind, (usize, u64)> = roots
+        .into_iter()
+        .map(|(kind, (count, objects))| {
+            let retained = group_retained_sizes(&graph, 1, |object| {
+                objects.contains(&object.id()).then_some(0)
+            });
+            (kind, (count, retained[0]))
+        })
+        .collect();
 
     let root_kinds: Vec<Value> = totals
         .into_iter()
@@ -172,7 +177,7 @@ fn run_root_kind_breakdown(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let output = json!({
         "root_kinds": root_kinds,
-        "total_roots": graph.gc_roots.len(),
+        "total_roots": graph.gc_roots().len(),
     });
 
     state.context["root_kind_breakdown"] = output.clone();
@@ -195,7 +200,7 @@ fn run_thread_local_review(state: &mut WorkflowState, input: &Value) -> CoreResu
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
-    let report = inspect_threads(&graph, Some(&dominator), top_n);
+    let report = inspect_threads(&graph, Some(&dominator), top_n.min(LIST_CEILING));
 
     let value = serde_json::to_value(&report)?;
     state.context["thread_local_review"] = value.clone();
@@ -211,16 +216,16 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
 
     let graph = parse_hprof_file_with_options(&state.heap_path, ParseOptions::default())?;
     let dominator = build_dominator_tree(&graph);
-    let id_size = graph.identifier_size as usize;
+    let id_size = graph.identifier_size() as usize;
 
     let top_retainers: Vec<Value> = dominator
-        .top_retained(top_n)
+        .top_retained(top_n.min(LIST_CEILING))
         .into_iter()
         .map(|(object_id, retained_bytes)| {
             let class_name = graph
-                .get_object(object_id)
-                .and_then(|obj| graph.class_name(obj.class_id))
-                .map(|name| name.replace('/', "."))
+                .object(object_id)
+                .and_then(|obj| graph.class_name(obj.class_id()))
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let width = id_size * 2;
             json!({
@@ -231,7 +236,8 @@ fn run_top_retainers(state: &mut WorkflowState, input: &Value) -> CoreResult<Val
         })
         .collect();
 
-    let output = json!({ "top_retainers": top_retainers });
+    let truncated = top_n > LIST_CEILING && top_retainers.len() == LIST_CEILING;
+    let output = json!({ "top_retainers": top_retainers, "truncated": truncated });
     state.context["top_retainers"] = output.clone();
     Ok(output)
 }

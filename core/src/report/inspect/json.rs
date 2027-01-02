@@ -22,12 +22,16 @@ mod tests {
                 type_name: "com.example.Key".into(),
                 value: "0x00002000".into(),
             }]),
+            fields_unavailable: None,
+            references_out_total: 1,
             references_out: vec![ObjectRef {
                 object_id: "0x00003000".into(),
                 class_name: "java.lang.String".into(),
             }],
+            referrers_in_total: 0,
             referrers_in: Vec::new(),
             dominator_parent: None,
+            dominator_children_total: 0,
             dominator_children: Vec::new(),
         };
 
@@ -45,9 +49,13 @@ mod tests {
             shallow_size: 8,
             retained_size: None,
             fields: None,
+            fields_unavailable: None,
+            references_out_total: 0,
             references_out: Vec::new(),
+            referrers_in_total: 0,
             referrers_in: Vec::new(),
             dominator_parent: None,
+            dominator_children_total: 0,
             dominator_children: Vec::new(),
         };
 

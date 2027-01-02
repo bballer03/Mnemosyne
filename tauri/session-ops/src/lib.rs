@@ -26,6 +26,7 @@ use mnemosyne_core::{
         DEFAULT_SESSION_HISTORY, HARD_MAX_SESSION_HISTORY, MCP_SESSION_VERSION,
     },
     resolve_live_instances_by_class,
+    snapshot::Snapshot,
     snapshot::{SnapshotManifest, SnapshotStore},
     workflow::{self, WorkflowDescription, WorkflowKind, WorkflowState, WorkflowStore},
     AllPathsRequest, AnalysisMode, AppConfig, DominatorTree, GcPathResult, HistogramGroupBy,
@@ -34,7 +35,16 @@ use mnemosyne_core::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod dispatch;
+pub mod host;
 mod operation;
+pub mod queries;
+mod session;
+pub use dispatch::dispatch;
+pub use session::HeapSession;
+
+/// Where a host sends operation progress.
+pub type EventSink = std::sync::Arc<dyn Fn(OperationProgress) -> Result<(), ()> + Send + Sync>;
 pub use operation::{
     structured_operation_cancelled_error, CancelOperationResult, OperationContext,
     OperationEnvelope, OperationProgress, OperationProgressCoalescer, OperationRegistration,
@@ -82,7 +92,7 @@ where
 pub struct ClassInstanceEntry {
     pub object_id: String,
     pub class_name: String,
-    pub shallow_size: u32,
+    pub shallow_size: u64,
     pub retained_size: u64,
 }
 
@@ -101,7 +111,7 @@ pub struct ClassInstancesPage {
 pub struct DominatorChildEntry {
     pub object_id: String,
     pub class_name: String,
-    pub shallow_size: u32,
+    pub shallow_size: u64,
     pub retained_size: u64,
     pub dominated_count: usize,
     pub has_children: bool,
@@ -140,12 +150,12 @@ pub fn list_class_instances_for_session(
     let mut matching_ids = resolve_live_instances_by_class(graph, class_key);
     matching_ids.sort_unstable_by(|left_id, right_id| {
         let left_shallow = graph
-            .get_object(*left_id)
-            .map(|object| object.shallow_size)
+            .object(*left_id)
+            .map(|object| object.shallow_size())
             .unwrap_or(0);
         let right_shallow = graph
-            .get_object(*right_id)
-            .map(|object| object.shallow_size)
+            .object(*right_id)
+            .map(|object| object.shallow_size())
             .unwrap_or(0);
 
         dominator
@@ -161,20 +171,18 @@ pub fn list_class_instances_for_session(
         .skip(offset)
         .take(limit)
         .filter_map(|object_id| {
-            graph
-                .get_object(object_id)
-                .map(|object| ClassInstanceEntry {
-                    object_id: format!(
-                        "0x{object_id:0width$X}",
-                        width = usize::from(graph.identifier_size) * 2
-                    ),
-                    class_name: graph
-                        .class_name(object.class_id)
-                        .map(|name| name.replace('/', "."))
-                        .unwrap_or_else(|| "<unknown>".to_string()),
-                    shallow_size: object.shallow_size,
-                    retained_size: dominator.retained_size(object_id),
-                })
+            graph.object(object_id).map(|object| ClassInstanceEntry {
+                object_id: format!(
+                    "0x{object_id:0width$X}",
+                    width = usize::from(graph.identifier_size()) * 2
+                ),
+                class_name: graph
+                    .class_name(object.class_id())
+                    .map(|name| name.replace('/', "."))
+                    .unwrap_or_else(|| "<unknown>".to_string()),
+                shallow_size: object.shallow_size(),
+                retained_size: dominator.retained_size(object_id),
+            })
         })
         .collect::<Vec<_>>();
     let returned = instances.len();
@@ -218,9 +226,7 @@ pub fn dominator_children_for_session(
 
     let mut child_ids = dominator
         .dominated_by(parent_id)
-        .iter()
-        .copied()
-        .filter(|object_id| graph.get_object(*object_id).is_some())
+        .filter(|object_id| graph.object(*object_id).is_some())
         .filter(|object_id| dominator.retained_size(*object_id) >= min_retained_bytes)
         .collect::<Vec<_>>();
     child_ids.sort_unstable_by(|left_id, right_id| {
@@ -236,19 +242,19 @@ pub fn dominator_children_for_session(
         .skip(offset)
         .take(limit)
         .filter_map(|object_id| {
-            graph.get_object(object_id).map(|object| {
-                let has_children = !dominator.dominated_by(object_id).is_empty();
+            graph.object(object_id).map(|object| {
+                let has_children = dominator.dominated_by(object_id).len() > 0;
                 let dominated_count = dominated_descendant_count(dominator, object_id);
                 DominatorChildEntry {
                     object_id: format!(
                         "0x{object_id:0width$X}",
-                        width = usize::from(graph.identifier_size) * 2
+                        width = usize::from(graph.identifier_size()) * 2
                     ),
                     class_name: graph
-                        .class_name(object.class_id)
+                        .class_name(object.class_id())
                         .map(|name| name.replace('/', "."))
                         .unwrap_or_else(|| "<unknown>".to_string()),
-                    shallow_size: object.shallow_size,
+                    shallow_size: object.shallow_size(),
                     retained_size: dominator.retained_size(object_id),
                     dominated_count,
                     has_children,
@@ -270,10 +276,10 @@ pub fn dominator_children_for_session(
 
 fn dominated_descendant_count(dominator: &DominatorTree, root_id: u64) -> usize {
     let mut count = 0;
-    let mut stack = dominator.dominated_by(root_id).to_vec();
+    let mut stack = dominator.dominated_by(root_id).collect::<Vec<_>>();
     while let Some(object_id) = stack.pop() {
         count += 1;
-        stack.extend_from_slice(dominator.dominated_by(object_id));
+        stack.extend(dominator.dominated_by(object_id));
     }
     count
 }
@@ -295,84 +301,27 @@ pub fn replace_session_analysis(
     }
 }
 
-pub fn graph_has_field_data(graph: &mnemosyne_core::hprof::ObjectGraph) -> bool {
-    graph
-        .objects
-        .values()
-        .any(|object| !object.field_data.is_empty())
-}
-
-/// Session coordinates captured before an out-of-lock field-data reparse.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldDataCacheCapture {
-    pub epoch: u64,
-    pub heap_path: String,
-}
-
-/// Returns true when an in-flight field-data reparse may still be cached for
-/// the session that requested it (epoch unchanged and heap path still loaded).
-pub fn should_install_field_data_cache(
-    capture_epoch: u64,
-    current_epoch: u64,
-    capture_heap_path: &str,
-    current_heap_path: Option<&str>,
-) -> bool {
-    current_epoch == capture_epoch && current_heap_path == Some(capture_heap_path)
-}
-
-/// Install a field-data graph only when the live session still matches
-/// `capture`. Callers must hold the same session-mutation lock used by
-/// `load_heap` / `unload_heap` so epoch/path cannot change between the
-/// re-verify and the cache write.
-pub fn install_field_data_cache_if_still_current(
-    capture: &FieldDataCacheCapture,
-    current_epoch: u64,
-    current_heap_path: Option<&str>,
-    field_data_graph: &mut Option<mnemosyne_core::hprof::ObjectGraph>,
-    parsed_graph: mnemosyne_core::hprof::ObjectGraph,
-) -> bool {
-    if should_install_field_data_cache(
-        capture.epoch,
-        current_epoch,
-        &capture.heap_path,
-        current_heap_path,
-    ) {
-        *field_data_graph = Some(parsed_graph);
-        true
-    } else {
-        false
-    }
-}
-
 pub fn inspect_object_for_session(
     graph: &mnemosyne_core::hprof::ObjectGraph,
     heap_path: &str,
     object_id: &str,
-    retain_field_data: bool,
 ) -> Result<ObjectInspection, String> {
-    inspect_object_for_session_controlled(
-        graph,
-        heap_path,
-        object_id,
-        retain_field_data,
-        &NoopOperationObserver,
-    )
+    inspect_object_for_session_controlled(graph, heap_path, object_id, &NoopOperationObserver)
 }
 
 pub fn inspect_object_for_session_controlled(
     graph: &mnemosyne_core::hprof::ObjectGraph,
     heap_path: &str,
     object_id: &str,
-    retain_field_data: bool,
     observer: &dyn OperationObserver,
 ) -> Result<ObjectInspection, String> {
     let target_id = parse_inspect_object_id(object_id)
-        .filter(|id| graph.objects.contains_key(id))
+        .filter(|id| graph.object(*id).is_some())
         .ok_or_else(|| inspect_object_id_not_found(object_id, heap_path))?;
 
     let dominator =
         build_dominator_tree_controlled(graph, observer).map_err(|error| error.to_string())?;
-    inspect_object(graph, Some(&dominator), target_id, retain_field_data)
+    inspect_object(graph, Some(&dominator), target_id)
         .ok_or_else(|| inspect_object_id_not_found(object_id, heap_path))
 }
 
@@ -390,6 +339,7 @@ pub fn find_all_gc_paths_for_session(
             by_class: None,
             max_paths,
             max_depth: None,
+            keep_unreachable: false,
         },
     )
     .map_err(|error| error.to_string())
@@ -467,11 +417,10 @@ pub fn parse_histogram_group_by(raw: &str) -> Result<HistogramGroupBy, String> {
 /// without re-running the full analyze pipeline.
 pub fn regroup_histogram_for_session(
     graph: &mnemosyne_core::hprof::ObjectGraph,
-    dominator: &DominatorTree,
     group_by: &str,
 ) -> Result<HistogramResult, String> {
     let group_by = parse_histogram_group_by(group_by)?;
-    Ok(build_histogram(graph, dominator, group_by))
+    Ok(build_histogram(graph, group_by))
 }
 
 /// Resolve a snapshot key (SHA-256 hash) or direct heap file path to the
@@ -507,7 +456,6 @@ pub async fn diff_objects_for_session(
     let identity_strategy = input.strategy.unwrap_or_default();
     let top_n = input.top_n.unwrap_or(DEFAULT_OBJECT_DIFF_TOP_N);
     let cross_reference_leaks = input.cross_reference_leaks.unwrap_or(false);
-    let retain_field_data = identity_strategy == IdentityStrategy::FullFingerprint;
 
     let request = DiffRequest {
         before_path,
@@ -518,7 +466,6 @@ pub async fn diff_objects_for_session(
         min_retained_bytes: DEFAULT_OBJECT_DIFF_MIN_RETAINED_BYTES,
         retained_change_threshold: DEFAULT_RETAINED_CHANGE_THRESHOLD,
         top_n,
-        retain_field_data,
         cross_reference_leaks,
     };
 
@@ -1018,9 +965,8 @@ pub fn validated_store_snapshot_key(key: &str) -> Result<String, String> {
 pub fn save_snapshot_for_session(
     store: &SnapshotStore,
     heap_path: &str,
-    retain_field_data: bool,
 ) -> Result<SnapshotManifest, String> {
-    let graph = parse_hprof_file_with_options(heap_path, ParseOptions { retain_field_data })
+    let graph = parse_hprof_file_with_options(heap_path, ParseOptions::default())
         .map_err(|error| error.to_string())?;
     let dominator = build_dominator_tree(&graph);
     store
@@ -1081,7 +1027,8 @@ pub fn build_snapshot_workspace_hydrate(
         capabilities: SnapshotWorkspaceCapabilities {
             graph: true,
             dominators: true,
-            field_data: manifest.has_field_data,
+            // Values are read from the dump.
+            field_data: true,
             snapshot_backed: true,
         },
         analysis,
@@ -1109,15 +1056,11 @@ pub fn open_snapshot_for_session(
 #[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
-    use mnemosyne_core::{
-        analysis::inspect_object,
-        build_dominator_tree,
-        hprof::{parse_hprof_file_with_options, test_fixtures::build_graph_fixture, ParseOptions},
-    };
+    use mnemosyne_core::{build_dominator_tree, hprof::test_fixtures::build_graph_fixture};
 
     fn graph_fixture() -> mnemosyne_core::hprof::ObjectGraph {
         let bytes = build_graph_fixture();
-        parse_hprof_file_with_options_from_bytes(&bytes, false).expect("fixture must parse")
+        mnemosyne_core::parse_hprof(&bytes).expect("fixture must parse")
     }
 
     #[test]
@@ -1144,37 +1087,35 @@ mod tests {
     fn add_rooted_big_cache(
         graph: &mut mnemosyne_core::hprof::ObjectGraph,
         object_id: u64,
-        shallow_size: u32,
-        child: Option<(u64, u32)>,
+        shallow_size: u64,
+        child: Option<(u64, u64)>,
     ) {
-        let mut object = graph
-            .get_object(0x1000)
-            .expect("fixture BigCache object")
-            .clone();
+        let mut object = graph.copy_object(0x1000);
         object.id = object_id;
         object.shallow_size = shallow_size;
         object.references = child.iter().map(|(id, _)| *id).collect();
-        graph.objects.insert(object_id, object);
+        graph.insert_object(object);
 
         if let Some((child_id, child_size)) = child {
-            let mut child_object = graph
-                .get_object(0x2000)
-                .expect("fixture Object child")
-                .clone();
+            let mut child_object = graph.copy_object(0x2000);
             child_object.id = child_id;
             child_object.shallow_size = child_size;
             child_object.references.clear();
-            graph.objects.insert(child_id, child_object);
+            graph.insert_object(child_object);
         }
 
-        let mut root = graph.gc_roots[0].clone();
+        let mut root = graph.gc_roots()[0].clone();
         root.object_id = object_id;
-        graph.gc_roots.push(root);
+        graph.insert_gc_root(root);
     }
 
     #[test]
     fn list_class_instances_matches_dotted_names_and_orders_deterministically() {
         let mut graph = graph_fixture();
+        // Make the fixture's own instance (and its child) the smallest.
+        for id in [0x1000, 0x2000] {
+            graph.change_object(id, |object| object.shallow_size = 4);
+        }
         add_rooted_big_cache(&mut graph, 0x3000, 16, None);
         add_rooted_big_cache(&mut graph, 0x4000, 8, Some((0x4100, 16)));
         add_rooted_big_cache(&mut graph, 0x5000, 8, Some((0x5100, 16)));
@@ -1313,19 +1254,12 @@ mod tests {
     fn dominator_children_reports_all_dominated_descendants() {
         let mut graph = graph_fixture();
         add_rooted_big_cache(&mut graph, 0x3000, 16, Some((0x3100, 32)));
-        let mut grandchild = graph
-            .get_object(0x2000)
-            .expect("fixture Object child")
-            .clone();
+        let mut grandchild = graph.copy_object(0x2000);
         grandchild.id = 0x3200;
         grandchild.shallow_size = 8;
         grandchild.references.clear();
-        graph.objects.insert(0x3200, grandchild);
-        graph
-            .objects
-            .get_mut(&0x3100)
-            .expect("child must exist")
-            .references = vec![0x3200];
+        graph.insert_object(grandchild);
+        graph.change_object(0x3100, |child| child.references = vec![0x3200]);
         let dominator = build_dominator_tree(&graph);
 
         let roots = dominator_children_for_session(
@@ -1380,19 +1314,6 @@ mod tests {
         assert!(dominator_slot.is_none());
     }
 
-    fn parse_hprof_file_with_options_from_bytes(
-        bytes: &[u8],
-        retain_field_data: bool,
-    ) -> Result<mnemosyne_core::hprof::ObjectGraph, String> {
-        let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
-        std::io::Write::write_all(&mut file, bytes).map_err(|error| error.to_string())?;
-        parse_hprof_file_with_options(
-            file.path().to_str().expect("temp path must be valid UTF-8"),
-            ParseOptions { retain_field_data },
-        )
-        .map_err(|error| error.to_string())
-    }
-
     #[test]
     fn parse_histogram_group_by_accepts_mcp_and_cli_aliases() {
         assert_eq!(
@@ -1414,8 +1335,7 @@ mod tests {
     #[test]
     fn regroup_histogram_for_session_returns_superclass_groups() {
         let graph = graph_fixture();
-        let dominator = build_dominator_tree(&graph);
-        let histogram = regroup_histogram_for_session(&graph, &dominator, "superclass")
+        let histogram = regroup_histogram_for_session(&graph, "superclass")
             .expect("superclass regroup must succeed");
         assert_eq!(histogram.group_by, HistogramGroupBy::Superclass);
         assert!(!histogram.entries.is_empty());
@@ -1423,77 +1343,9 @@ mod tests {
     }
 
     #[test]
-    fn should_install_field_data_cache_requires_matching_epoch_and_heap_path() {
-        assert!(should_install_field_data_cache(
-            3,
-            3,
-            "/tmp/a.hprof",
-            Some("/tmp/a.hprof"),
-        ));
-        assert!(!should_install_field_data_cache(
-            3,
-            4,
-            "/tmp/a.hprof",
-            Some("/tmp/a.hprof"),
-        ));
-        assert!(!should_install_field_data_cache(
-            3,
-            3,
-            "/tmp/a.hprof",
-            Some("/tmp/b.hprof"),
-        ));
-        assert!(!should_install_field_data_cache(3, 3, "/tmp/a.hprof", None));
-    }
-
-    #[test]
-    fn install_field_data_cache_if_still_current_writes_only_on_match() {
-        let capture = FieldDataCacheCapture {
-            epoch: 3,
-            heap_path: "/tmp/a.hprof".to_string(),
-        };
-        let graph = graph_fixture();
-        let mut slot: Option<mnemosyne_core::hprof::ObjectGraph> = None;
-
-        assert!(install_field_data_cache_if_still_current(
-            &capture,
-            3,
-            Some("/tmp/a.hprof"),
-            &mut slot,
-            graph.clone(),
-        ));
-        assert!(slot.is_some());
-
-        let mut stale_slot = Some(graph_fixture());
-        assert!(!install_field_data_cache_if_still_current(
-            &capture,
-            4,
-            Some("/tmp/a.hprof"),
-            &mut stale_slot,
-            graph.clone(),
-        ));
-        assert!(
-            stale_slot.is_some(),
-            "epoch mismatch must not overwrite cache"
-        );
-
-        let mut path_slot = Some(graph_fixture());
-        assert!(!install_field_data_cache_if_still_current(
-            &capture,
-            3,
-            Some("/tmp/b.hprof"),
-            &mut path_slot,
-            graph,
-        ));
-        assert!(
-            path_slot.is_some(),
-            "heap path mismatch must not overwrite cache"
-        );
-    }
-
-    #[test]
     fn inspect_object_for_session_returns_structured_inspection() {
         let graph = graph_fixture();
-        let inspection = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0x1000", false)
+        let inspection = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0x1000")
             .expect("known object must inspect");
 
         assert_eq!(inspection.object_id, "0x00001000");
@@ -1504,7 +1356,7 @@ mod tests {
     #[test]
     fn inspect_object_for_session_unknown_id_matches_core_error() {
         let graph = graph_fixture();
-        let error = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0xdeadbeef", false)
+        let error = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0xdeadbeef")
             .expect_err("unknown object must fail");
 
         assert_eq!(
@@ -1541,25 +1393,10 @@ mod tests {
     }
 
     #[test]
-    fn inspect_object_for_session_honors_retain_field_data_without_fields_when_unretained() {
-        let graph = graph_fixture();
-        let inspection = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0x1000", true)
-            .expect("known object must inspect");
-
-        assert!(inspection.fields.is_none());
-        let dominator = build_dominator_tree(&graph);
-        assert!(inspect_object(&graph, Some(&dominator), 0x1000, true)
-            .expect("core inspect must succeed")
-            .fields
-            .is_none());
-    }
-
-    #[test]
-    fn inspect_object_for_session_retain_field_data_populates_fields_when_graph_retained() {
+    fn inspect_object_for_session_populates_fields() {
         let bytes = build_graph_fixture();
-        let graph =
-            parse_hprof_file_with_options_from_bytes(&bytes, true).expect("fixture must parse");
-        let inspection = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0x1000", true)
+        let graph = mnemosyne_core::parse_hprof(&bytes).expect("fixture must parse");
+        let inspection = inspect_object_for_session(&graph, "/tmp/heap.hprof", "0x1000")
             .expect("known object must inspect");
 
         let fields = inspection.fields.expect("fields must be present");
@@ -1570,7 +1407,7 @@ mod tests {
     #[test]
     fn inspect_object_for_session_malformed_id_matches_core_not_found_error() {
         let graph = graph_fixture();
-        let error = inspect_object_for_session(&graph, "/tmp/heap.hprof", "not-an-id", false)
+        let error = inspect_object_for_session(&graph, "/tmp/heap.hprof", "not-an-id")
             .expect_err("malformed object id must fail");
 
         assert_eq!(
@@ -1678,7 +1515,6 @@ mod tests {
                 min_retained_bytes: 0,
                 retained_change_threshold: 1,
                 top_n: 50,
-                retain_field_data: false,
                 cross_reference_leaks: false,
             };
 
@@ -1882,7 +1718,7 @@ mod tests {
             assert_eq!(manifest.heap_sha256, saved.heap_sha256);
             assert_eq!(manifest.heap_path, heap_path);
             assert_eq!(loaded_graph.object_count(), graph.object_count());
-            assert_eq!(loaded_graph.classes.len(), graph.classes.len());
+            assert_eq!(loaded_graph.class_count(), graph.class_count());
             assert_eq!(manifest.object_count, graph.object_count());
         }
 
@@ -1913,8 +1749,7 @@ mod tests {
             .await
             .expect("snapshot analysis must succeed");
 
-            let hydrate =
-                build_snapshot_workspace_hydrate(&manifest, "source-opaque", analysis);
+            let hydrate = build_snapshot_workspace_hydrate(&manifest, "source-opaque", analysis);
             let expected_display_name = display_name_for_path(&heap_path);
 
             assert_eq!(hydrate.snapshot.key, saved.heap_sha256);
@@ -1923,7 +1758,7 @@ mod tests {
             assert_eq!(hydrate.mode, AnalysisMode::Deep);
             assert!(hydrate.capabilities.graph);
             assert!(hydrate.capabilities.dominators);
-            assert!(!hydrate.capabilities.field_data);
+            assert!(hydrate.capabilities.field_data);
             assert!(hydrate.capabilities.snapshot_backed);
             assert_eq!(
                 hydrate.analysis.summary.heap_path,
@@ -2410,7 +2245,9 @@ mod tests {
             .await
             .expect("chat must succeed");
             assert!(chat.get("summary").and_then(Value::as_str).is_some());
-            assert!(chat.get("model").and_then(Value::as_str).is_some());
+            // Rules answered, so there is no model and no confidence to report.
+            assert_eq!(chat.get("model"), Some(&Value::Null));
+            assert_eq!(chat.get("confidence"), Some(&Value::Null));
             assert!(chat.get("wire").is_none(), "wire body must stay off UI");
 
             let got = get_ai_session_for_session(&store, &session_id).expect("get must succeed");
@@ -2599,8 +2436,9 @@ mod tests {
                     top_leaks: Vec::new(),
                     summary: mnemosyne_core::HeapSummary {
                         heap_path: "fixture.hprof".into(),
-                        total_objects: 0,
-                        total_size_bytes: 0,
+                        total_objects: Some(0),
+                        total_size_bytes: Some(0),
+                        file_size_bytes: None,
                         classes: Vec::new(),
                         generated_at: std::time::SystemTime::UNIX_EPOCH,
                         header: None,

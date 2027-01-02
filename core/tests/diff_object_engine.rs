@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     build_dominator_tree,
     diff::{
@@ -20,42 +21,36 @@ fn make_graph() -> ObjectGraph {
 }
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(
     graph: &mut ObjectGraph,
     object_id: u64,
     class_id: u64,
-    shallow_size: u32,
+    shallow_size: u64,
     references: &[u64],
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -214,9 +209,74 @@ fn default_request() -> DiffRequest {
         min_retained_bytes: 0,
         retained_change_threshold: 1,
         top_n: 50,
-        retain_field_data: false,
         cross_reference_leaks: false,
     }
+}
+
+#[test]
+fn engine_does_not_add_up_nested_retained_sizes() {
+    let before = {
+        let mut graph = make_graph();
+        add_class(&mut graph, 100, "com.example.Root");
+        add_object(&mut graph, 1, 100, 10, &[]);
+        add_root(&mut graph, 1);
+        graph
+    };
+    // A list of three nodes, the last two sharing a value with each other.
+    let mut after = before.clone();
+    add_class(&mut after, 101, "com.example.Node");
+    add_class(&mut after, 102, "com.example.Value");
+    after.change_object(1, |object| object.references = vec![2]);
+    add_object(&mut after, 2, 101, 10, &[3]);
+    add_object(&mut after, 3, 101, 10, &[4, 5]);
+    add_object(&mut after, 4, 101, 10, &[5]);
+    add_object(&mut after, 5, 102, 100, &[]);
+
+    let report = run_diff(
+        &before,
+        &after,
+        DiffRequest {
+            identity_strategy: IdentityStrategy::ClassRetained,
+            retained_bucket_bits: 64,
+            min_retained_bytes: 0,
+            ..default_request()
+        },
+    );
+
+    let node = report
+        .added
+        .iter()
+        .find(|delta| delta.class_name == "com.example.Node")
+        .expect("nodes are added");
+    assert_eq!(node.after_count, 3);
+    assert_eq!(node.after_retained_bytes, 130);
+}
+
+#[test]
+fn engine_names_the_lowest_address_as_the_example() {
+    // Twenty objects with one fingerprint, held in hash maps with random order.
+    let mut before = make_graph();
+    add_class(&mut before, 100, "com.example.Root");
+    add_object(&mut before, 1, 100, 10, &[]);
+    add_root(&mut before, 1);
+    let mut after = make_graph();
+    add_class(&mut after, 100, "com.example.Root");
+    add_class(&mut after, 101, "com.example.Item");
+    let items: Vec<u64> = (10..30).collect();
+    add_object(&mut after, 1, 100, 10, &items);
+    for &id in &items {
+        add_object(&mut after, id, 101, 8192, &[]);
+    }
+    add_root(&mut after, 1);
+
+    let report = run_diff(&before, &after, default_request());
+
+    let item = report
+        .added
+        .iter()
+        .find(|delta| delta.class_name == "com.example.Item")
+        .expect("items were added");
+    assert_eq!(item.example_object_id, 10);
 }
 
 #[test]
@@ -264,15 +324,13 @@ fn cross_reference_annotates_matching_class_with_worst_severity() {
     let after_dom = build_dominator_tree(&after);
 
     let leaks = detect_leaks_from_graph(
-        "unused.hprof",
         &after,
         &after_dom,
         &LeakDetectionOptions {
             min_severity: LeakSeverity::Low,
             ..Default::default()
         },
-    )
-    .expect("graph-backed leak detection should not need to touch disk for a populated graph");
+    );
     assert!(
         !leaks.is_empty(),
         "fixture should produce at least one leak suspect"
@@ -424,7 +482,7 @@ fn match_quality_collision_rate_matches_reference() {
             .expect("collision rate should compute");
 
     let mut counts = HashMap::new();
-    for &obj_id in graph.objects.keys() {
+    for obj_id in graph.objects().map(|o| o.id()) {
         let fingerprint = mnemosyne_core::ObjectFingerprint::build(
             &graph,
             &dom,
@@ -450,15 +508,17 @@ fn heap_diff_json_unchanged_when_object_diff_is_none() {
     let diff = HeapDiff {
         before: String::from("before.hprof"),
         after: String::from("after.hprof"),
-        delta_bytes: 12,
-        delta_objects: 3,
-        changed_classes: vec![ClassDelta {
+        delta_bytes: Some(12),
+        delta_objects: Some(3),
+        changed_classes: Some(vec![ClassDelta {
             name: String::from("com.example.Cache"),
             before_bytes: 10,
             after_bytes: 22,
-        }],
+        }]),
         class_diff: None,
         object_diff: None,
+        changed_class_total: None,
+        class_diff_total: None,
     };
 
     let actual = serde_json::to_vec(&diff).expect("diff should serialize");

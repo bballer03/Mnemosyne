@@ -72,6 +72,9 @@ jobs:
       - name: Rustfmt
         run: cargo fmt --all -- --check
 
+      - name: Parity harness tests
+        run: python3 -m unittest scripts/tests/test_parity_diff.py
+
   docker-build:
     name: Docker Build Validation
     runs-on: ubuntu-latest
@@ -139,3 +142,9 @@ jobs:
       - name: Cargo test desktop host (unit)
         working-directory: tauri
         run: cargo test --locked --bins -- --nocapture
+
+      # `--bins` above covers the host crate only. The session crate's tests,
+      # including the fixture-backed ones, need their own run.
+      - name: Cargo test desktop session crate
+        working-directory: tauri
+        run: cargo test --locked -p mnemosyne-desktop-session --features test-fixtures

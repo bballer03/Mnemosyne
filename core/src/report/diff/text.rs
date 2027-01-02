@@ -1,3 +1,4 @@
+use crate::report::{cut_note, format_size};
 use std::fmt::Write as _;
 
 use crate::{
@@ -17,29 +18,36 @@ pub fn render_text(diff: &HeapDiff) -> String {
     let _ = writeln!(
         out,
         "  Delta size: {}",
-        format_signed_megabytes(diff.delta_bytes)
+        diff.delta_bytes
+            .map_or_else(|| "not available".into(), format_signed_size)
     );
     let _ = writeln!(
         out,
         "  Delta objects: {}",
-        format_signed_count(diff.delta_objects)
+        diff.delta_objects
+            .map_or_else(|| "not available".into(), format_signed_count)
     );
 
-    if diff.changed_classes.is_empty() {
-        let _ = writeln!(out, "  No dominant class or record shifts detected.");
+    if diff.changed_classes.is_none() {
+        let _ = writeln!(out, "  Changed classes: not available");
+    } else if diff.changed_classes.as_ref().is_some_and(Vec::is_empty) {
+        let _ = writeln!(out, "  No class changed its shallow size.");
     } else {
         let _ = writeln!(out, "  Top changes:");
-        for entry in &diff.changed_classes {
+        let shown = diff.changed_classes.as_ref().map_or(0, Vec::len);
+        let total = diff.changed_class_total.unwrap_or(0);
+        if let Some(note) = cut_note(shown, total, "changed classes") {
+            let _ = writeln!(out, "    {note}");
+        }
+        for entry in diff.changed_classes.iter().flatten() {
             let delta = entry.after_bytes as i64 - entry.before_bytes as i64;
-            let before_mb = entry.before_bytes as f64 / (1024.0 * 1024.0);
-            let after_mb = entry.after_bytes as f64 / (1024.0 * 1024.0);
             let _ = writeln!(
                 out,
-                "    - {}: {} (before {:.2} MB -> after {:.2} MB)",
+                "    - {}: {} (before {} -> after {})",
                 entry.name,
-                format_signed_megabytes(delta),
-                before_mb,
-                after_mb
+                format_signed_size(delta),
+                format_size(entry.before_bytes),
+                format_size(entry.after_bytes)
             );
         }
     }
@@ -49,6 +57,11 @@ pub fn render_text(diff: &HeapDiff) -> String {
             let _ = writeln!(out, "  Class-level retained deltas:");
             out.push_str(&render_class_diff_table(class_diff));
             out.push('\n');
+            let shown = class_diff.len().min(CLASS_ROWS_SHOWN);
+            let total = diff.class_diff_total.unwrap_or(class_diff.len() as u64);
+            if let Some(note) = cut_note(shown, total, "changed classes") {
+                let _ = writeln!(out, "  {note}");
+            }
         }
     }
 
@@ -60,10 +73,12 @@ pub fn render_text(diff: &HeapDiff) -> String {
     out.trim_end_matches('\n').to_string()
 }
 
+const CLASS_ROWS_SHOWN: usize = 10;
+
 fn render_class_diff_table(class_diff: &[ClassLevelDelta]) -> String {
     let rows: Vec<[String; 4]> = class_diff
         .iter()
-        .take(10)
+        .take(CLASS_ROWS_SHOWN)
         .map(|entry| {
             let instance_delta = entry.after_instances as i64 - entry.before_instances as i64;
             let retained_delta =
@@ -72,11 +87,11 @@ fn render_class_diff_table(class_diff: &[ClassLevelDelta]) -> String {
                 entry.class_name.clone(),
                 format_signed_count(instance_delta),
                 format!(
-                    "{:.2} -> {:.2} MB",
-                    entry.before_shallow_bytes as f64 / (1024.0 * 1024.0),
-                    entry.after_shallow_bytes as f64 / (1024.0 * 1024.0)
+                    "{} -> {}",
+                    format_size(entry.before_shallow_bytes),
+                    format_size(entry.after_shallow_bytes)
                 ),
-                format_signed_megabytes(retained_delta),
+                format_signed_size(retained_delta),
             ]
         })
         .collect();
@@ -135,12 +150,20 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
         binary_unit_label(report.retained_change_threshold),
     );
 
-    let _ = writeln!(out, "  added ({}):", report.added.len());
+    let _ = writeln!(
+        out,
+        "  added ({}):",
+        listed_of(report.added.len(), report.totals.added_total)
+    );
     for delta in &report.added {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
     }
 
-    let _ = writeln!(out, "  removed ({}):", report.removed.len());
+    let _ = writeln!(
+        out,
+        "  removed ({}):",
+        listed_of(report.removed.len(), report.totals.removed_total)
+    );
     for delta in &report.removed {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
     }
@@ -148,7 +171,10 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
     let _ = writeln!(
         out,
         "  retained_changed ({}):",
-        report.retained_changed.len()
+        listed_of(
+            report.retained_changed.len(),
+            report.totals.retained_changed_total
+        )
     );
     for delta in &report.retained_changed {
         let _ = writeln!(out, "{}", format_object_delta_line(delta));
@@ -168,6 +194,14 @@ fn render_object_diff_text(report: &ObjectDiffReport) -> String {
     );
 
     out.trim_end_matches('\n').to_string()
+}
+
+fn listed_of(shown: usize, total: u64) -> String {
+    if total > shown as u64 {
+        format!("{shown} of {total} shown")
+    } else {
+        shown.to_string()
+    }
 }
 
 fn format_object_delta_line(delta: &ObjectDelta) -> String {
@@ -217,8 +251,9 @@ fn leak_severity_label(severity: LeakSeverity) -> &'static str {
     }
 }
 
-fn format_signed_megabytes(delta_bytes: i64) -> String {
-    format!("{:+.2} MB", delta_bytes as f64 / (1024.0 * 1024.0))
+fn format_signed_size(delta_bytes: i64) -> String {
+    let sign = if delta_bytes < 0 { '-' } else { '+' };
+    format!("{sign}{}", format_size(delta_bytes.unsigned_abs()))
 }
 
 fn format_signed_count(delta: i64) -> String {

@@ -1,8 +1,5 @@
-use crate::{
-    errors::CoreResult,
-    graph::DominatorTree,
-    hprof::{ObjectGraph, ObjectId},
-};
+use crate::snapshot::Snapshot;
+use crate::{errors::CoreResult, graph::DominatorTree, hprof::ObjectId};
 use serde::{Deserialize, Serialize};
 
 use super::dominator_chain::hash_dominator_class_chain;
@@ -19,7 +16,7 @@ pub struct ObjectFingerprint {
 
 impl ObjectFingerprint {
     pub fn build(
-        graph: &ObjectGraph,
+        graph: &impl Snapshot,
         dom: &DominatorTree,
         obj_id: ObjectId,
         strategy: IdentityStrategy,
@@ -42,7 +39,7 @@ impl ObjectFingerprint {
     }
 
     pub fn build_class_retained(
-        graph: &ObjectGraph,
+        graph: &impl Snapshot,
         dom: &DominatorTree,
         obj_id: ObjectId,
         bucket_bits: u8,
@@ -56,7 +53,7 @@ impl ObjectFingerprint {
     }
 
     pub fn build_class_dominator(
-        graph: &ObjectGraph,
+        graph: &impl Snapshot,
         dom: &DominatorTree,
         obj_id: ObjectId,
         bucket_bits: u8,
@@ -70,7 +67,7 @@ impl ObjectFingerprint {
     }
 
     pub fn build_full_fingerprint(
-        graph: &ObjectGraph,
+        graph: &impl Snapshot,
         dom: &DominatorTree,
         obj_id: ObjectId,
         bucket_bits: u8,
@@ -106,10 +103,10 @@ pub(crate) fn stable_class_name_id(class_name: &str) -> u32 {
     hash
 }
 
-fn stable_class_id_for_object(graph: &ObjectGraph, obj_id: ObjectId) -> u32 {
+fn stable_class_id_for_object(graph: &impl Snapshot, obj_id: ObjectId) -> u32 {
     graph
-        .get_object(obj_id)
-        .and_then(|obj| graph.class_name(obj.class_id))
+        .object(obj_id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
         .map(stable_class_name_id)
         .unwrap_or_else(|| stable_class_name_id("<unknown>"))
 }

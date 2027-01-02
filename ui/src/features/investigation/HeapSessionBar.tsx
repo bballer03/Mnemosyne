@@ -69,31 +69,35 @@ function OperationStatus({ operation }: { operation: ActiveOperation }) {
         {phaseLabels[operation.status]} · {operation.kind} · op {shortId} ·{" "}
         {formatElapsed(operation.elapsedMs)}
       </div>
-      <div
-        role="progressbar"
-        aria-label={`${operation.kind} operation progress`}
-        aria-valuemin={percent === undefined ? undefined : 0}
-        aria-valuemax={percent === undefined ? undefined : 100}
-        aria-valuenow={percent}
-        aria-valuetext={progressText}
-        aria-busy={operation.indeterminate ? true : undefined}
-        style={{
-          height: 6,
-          overflow: "hidden",
-          borderRadius: 999,
-          background: "#1e293b",
-        }}
-      >
-        <div
-          style={{
-            width: percent === undefined ? "35%" : `${percent}%`,
-            height: "100%",
-            borderRadius: 999,
-            background: "#22d3ee",
-          }}
-        />
-      </div>
-      <div style={{ color: "#94a3b8", fontSize: "0.72rem" }}>{progressText}</div>
+      {operation.status === "cancelled" ? null : (
+        <>
+          <div
+            role="progressbar"
+            aria-label={`${operation.kind} operation progress`}
+            aria-valuemin={percent === undefined ? undefined : 0}
+            aria-valuemax={percent === undefined ? undefined : 100}
+            aria-valuenow={percent}
+            aria-valuetext={progressText}
+            aria-busy={operation.indeterminate ? true : undefined}
+            style={{
+              height: 6,
+              overflow: "hidden",
+              borderRadius: 999,
+              background: "#1e293b",
+            }}
+          >
+            <div
+              style={{
+                width: percent === undefined ? "35%" : `${percent}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "#22d3ee",
+              }}
+            />
+          </div>
+          <div style={{ color: "#94a3b8", fontSize: "0.72rem" }}>{progressText}</div>
+        </>
+      )}
     </div>
   );
 }
@@ -148,6 +152,10 @@ export function HeapSessionBar({
     }
     if (result.status === "unavailable" || result.status === "error") {
       setMessage(result.message);
+      // A failed open can close the old heap; the home page then says why.
+      if (!useArtifactStore.getState().artifact) {
+        navigate("/");
+      }
       return;
     }
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
@@ -256,6 +264,9 @@ export function HeapSessionBar({
       ) : null}
       {hasHeap ? (
         <>
+          <Link to="/workbench" style={{ ...buttonStyle(), textDecoration: "none", display: "inline-block" }}>
+            New workbench
+          </Link>
           <Link to="/" style={{ ...buttonStyle(), textDecoration: "none", display: "inline-block" }}>
             Home
           </Link>

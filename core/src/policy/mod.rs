@@ -8,7 +8,7 @@ mod input;
 pub mod render;
 mod result;
 
-pub use eval::evaluate;
+pub use eval::{evaluate, evaluate_with_graph};
 pub use input::PolicyInput;
 pub use render::{
     render_github_actions_report, render_json_envelope, render_junit_report, render_text_report,

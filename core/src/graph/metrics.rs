@@ -1,9 +1,10 @@
 use super::dominator::{DominatorTree, VIRTUAL_ROOT_ID};
-use crate::hprof::{ClassId, ClassStat, HeapSummary, ObjectGraph, ObjectId, RecordStat};
-use petgraph::algo::dominators::simple_fast;
-use petgraph::graph::Graph;
+use super::retained::retained_by_number;
+use crate::hprof::{ClassId, GcRoot, GcRootType, ObjectGraph, ObjectId};
+use crate::operation::{self, until_stopped};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 /// Aggregated dominator tree information for reporting.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -11,6 +12,10 @@ pub struct GraphMetrics {
     pub node_count: usize,
     pub edge_count: usize,
     pub dominators: Vec<DominatorNode>,
+    /// Objects that no other object dominates, of which `dominators` lists
+    /// only the largest. `None` without an object graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominator_root_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -57,7 +62,7 @@ pub struct HistogramResult {
     pub total_shallow_size: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UnreachableSet {
     pub total_count: u64,
     pub total_shallow_size: u64,
@@ -66,6 +71,9 @@ pub struct UnreachableSet {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnreachableClassEntry {
+    /// The class of the objects, which may be gone from the graph itself.
+    #[serde(default)]
+    pub class_id: ClassId,
     pub class_name: String,
     pub count: u64,
     pub shallow_size: u64,
@@ -80,49 +88,68 @@ fn format_graph_object_id(object_id: ObjectId, id_size: u8) -> String {
     format!("0x{object_id:0width$X}")
 }
 
-pub fn build_histogram(
-    graph: &ObjectGraph,
-    dom: &DominatorTree,
-    group_by: HistogramGroupBy,
-) -> HistogramResult {
+pub fn build_histogram(graph: &impl Snapshot, group_by: HistogramGroupBy) -> HistogramResult {
     let mut entries_by_key: HashMap<String, HistogramEntry> = HashMap::new();
     let mut superclass_parents: HashMap<String, Option<String>> = HashMap::new();
     let mut total_instances = 0_u64;
     let mut total_shallow_size = 0_u64;
 
-    for (&obj_id, obj) in &graph.objects {
-        let shallow_size = u64::from(obj.shallow_size);
-        let retained_size = dom.retained_size(obj_id);
-        let key = resolve_histogram_key(graph, obj_id, group_by);
+    // Classes that are still in the heap get a row even with no instances.
+    for class_id in graph.classes().map(|class| class.class_obj_id) {
+        if graph.object(class_id).is_some() {
+            let key = resolve_histogram_key(graph, class_id, group_by);
+            if group_by == HistogramGroupBy::Superclass {
+                record_superclass_parent(&mut superclass_parents, graph, &key, class_id);
+            }
+            entries_by_key
+                .entry(key.clone())
+                .or_insert_with(|| empty_histogram_entry(key));
+        }
+    }
+
+    // Counted by class first: a heap has few of them and many objects. By
+    // number, so that only the class and size columns are read.
+    let objects = graph.object_ids().0.len() as u32;
+    let mut by_class: HashMap<ClassId, (u64, u64)> = HashMap::new();
+    for number in until_stopped(0..objects) {
+        let (instances, bytes) = by_class.entry(graph.class_of(number)).or_default();
+        *instances += 1;
+        *bytes += graph.shallow_size(number);
+    }
+    let mut key_of_class: HashMap<ClassId, String> = HashMap::new();
+    for (class_id, (instances, bytes)) in by_class {
+        let key = resolve_histogram_key(graph, class_id, group_by);
 
         if group_by == HistogramGroupBy::Superclass {
-            let candidate = resolve_superclass_parent_key(graph, obj.class_id);
-            superclass_parents
-                .entry(key.clone())
-                .and_modify(|known| {
-                    if known != &candidate {
-                        *known = None;
-                    }
-                })
-                .or_insert(candidate);
+            record_superclass_parent(&mut superclass_parents, graph, &key, class_id);
         }
 
-        let entry = entries_by_key.entry(key.clone()).or_insert(HistogramEntry {
-            key,
-            parent_key: None,
-            instance_count: 0,
-            shallow_size: 0,
-            retained_size: 0,
-        });
-        entry.instance_count += 1;
-        entry.shallow_size += shallow_size;
-        entry.retained_size += retained_size;
+        let entry = entries_by_key
+            .entry(key.clone())
+            .or_insert_with(|| empty_histogram_entry(key.clone()));
+        entry.instance_count += instances;
+        entry.shallow_size += bytes;
 
-        total_instances += 1;
-        total_shallow_size += shallow_size;
+        total_instances += instances;
+        total_shallow_size += bytes;
+        key_of_class.insert(class_id, key);
     }
 
     let mut entries: Vec<HistogramEntry> = entries_by_key.into_values().collect();
+    let group_by_key: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(group, entry)| (entry.key.as_str(), group))
+        .collect();
+    let group_of_class: HashMap<ClassId, usize> = key_of_class
+        .iter()
+        .map(|(&class_id, key)| (class_id, group_by_key[key.as_str()]))
+        .collect();
+    let groups = (0..objects).map(|number| group_of_class.get(&graph.class_of(number)).copied());
+    let retained = retained_by_number(graph, entries.len(), groups);
+    for (entry, retained_size) in entries.iter_mut().zip(retained) {
+        entry.retained_size = retained_size;
+    }
     if group_by == HistogramGroupBy::Superclass {
         let returned_keys: HashSet<String> =
             entries.iter().map(|entry| entry.key.clone()).collect();
@@ -154,51 +181,196 @@ pub fn build_histogram(
     }
 }
 
-pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
-    let mut reachable: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+/// Retained size of all instances of the classes `matches` accepts by name, and
+/// those names, sorted: what would become unreachable without any of them.
+pub(crate) fn retained_size_of_classes(
+    graph: &impl Snapshot,
+    matches: impl Fn(&str) -> bool,
+) -> (u64, Vec<String>) {
+    let mut names = Vec::new();
+    let mut matched: HashMap<ClassId, bool> = HashMap::new();
+    let objects = graph.object_ids().0.len() as u32;
+    let groups = (0..objects).map(|number| {
+        let class_id = graph.class_of(number);
+        let member = *matched.entry(class_id).or_insert_with(|| {
+            let name = resolve_histogram_key(graph, class_id, HistogramGroupBy::Class);
+            let member = matches(&name);
+            if member {
+                names.push(name);
+            }
+            member
+        });
+        member.then_some(0)
+    });
+    let retained = retained_by_number(graph, 1, groups)[0];
+    names.sort();
+    names.dedup();
+    (retained, names)
+}
 
-    for root in &graph.gc_roots {
-        if graph.objects.contains_key(&root.object_id) && reachable.insert(root.object_id) {
-            queue.push_back(root.object_id);
-        }
+/// Deal with the objects no GC root leads to, and record them in
+/// `graph.unreachable`. By default they are removed, so no later result counts
+/// them. With `keep`, enough of them become roots that all are reachable.
+pub(crate) fn handle_unreachable(graph: &mut ObjectGraph, keep: bool) {
+    let mut reachable = vec![false; graph.objects.len()];
+    let live = graph.root_object_ids().into_iter();
+    mark(
+        graph,
+        live.filter_map(|id| graph.number_of(id)),
+        &mut reachable,
+    );
+    if operation::stop_asked() {
+        // A walk cut short would list nearly every object as unreachable. The
+        // caller drops the graph.
+        return;
     }
+    // In address order, as the objects are.
+    let unreachable: Vec<ObjectId> = graph
+        .objects
+        .keys()
+        .zip(&reachable)
+        .filter_map(|(&id, &reached)| (!reached).then_some(id))
+        .collect();
+    graph.unreachable = summarize_objects(graph, &unreachable);
 
-    while let Some(obj_id) = queue.pop_front() {
-        if let Some(object) = graph.objects.get(&obj_id) {
-            for &reference in &object.references {
-                if graph.objects.contains_key(&reference) && reachable.insert(reference) {
-                    queue.push_back(reference);
-                }
+    if !keep {
+        graph.objects.remove_all(&unreachable);
+        for id in &unreachable {
+            // Nothing left needs it: an object keeps its class and superclasses.
+            graph.classes.remove(id);
+        }
+        return;
+    }
+    let ids = graph.object_ids();
+    for number in unreachable_roots(graph, reachable) {
+        let object_id = ids.0[number as usize];
+        graph.gc_roots.push(GcRoot {
+            object_id,
+            root_type: GcRootType::Unreachable,
+        });
+    }
+}
+
+fn mark(graph: &impl Snapshot, from: impl IntoIterator<Item = u32>, reached: &mut [bool]) {
+    let mut queue: Vec<u32> = from.into_iter().collect();
+    queue.retain(|&number| !std::mem::replace(&mut reached[number as usize], true));
+    let mut walked = 0_usize;
+    while let Some(number) = queue.pop() {
+        walked += 1;
+        if walked.is_multiple_of(65_536) && operation::stop_asked() {
+            return;
+        }
+        for target in graph.outgoing_numbers(number) {
+            if !std::mem::replace(&mut reached[target as usize], true) {
+                queue.push(target);
             }
         }
     }
+}
 
-    let mut grouped: HashMap<String, UnreachableClassEntry> = HashMap::new();
-    let mut total_count = 0_u64;
+/// The objects to make roots, so that they lead to everything `reached` does not
+/// hold yet. Most garbage hangs from an object that nothing references. In a cycle
+/// any object would do, but the choice decides who dominates whom, so it is MAT's.
+/// The rules were found by asking MAT about small dumps (row P1-82): each rule goes
+/// over what is left in address order, and what a new root leads to is left out.
+/// A reference counts once, and one from an object to itself does not count.
+fn unreachable_roots(graph: &impl Snapshot, mut reached: Vec<bool>) -> Vec<u32> {
+    // How far the references out of an object can outnumber those into it.
+    const MOST_SURPLUS: u32 = 7;
+
+    let garbage: Vec<u32> = (0..reached.len() as u32)
+        .filter(|&number| !reached[number as usize])
+        .collect();
+    let mut referrers = vec![0_u32; reached.len()];
+    let mut last_referrer = vec![0_u32; reached.len()];
+    let mut targets = Vec::new();
+    for &number in &garbage {
+        distinct_targets(graph, number, &mut targets);
+        for &target in &targets {
+            referrers[target as usize] += 1;
+            last_referrer[target as usize] = number;
+        }
+    }
+
+    let mut roots = Vec::new();
+    let mut root_each = |reached: &mut Vec<bool>, rule: &dyn Fn(usize) -> bool| {
+        for &number in &garbage {
+            if !reached[number as usize] && rule(number as usize) {
+                if operation::stop_asked() {
+                    return;
+                }
+                roots.push(number);
+                mark(graph, [number], reached);
+            }
+        }
+    };
+    // How many objects not yet reached each one references.
+    let mut references = vec![0_u32; reached.len()];
+    let mut count_references = |reached: &[bool], references: &mut [u32]| {
+        if operation::stop_asked() {
+            return;
+        }
+        for &number in &garbage {
+            if !reached[number as usize] {
+                distinct_targets(graph, number, &mut targets);
+                targets.retain(|&target| !reached[target as usize]);
+                references[number as usize] = targets.len() as u32;
+            }
+        }
+    };
+
+    root_each(&mut reached, &|at| referrers[at] == 0);
+    // Two objects that only each other reference.
+    root_each(&mut reached, &|at| {
+        let other = last_referrer[at] as usize;
+        referrers[at] == 1 && referrers[other] == 1 && last_referrer[other] as usize == at
+    });
+    for surplus in (0..=MOST_SURPLUS).rev() {
+        count_references(&reached, &mut references);
+        root_each(&mut reached, &|at| {
+            referrers[at] >= 2
+                && references[at]
+                    .checked_sub(referrers[at])
+                    .is_some_and(|more| more.min(MOST_SURPLUS) == surplus)
+        });
+    }
+    count_references(&reached, &mut references);
+    root_each(&mut reached, &|at| references[at] > 0);
+    // Every object left is referenced from a cycle, and each cycle has a root now.
+    debug_assert!(operation::stop_asked() || reached.iter().all(|&reached| reached));
+    roots
+}
+
+/// What an object references, each once and without the object itself.
+fn distinct_targets(graph: &impl Snapshot, number: u32, targets: &mut Vec<u32>) {
+    targets.clear();
+    targets.extend(graph.outgoing_numbers(number).filter(|&to| to != number));
+    targets.sort_unstable();
+    targets.dedup();
+}
+
+fn summarize_objects(graph: &impl Snapshot, ids: &[ObjectId]) -> UnreachableSet {
+    // By class, not by name: two classes of one name are two entries.
+    let mut grouped: HashMap<ClassId, UnreachableClassEntry> = HashMap::new();
     let mut total_shallow_size = 0_u64;
 
-    for (&obj_id, obj) in &graph.objects {
-        if reachable.contains(&obj_id) {
-            continue;
-        }
-
-        let class_name = graph
-            .class_name(obj.class_id)
-            .unwrap_or("<unknown>")
-            .to_string();
-        let shallow_size = u64::from(obj.shallow_size);
+    for id in ids {
+        let obj = graph.object(*id).expect("listed by the caller");
+        let class_id = obj.class_id();
         let entry = grouped
-            .entry(class_name.clone())
-            .or_insert(UnreachableClassEntry {
-                class_name,
+            .entry(class_id)
+            .or_insert_with(|| UnreachableClassEntry {
+                class_id,
+                class_name: graph
+                    .class_name(class_id)
+                    .unwrap_or("<unknown>")
+                    .to_string(),
                 count: 0,
                 shallow_size: 0,
             });
         entry.count += 1;
-        entry.shallow_size += shallow_size;
-        total_count += 1;
-        total_shallow_size += shallow_size;
+        entry.shallow_size += obj.shallow_size();
+        total_shallow_size += obj.shallow_size();
     }
 
     let mut by_class: Vec<UnreachableClassEntry> = grouped.into_values().collect();
@@ -207,40 +379,65 @@ pub fn find_unreachable_objects(graph: &ObjectGraph) -> UnreachableSet {
             .cmp(&a.shallow_size)
             .then_with(|| b.count.cmp(&a.count))
             .then_with(|| a.class_name.cmp(&b.class_name))
+            .then_with(|| a.class_id.cmp(&b.class_id))
     });
 
     UnreachableSet {
-        total_count,
+        total_count: ids.len() as u64,
         total_shallow_size,
         by_class,
     }
 }
 
+/// A superclass bucket keeps a parent only if all its classes agree on it.
+fn record_superclass_parent(
+    parents: &mut HashMap<String, Option<String>>,
+    graph: &impl Snapshot,
+    key: &str,
+    class_id: ClassId,
+) {
+    let candidate = resolve_superclass_parent_key(graph, class_id);
+    parents
+        .entry(key.to_string())
+        .and_modify(|known| {
+            if known != &candidate {
+                *known = None;
+            }
+        })
+        .or_insert(candidate);
+}
+
+fn empty_histogram_entry(key: String) -> HistogramEntry {
+    HistogramEntry {
+        key,
+        parent_key: None,
+        instance_count: 0,
+        shallow_size: 0,
+        retained_size: 0,
+    }
+}
+
+/// The histogram row that instances of `class_id` belong to.
 fn resolve_histogram_key(
-    graph: &ObjectGraph,
-    obj_id: ObjectId,
+    graph: &impl Snapshot,
+    class_id: ClassId,
     group_by: HistogramGroupBy,
 ) -> String {
-    let Some(obj) = graph.objects.get(&obj_id) else {
-        return String::from("<unknown>");
-    };
-
     match group_by {
         HistogramGroupBy::Class => graph
-            .class_name(obj.class_id)
+            .class_name(class_id)
             .unwrap_or("<unknown>")
             .to_string(),
         HistogramGroupBy::Package => {
-            extract_package_name(graph.class_name(obj.class_id).unwrap_or("<unknown>"))
+            extract_package_name(graph.class_name(class_id).unwrap_or("<unknown>"))
         }
         HistogramGroupBy::ClassLoader => graph
-            .classes
-            .get(&obj.class_id)
+            .class(class_id)
             .map(|class| resolve_class_loader_name(graph, class.class_loader_id))
             .unwrap_or_else(|| String::from("<unknown>")),
         HistogramGroupBy::Superclass => {
-            if graph.classes.contains_key(&obj.class_id) {
-                resolve_superclass_key(graph, obj.class_id)
+            if graph.class(class_id).is_some() {
+                resolve_superclass_key(graph, class_id)
             } else {
                 String::from("<unknown>")
             }
@@ -265,7 +462,7 @@ const MAX_SUPERCLASS_CHAIN_DEPTH: usize = 32;
 /// `classloader::resolve_loader_chain` (M13), applied to `super_class_id`
 /// instead of a classloader's `parent` field.
 fn resolve_superclass_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     class_id: ClassId,
     max_depth: usize,
 ) -> Vec<ClassId> {
@@ -275,7 +472,7 @@ fn resolve_superclass_chain(
 
     let mut current = class_id;
     while chain.len() < max_depth {
-        let Some(super_id) = graph.classes.get(&current).map(|c| c.super_class_id) else {
+        let Some(super_id) = graph.class(current).map(|c| c.super_class_id) else {
             break;
         };
         if super_id == 0 {
@@ -309,7 +506,7 @@ fn resolve_superclass_chain(
 /// `super_class_id` chain in adversarial/malformed HPROF data can never
 /// hang this lookup, and so a future deeper grouping mode (e.g. root
 /// superclass) can reuse the same walk.
-fn resolve_superclass_key(graph: &ObjectGraph, class_id: ClassId) -> String {
+fn resolve_superclass_key(graph: &impl Snapshot, class_id: ClassId) -> String {
     let chain = resolve_superclass_chain(graph, class_id, MAX_SUPERCLASS_CHAIN_DEPTH);
     match chain.first() {
         Some(&super_id) => graph
@@ -320,13 +517,13 @@ fn resolve_superclass_key(graph: &ObjectGraph, class_id: ClassId) -> String {
     }
 }
 
-fn resolve_superclass_parent_key(graph: &ObjectGraph, class_id: ClassId) -> Option<String> {
+fn resolve_superclass_parent_key(graph: &impl Snapshot, class_id: ClassId) -> Option<String> {
     let super_id = resolve_superclass_chain(graph, class_id, MAX_SUPERCLASS_CHAIN_DEPTH)
         .first()
         .copied()?;
     graph
-        .classes
-        .contains_key(&super_id)
+        .class(super_id)
+        .is_some()
         .then(|| resolve_superclass_key(graph, super_id))
 }
 
@@ -364,145 +561,60 @@ fn extract_package_name(class_name: &str) -> String {
         .unwrap_or_else(|| String::from("<default>"))
 }
 
-fn resolve_class_loader_name(graph: &ObjectGraph, class_loader_id: ObjectId) -> String {
+pub(crate) fn resolve_class_loader_name(
+    graph: &impl Snapshot,
+    class_loader_id: ObjectId,
+) -> String {
     if class_loader_id == 0 {
         return String::from("<bootstrap>");
     }
 
     graph
-        .objects
-        .get(&class_loader_id)
-        .and_then(|loader| graph.class_name(loader.class_id))
+        .object(class_loader_id)
+        .and_then(|loader| graph.class_name(loader.class_id()))
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("<loader:{class_loader_id}>"))
 }
 
 /// Build `GraphMetrics` from a real dominator tree and object graph.
+///
+/// `dominators` holds the largest objects of the tree's top level, so no entry
+/// is nested inside another and none has an immediate dominator.
 pub fn build_graph_metrics_from_dominator(
     dom: &DominatorTree,
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
 ) -> GraphMetrics {
-    let top = dom.top_retained(12);
+    let top = dom.top_level(12);
     let mut dominators = Vec::with_capacity(top.len());
 
     for &(obj_id, retained) in &top {
-        let object = graph.objects.get(&obj_id);
+        let object = graph.object(obj_id);
         let class_name = object
-            .and_then(|obj| graph.class_name(obj.class_id))
+            .and_then(|obj| graph.class_name(obj.class_id()))
             .unwrap_or("<unknown>")
             .to_string();
-        let shallow_size = object.map(|obj| u64::from(obj.shallow_size)).unwrap_or(0);
+        let shallow_size = object.map(|obj| obj.shallow_size()).unwrap_or(0);
 
         let dominates = dom.dominated_by(obj_id).len();
-
-        let immediate = dom
-            .immediate_dominator(obj_id)
-            .filter(|&idom| idom != VIRTUAL_ROOT_ID)
-            .and_then(|idom| graph.objects.get(&idom))
-            .and_then(|obj| graph.class_name(obj.class_id))
-            .map(String::from);
 
         dominators.push(DominatorNode {
             name: class_name.clone(),
             class_name,
-            object_id: format_graph_object_id(obj_id, graph.identifier_size),
+            object_id: format_graph_object_id(obj_id, graph.identifier_size()),
             dominates,
-            immediate_dominator: immediate,
+            immediate_dominator: None,
             retained_size: retained,
             shallow_size,
         });
     }
 
-    let edge_count: usize = graph.objects.values().map(|o| o.references.len()).sum();
+    let edge_count = graph.reference_count();
 
     GraphMetrics {
         node_count: dom.node_count(),
         edge_count,
         dominators,
-    }
-}
-
-/// Build a lightweight dominator view driven by either the parsed class
-/// histogram or (as a fallback) the raw record tags. This keeps reporting fast
-/// while still reflecting what the parser observed in the heap dump.
-pub fn summarize_graph(summary: &HeapSummary) -> GraphMetrics {
-    let mut graph: Graph<String, ()> = Graph::new();
-    let root = graph.add_node("<heap-root>".into());
-
-    enum Source<'a> {
-        Class(&'a ClassStat),
-        Record(&'a RecordStat),
-    }
-
-    let sources: Vec<Source<'_>> = if summary.classes.is_empty() {
-        summary
-            .record_stats
-            .iter()
-            .take(12)
-            .map(Source::Record)
-            .collect()
-    } else {
-        summary.classes.iter().take(12).map(Source::Class).collect()
-    };
-
-    if sources.is_empty() {
-        return GraphMetrics::default();
-    }
-
-    let mut node_entries = Vec::new();
-    for source in &sources {
-        match source {
-            Source::Class(class) => {
-                let label = format!(
-                    "{} ({:.1}% / {:.2} MB)",
-                    class.name,
-                    class.percentage,
-                    class.total_size_bytes as f64 / (1024.0 * 1024.0)
-                );
-                let node = graph.add_node(label);
-                graph.add_edge(root, node, ());
-                node_entries.push((node, class.name.clone(), class.total_size_bytes as usize));
-            }
-            Source::Record(record) => {
-                let label = format!("{} ({} entries)", record.name, record.count);
-                let node = graph.add_node(label);
-                graph.add_edge(root, node, ());
-                node_entries.push((node, record.name.clone(), record.count as usize));
-            }
-        }
-    }
-
-    for idx in 1..node_entries.len() {
-        let prev = node_entries[idx - 1].0;
-        let current = node_entries[idx].0;
-        graph.add_edge(prev, current, ());
-    }
-
-    let dom_result = simple_fast(&graph, root);
-    let mut dominators = Vec::new();
-    for (node, logical_name, dominates) in node_entries {
-        let immediate = dom_result.immediate_dominator(node).and_then(|idx| {
-            if idx == node {
-                None
-            } else {
-                graph.node_weight(idx).cloned()
-            }
-        });
-        dominators.push(DominatorNode {
-            name: logical_name,
-            class_name: String::new(),
-            object_id: String::new(),
-            dominates,
-            immediate_dominator: immediate,
-            retained_size: 0,
-            shallow_size: 0,
-        });
-    }
-
-    GraphMetrics {
-        node_count: graph.node_count(),
-        edge_count: graph.edge_count(),
-        dominators,
+        dominator_root_count: Some(dom.dominated_by(VIRTUAL_ROOT_ID).len()),
     }
 }
 
@@ -512,7 +624,7 @@ mod tests {
     use super::*;
     use crate::hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectKind};
 
-    fn make_test_graph(objects: &[(u64, u64, u32, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
+    fn make_test_graph(objects: &[(u64, u64, u64, &[u64])], gc_roots: &[u64]) -> ObjectGraph {
         let mut graph = ObjectGraph::new(8);
         for &(id, class_id, size, refs) in objects {
             graph.objects.insert(
@@ -562,96 +674,46 @@ mod tests {
     }
 
     #[test]
-    fn build_graph_metrics_from_dominator_populates_retained_size() {
-        // Root(1) → A(2) → B(3); shallow: 10, 20, 30
-        // Retained: 1=60, 2=50, 3=30
+    fn top_dominators_are_the_top_level_of_the_tree() {
+        // Root(1) → A(2) → B(3) and root(4). Retained: 1=60, 2=50, 3=30, 4=5.
+        // Only 1 and 4 are top level, however large the nested objects are.
         let obj_graph = make_test_graph(
             &[
                 (1, 0x100, 10, &[2]),
                 (2, 0x100, 20, &[3]),
                 (3, 0x100, 30, &[]),
+                (4, 0x100, 5, &[]),
             ],
-            &[1],
+            &[1, 4],
         );
         let dom = build_dominator_tree(&obj_graph);
         let metrics = build_graph_metrics_from_dominator(&dom, &obj_graph);
 
-        assert_eq!(metrics.node_count, 3);
-        // 3 objects, 2 reference edges (1→2, 2→3)
+        assert_eq!(metrics.node_count, 4);
+        // 4 objects, 2 reference edges (1→2, 2→3)
         assert_eq!(metrics.edge_count, 2);
-        assert!(!metrics.dominators.is_empty());
-        // Top retained should be object 1 with 60 bytes
-        assert_eq!(metrics.dominators[0].retained_size, 60);
-        assert_eq!(metrics.dominators[1].retained_size, 50);
-        assert_eq!(metrics.dominators[2].retained_size, 30);
+        let listed: Vec<_> = metrics.dominators.iter().map(|d| d.retained_size).collect();
+        assert_eq!(listed, [60, 5]);
     }
 
     #[test]
     fn build_graph_metrics_from_dominator_exposes_browser_navigation_fields() {
         let mut obj_graph = make_test_graph(
-            &[
-                (0x1000, 0x100, 10, &[0x2000]),
-                (0x2000, 0x200, 20, &[0x3000]),
-                (0x3000, 0x300, 30, &[]),
-            ],
+            &[(0x1000, 0x100, 10, &[0x2000]), (0x2000, 0x200, 20, &[])],
             &[0x1000],
         );
         add_class(&mut obj_graph, 0x100, "com.example.Root", 0);
         add_class(&mut obj_graph, 0x200, "com.example.Parent", 0);
-        add_class(&mut obj_graph, 0x300, "com.example.Child", 0);
 
         let dom = build_dominator_tree(&obj_graph);
         let metrics = build_graph_metrics_from_dominator(&dom, &obj_graph);
 
-        assert_eq!(metrics.dominators.len(), 3);
+        assert_eq!(metrics.dominators.len(), 1);
         assert_eq!(metrics.dominators[0].name, "com.example.Root");
         assert_eq!(metrics.dominators[0].class_name, "com.example.Root");
         assert_eq!(metrics.dominators[0].object_id, "0x0000000000001000");
         assert_eq!(metrics.dominators[0].shallow_size, 10);
-
-        assert_eq!(metrics.dominators[1].name, "com.example.Parent");
-        assert_eq!(metrics.dominators[1].class_name, "com.example.Parent");
-        assert_eq!(metrics.dominators[1].object_id, "0x0000000000002000");
-        assert_eq!(
-            metrics.dominators[1].immediate_dominator.as_deref(),
-            Some("com.example.Root")
-        );
-        assert_eq!(metrics.dominators[1].shallow_size, 20);
-
-        assert_eq!(metrics.dominators[2].name, "com.example.Child");
-        assert_eq!(metrics.dominators[2].class_name, "com.example.Child");
-        assert_eq!(metrics.dominators[2].object_id, "0x0000000000003000");
-        assert_eq!(
-            metrics.dominators[2].immediate_dominator.as_deref(),
-            Some("com.example.Parent")
-        );
-        assert_eq!(metrics.dominators[2].shallow_size, 30);
-    }
-
-    #[test]
-    fn summarize_graph_sets_zero_retained_size() {
-        let summary = HeapSummary {
-            heap_path: "test.hprof".into(),
-            total_objects: 1,
-            total_size_bytes: 100,
-            classes: vec![ClassStat {
-                name: "com.example.Foo".into(),
-                instances: 1,
-                total_size_bytes: 100,
-                percentage: 100.0,
-            }],
-            generated_at: std::time::SystemTime::UNIX_EPOCH,
-            header: None,
-            total_records: 0,
-            record_stats: Vec::new(),
-        };
-        let metrics = summarize_graph(&summary);
-        for node in &metrics.dominators {
-            assert_eq!(
-                node.retained_size, 0,
-                "summarize_graph nodes must have zero retained_size"
-            );
-        }
+        assert_eq!(metrics.dominators[0].dominates, 1);
     }
 
     #[test]
@@ -663,8 +725,7 @@ mod tests {
         add_class(&mut graph, 100, "com.example.Cache", 0);
         add_class(&mut graph, 200, "com.example.Listener", 0);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Class);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
 
         assert_eq!(histogram.total_instances, 3);
         assert_eq!(histogram.total_shallow_size, 60);
@@ -672,7 +733,7 @@ mod tests {
         assert_eq!(histogram.entries[0].key, "com.example.Cache");
         assert_eq!(histogram.entries[0].instance_count, 2);
         assert_eq!(histogram.entries[0].shallow_size, 30);
-        assert_eq!(histogram.entries[0].retained_size, 50);
+        assert_eq!(histogram.entries[0].retained_size, 30);
         assert_eq!(histogram.entries[1].key, "com.example.Listener");
     }
 
@@ -686,8 +747,7 @@ mod tests {
         add_class(&mut graph, 200, "com.example.cache.CacheB", 0);
         add_class(&mut graph, 300, "DefaultClass", 0);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Package);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Package);
 
         assert_eq!(histogram.entries.len(), 2);
         let cache_group = histogram
@@ -705,10 +765,30 @@ mod tests {
     }
 
     #[test]
+    fn histogram_lists_classes_without_instances() {
+        let mut graph = make_test_graph(&[(100, 900, 16, &[])], &[100]);
+        add_class(&mut graph, 100, "com.example.Unused", 0);
+        add_class(&mut graph, 200, "com.example.Unloaded", 0);
+        add_class(&mut graph, 900, "java.lang.Class", 0);
+
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
+
+        // 200 has no class object in the heap, so it has no row.
+        let rows: Vec<_> = histogram
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.instance_count, e.shallow_size))
+            .collect();
+        assert_eq!(
+            rows,
+            [("java.lang.Class", 1, 16), ("com.example.Unused", 0, 0)]
+        );
+    }
+
+    #[test]
     fn histogram_handles_empty_graph() {
         let graph = ObjectGraph::new(8);
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Class);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Class);
 
         assert_eq!(histogram.total_instances, 0);
         assert_eq!(histogram.total_shallow_size, 0);
@@ -741,8 +821,7 @@ mod tests {
         add_class_with_super(&mut graph, 300, "com.example.Leaf", 0, 200);
         add_class_with_super(&mut graph, 350, "com.example.OtherLeaf", 0, 200);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.total_instances, 5);
         assert_eq!(histogram.total_shallow_size, 105);
@@ -790,8 +869,7 @@ mod tests {
     fn histogram_group_by_superclass_falls_back_to_unknown_for_unresolved_class() {
         // Object references a class_id with no corresponding ClassInfo entry.
         let graph = make_test_graph(&[(1, 999, 10, &[])], &[1]);
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.entries.len(), 1);
         assert_eq!(histogram.entries[0].key, "<unknown>");
@@ -804,8 +882,7 @@ mod tests {
         add_class_with_super(&mut graph, 200, "com.example.Mid", 0, 100);
         add_class_with_super(&mut graph, 300, "com.example.Leaf", 0, 200);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.entries.len(), 1);
         assert_eq!(histogram.entries[0].key, "com.example.Mid");
@@ -832,8 +909,7 @@ mod tests {
         let mut graph = make_test_graph(&[(1, 100, 10, &[])], &[1]);
         add_class_with_super(&mut graph, 100, "com.example.SelfLoopClass", 0, 100);
 
-        let dom = build_dominator_tree(&graph);
-        let histogram = build_histogram(&graph, &dom, HistogramGroupBy::Superclass);
+        let histogram = build_histogram(&graph, HistogramGroupBy::Superclass);
 
         assert_eq!(histogram.total_instances, 1);
         assert_eq!(histogram.entries.len(), 1);
@@ -878,41 +954,117 @@ mod tests {
         assert_eq!(truncated.len(), 3);
     }
 
-    #[test]
-    fn finds_unreachable_objects() {
+    /// 1 is a root and holds 2. 5 holds the cycle 3 <-> 4; 6 is a cycle of its own.
+    fn graph_with_garbage() -> ObjectGraph {
         let mut graph = make_test_graph(
             &[
                 (1, 100, 10, &[2]),
                 (2, 200, 20, &[]),
                 (3, 300, 30, &[4]),
-                (4, 300, 40, &[]),
+                (4, 300, 40, &[3, 2]),
+                (5, 300, 50, &[3]),
+                (6, 300, 60, &[6]),
             ],
             &[1],
         );
         add_class(&mut graph, 100, "com.example.Root", 0);
         add_class(&mut graph, 200, "com.example.Live", 0);
         add_class(&mut graph, 300, "com.example.Dead", 0);
+        graph
+    }
 
-        let unreachable = find_unreachable_objects(&graph);
+    #[test]
+    fn unreachable_objects_are_removed_and_recorded() {
+        let mut graph = graph_with_garbage();
 
-        assert_eq!(unreachable.total_count, 2);
-        assert_eq!(unreachable.total_shallow_size, 70);
-        assert_eq!(unreachable.by_class.len(), 1);
-        assert_eq!(unreachable.by_class[0].class_name, "com.example.Dead");
-        assert_eq!(unreachable.by_class[0].count, 2);
-        assert_eq!(unreachable.by_class[0].shallow_size, 70);
+        // One of the removed objects is a class.
+        add_class(&mut graph, 4, "com.example.Unloaded", 0);
+
+        handle_unreachable(&mut graph, false);
+
+        assert_eq!(graph.objects.len(), 2);
+        assert!(!graph.classes.contains_key(&4));
+        assert!(graph.classes.contains_key(&200));
+        assert_eq!(graph.unreachable.total_count, 4);
+        assert_eq!(graph.unreachable.total_shallow_size, 180);
+        assert_eq!(graph.unreachable.by_class.len(), 1);
+        assert_eq!(graph.unreachable.by_class[0].class_name, "com.example.Dead");
+    }
+
+    /// The roots added to garbage in which object `n` + 1 references `references[n]`.
+    fn added_roots(references: &[&[ObjectId]]) -> Vec<ObjectId> {
+        let objects: Vec<_> = (1..)
+            .zip(references)
+            .map(|(id, &to)| (id, 300, 10, to))
+            .collect();
+        let mut graph = make_test_graph(&objects, &[]);
+        add_class(&mut graph, 300, "com.example.Dead", 0);
+        handle_unreachable(&mut graph, true);
+        assert_eq!(graph.objects.len(), references.len());
+        let added = graph.gc_roots.iter();
+        let mut added: Vec<ObjectId> = added.map(|root| root.object_id).collect();
+        added.sort_unstable();
+        added
+    }
+
+    #[test]
+    fn kept_unreachable_objects_get_roots_only_where_nothing_leads() {
+        let mut graph = graph_with_garbage();
+
+        handle_unreachable(&mut graph, true);
+
+        assert_eq!(graph.objects.len(), 6);
+        let mut added: Vec<ObjectId> = graph
+            .gc_roots
+            .iter()
+            .filter(|root| root.root_type == GcRootType::Unreachable)
+            .map(|root| root.object_id)
+            .collect();
+        added.sort_unstable();
+        assert_eq!(added, [5, 6]);
+    }
+
+    /// Each expected answer is what MAT gave for a dump of these objects.
+    #[test]
+    fn the_root_of_an_unreachable_cycle_is_the_one_mat_takes() {
+        // A plain cycle: the lowest address, whatever the order of the references.
+        assert_eq!(added_roots(&[&[2], &[3], &[1]]), [1]);
+        assert_eq!(added_roots(&[&[3], &[1], &[2]]), [1]);
+        // The object with two referrers and as many references goes first.
+        assert_eq!(added_roots(&[&[3], &[3], &[1, 2]]), [3]);
+        // It has two referrers but one reference, so it does not.
+        assert_eq!(added_roots(&[&[2], &[3], &[1, 2]]), [1]);
+        // A pair goes before the chain it leads to; a longer cycle after it.
+        assert_eq!(added_roots(&[&[2], &[], &[4], &[3, 1]]), [3]);
+        assert_eq!(added_roots(&[&[2], &[], &[4], &[5, 1], &[3]]), [1, 3]);
+        // An end of a chain is never a root before the cycle that leads there.
+        assert_eq!(added_roots(&[&[], &[3], &[4, 1], &[2]]), [2]);
+    }
+
+    #[test]
+    fn a_surplus_of_references_counts_up_to_seven() {
+        // Two hubs, each referenced by the other and by an object of its own; the
+        // rest of what they reference are ends.
+        let hubs = |first: u64, second: u64| {
+            let ends = |from: u64, count: u64| (from..from + count).collect::<Vec<_>>();
+            let one = [vec![2, 3], ends(5, first)].concat();
+            let two = [vec![1, 4], ends(5 + first, second)].concat();
+            let mut all: Vec<&[u64]> = vec![&one, &two, &[1], &[2]];
+            all.resize(4 + (first + second) as usize, &[]);
+            added_roots(&all)
+        };
+        assert_eq!(hubs(6, 7), [2]);
+        assert_eq!(hubs(7, 8), [1]);
     }
 
     #[test]
     fn fully_reachable_graph_has_no_unreachable_objects() {
         let mut graph = make_test_graph(&[(1, 100, 10, &[2]), (2, 200, 20, &[])], &[1]);
-        add_class(&mut graph, 100, "com.example.Root", 0);
-        add_class(&mut graph, 200, "com.example.Live", 0);
 
-        let unreachable = find_unreachable_objects(&graph);
+        handle_unreachable(&mut graph, false);
 
-        assert_eq!(unreachable.total_count, 0);
-        assert_eq!(unreachable.total_shallow_size, 0);
-        assert!(unreachable.by_class.is_empty());
+        assert_eq!(graph.objects.len(), 2);
+        assert_eq!(graph.unreachable.total_count, 0);
+        assert!(graph.unreachable.by_class.is_empty());
     }
 }

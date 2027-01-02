@@ -60,8 +60,11 @@ describe("desktop-heap-client", () => {
       takeStartupHeapFile: async () => selected,
     };
 
-    await expect(takeStartupHeapFile()).resolves.toEqual(selected);
-    expect(JSON.stringify(await takeStartupHeapFile())).not.toMatch(/[/\\](Users|home)[/\\]/i);
+    const taken = await takeStartupHeapFile();
+    expect(taken).toEqual(selected);
+    expect(JSON.stringify(taken)).not.toMatch(/[/\\](Users|home)[/\\]/i);
+    // Once per page load.
+    await expect(takeStartupHeapFile()).resolves.toEqual({ status: "cancelled" });
   });
 
   it("loads a heap by opaque source id without exposing a path", async () => {

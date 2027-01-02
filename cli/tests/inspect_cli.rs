@@ -96,7 +96,10 @@ fn inspect_known_object_prints_text_report() {
         "{stdout}"
     );
     assert!(stdout.contains("Referrers in (0): (none)"), "{stdout}");
-    assert!(!stdout.contains("Fields"), "{stdout}");
+    assert!(
+        stdout.contains("entries: java.lang.Object = 0x00002000"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -127,7 +130,7 @@ fn inspect_child_object_reports_dominator_parent_and_referrer() {
 }
 
 #[test]
-fn inspect_with_retain_field_data_populates_fields_section() {
+fn inspect_shows_the_fields_of_an_instance() {
     let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
@@ -138,40 +141,16 @@ fn inspect_with_retain_field_data_populates_fields_section() {
             fixture_path.as_str(),
             "--object-id",
             ROOT_OBJECT_ID,
-            "--retain-field-data",
         ])
         .assert()
         .success();
 
     let stdout = stdout_string(&assert.get_output().stdout);
-    assert!(
-        stdout.contains("Fields (--retain-field-data only):"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("Fields:"), "{stdout}");
     assert!(
         stdout.contains("entries: java.lang.Object = 0x00002000"),
         "{stdout}"
     );
-}
-
-#[test]
-fn inspect_without_retain_field_data_omits_fields_section() {
-    let fixture = write_fixture(&build_graph_fixture());
-    let fixture_path = path_arg(fixture.path());
-    let (mut cmd, _sandbox) = cli_command();
-
-    let assert = cmd
-        .args([
-            "inspect",
-            fixture_path.as_str(),
-            "--object-id",
-            ROOT_OBJECT_ID,
-        ])
-        .assert()
-        .success();
-
-    let stdout = stdout_string(&assert.get_output().stdout);
-    assert!(!stdout.contains("Fields"), "{stdout}");
 }
 
 #[test]

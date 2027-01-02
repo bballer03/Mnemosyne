@@ -9,8 +9,8 @@ pub struct ProviderPromptContext<'a> {
     pub model: &'a str,
     pub provider: &'a str,
     pub heap_path: &'a str,
-    pub total_bytes: u64,
-    pub total_objects: u64,
+    pub total_bytes: String,
+    pub total_objects: String,
     pub leak_sampled: usize,
 }
 
@@ -80,7 +80,7 @@ fn render_value(value: &str, context: &ProviderPromptContext<'_>) -> String {
         .replace("{{model}}", context.model)
         .replace("{{provider}}", context.provider)
         .replace("{{heap_path}}", context.heap_path)
-        .replace("{{total_bytes}}", &context.total_bytes.to_string())
-        .replace("{{total_objects}}", &context.total_objects.to_string())
+        .replace("{{total_bytes}}", &context.total_bytes)
+        .replace("{{total_objects}}", &context.total_objects)
         .replace("{{leak_sampled}}", &context.leak_sampled.to_string())
 }

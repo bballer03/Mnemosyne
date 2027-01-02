@@ -1,6 +1,6 @@
 # M7-5 Comparative Benchmark Harness
 
-This directory contains the slice B harness scripts for the comparative benchmark workflow defined in `docs/design/milestone-7-5-comparative-benchmarks.md`.
+This directory contains the slice B harness scripts for the comparative benchmark workflow defined in `docs/archive/design/milestone-7-5-comparative-benchmarks.md`.
 
 The published benchmark path is Linux-first. Windows users should run these scripts through WSL2 so `/usr/bin/time -v`, GNU `timeout`, and the shell runtime behave like the reference workstation.
 
@@ -29,7 +29,7 @@ The published benchmark path is Linux-first. Windows users should run these scri
 	 ```bash
 	 scripts/bench/run_comparative.sh \
 		 --fixtures-dir fixtures \
-		 --output-dir docs/performance/raw \
+		 --output-dir reports/performance/raw \
 		 --runs 5
 	 ```
 
@@ -37,7 +37,7 @@ The published benchmark path is Linux-first. Windows users should run these scri
 
 	 ```bash
 	 scripts/bench/equivalence.py \
-		 --mnemo docs/performance/raw/runs/small-mnemo-deep-run1.stdout \
+		 --mnemo reports/performance/raw/runs/small-mnemo-deep-run1.stdout \
 		 --mat resources/test-fixtures/heap.hprof_Suspects.zip \
 		 --top-k 10
 	 ```
@@ -54,7 +54,7 @@ Usage:
 scripts/bench/measure_run.sh \
 	--tool mnemo-deep \
 	--fixture resources/test-fixtures/heap.hprof \
-	--output-dir docs/performance/raw/runs \
+	--output-dir reports/performance/raw/runs \
 	--label small-mnemo-deep-run1 \
 	-- ./target/release/mnemosyne-cli analyze resources/test-fixtures/heap.hprof --mode deep --format json
 ```
@@ -95,9 +95,9 @@ JSON schema:
 	"exit_code": 0,
 	"timeout_seconds": 1800,
 	"timestamp_utc": "2026-04-26T12:34:56Z",
-	"stdout_path": "docs/performance/raw/runs/small-mnemo-deep-run1.stdout",
-	"stderr_path": "docs/performance/raw/runs/small-mnemo-deep-run1.stderr",
-	"json_path": "docs/performance/raw/runs/small-mnemo-deep-run1.json",
+	"stdout_path": "reports/performance/raw/runs/small-mnemo-deep-run1.stdout",
+	"stderr_path": "reports/performance/raw/runs/small-mnemo-deep-run1.stderr",
+	"json_path": "reports/performance/raw/runs/small-mnemo-deep-run1.json",
 	"command": "./target/release/mnemosyne-cli analyze resources/test-fixtures/heap.hprof --mode deep --format json"
 }
 ```
@@ -117,7 +117,7 @@ Usage:
 ```bash
 scripts/bench/run_comparative.sh \
 	--fixtures-dir fixtures \
-	--output-dir docs/performance/raw \
+	--output-dir reports/performance/raw \
 	--runs 5 \
 	--tools mnemo-deep,mnemo-overview,mat,hprof-slurp \
 	--fixtures small,medium,large,xlarge
@@ -177,7 +177,7 @@ Usage:
 
 ```bash
 scripts/bench/equivalence.py \
-	--mnemo docs/performance/raw/runs/small-mnemo-deep-run1.stdout \
+	--mnemo reports/performance/raw/runs/small-mnemo-deep-run1.stdout \
 	--mat resources/test-fixtures/heap.hprof_Suspects.zip \
 	--top-k 10
 ```
@@ -212,7 +212,7 @@ The comparison intentionally targets Mnemosyne-vs-MAT only. hprof-slurp output i
 
 ## Cross references
 
-- Design source of truth: `docs/design/milestone-7-5-comparative-benchmarks.md`
+- Design source of truth: `docs/archive/design/milestone-7-5-comparative-benchmarks.md`
 - Reference workstation contract: `docs/benchmarks/reference-spec.md`
 - Tool installation: `docs/benchmarks/tool-installation.md`
 - Fixture matrix: `docs/benchmarks/fixtures.md`

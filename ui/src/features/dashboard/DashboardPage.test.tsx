@@ -31,7 +31,7 @@ function createArtifactFixture() {
         retainedSizeBytes: 1024,
         shallowSizeBytes: 64,
         suspectScore: 0.98,
-        instances: 4,
+        retainedObjects: 4,
         description: "Cache retains request objects",
         provenance: [],
       },
@@ -100,7 +100,7 @@ describe("DashboardPage", () => {
               retainedSizeBytes: 1024,
               shallowSizeBytes: 64,
               suspectScore: 0.98,
-              instances: 4,
+              retainedObjects: 4,
               description: "Cache retains request objects",
               provenance: [],
             },
@@ -285,7 +285,7 @@ describe("DashboardPage", () => {
               retainedSizeBytes: 1024,
               shallowSizeBytes: 64,
               suspectScore: 0.98,
-              instances: 4,
+              retainedObjects: 4,
               description: "Cache retains request objects",
               provenance: [],
             },
@@ -377,7 +377,7 @@ describe("DashboardPage", () => {
     expect(view.getByRole("heading", { name: /artifact explorer/i })).toBeInTheDocument();
   });
 
-  it("navigates from the dashboard to heap explorer dominators", async () => {
+  it("navigates from the dashboard to the heap explorer", async () => {
     const user = userEvent.setup();
 
     act(() => {
@@ -393,7 +393,7 @@ describe("DashboardPage", () => {
 
     await user.click(view.getByRole("link", { name: /heap explorer/i }));
 
-    expect(router.state.location.pathname).toBe("/heap-explorer/dominators");
+    expect(router.state.location.pathname).toBe("/heap-explorer/query-console");
     expect(view.getByRole("heading", { name: /heap explorer/i })).toBeInTheDocument();
   });
 });

@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use crate::operation::{stage_done, until_stopped};
+use crate::snapshot::Snapshot;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     analysis::LeakInsight,
     errors::CoreError,
-    graph::DominatorTree,
-    hprof::{ClassId, ObjectGraph, ObjectId},
+    graph::{group_retained_sizes, DominatorTree},
+    hprof::{ClassId, ObjectId},
 };
 
 use super::{
@@ -99,9 +101,9 @@ impl ObjectDiffErrorEnvelope {
 }
 
 pub fn diff_object_graphs(
-    before_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
-    after_graph: &ObjectGraph,
+    after_graph: &impl Snapshot,
     after_dom: &DominatorTree,
     strategy: IdentityStrategy,
     bucket_bits: u8,
@@ -123,10 +125,13 @@ pub fn diff_object_graphs(
     )
 }
 
+/// The [`stage_done`] calls of [`diff_object_graphs_with_limit`].
+pub(crate) const OBJECT_DIFF_STAGES: u64 = 4;
+
 pub fn diff_object_graphs_with_limit(
-    before_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
-    after_graph: &ObjectGraph,
+    after_graph: &impl Snapshot,
     after_dom: &DominatorTree,
     config: ObjectDiffEngineConfig,
 ) -> Result<ObjectDiffReport, ObjectDiffErrorEnvelope> {
@@ -139,6 +144,7 @@ pub fn diff_object_graphs_with_limit(
         "before",
         config.max_fingerprints,
     )?;
+    stage_done();
     let after = collect_fingerprints(
         after_graph,
         after_dom,
@@ -148,6 +154,7 @@ pub fn diff_object_graphs_with_limit(
         "after",
         config.max_fingerprints,
     )?;
+    stage_done();
 
     let mut report = ObjectDiffReport::new(
         config.strategy,
@@ -209,6 +216,9 @@ pub fn diff_object_graphs_with_limit(
         }
     }
 
+    report.totals.added_total = report.added.len() as u64;
+    report.totals.removed_total = report.removed.len() as u64;
+    report.totals.retained_changed_total = report.retained_changed.len() as u64;
     sort_and_truncate(&mut report.added, config.top_n);
     sort_and_truncate(&mut report.removed, config.top_n);
     sort_and_truncate(&mut report.retained_changed, config.top_n);
@@ -235,6 +245,8 @@ pub fn diff_object_graphs_with_limit(
         after_dom,
     );
 
+    stage_done();
+
     let (match_quality, mut totals) = compute_match_quality(
         before_graph,
         before_dom,
@@ -248,6 +260,7 @@ pub fn diff_object_graphs_with_limit(
     totals.matched_pairs = matched_pairs(&before, &after);
     report.match_quality = match_quality;
     report.totals = totals;
+    stage_done();
 
     Ok(report)
 }
@@ -275,7 +288,7 @@ pub fn annotate_leak_progression(deltas: &mut [ObjectDelta], leak_suspects: &[Le
 }
 
 fn collect_fingerprints(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     strategy: IdentityStrategy,
     bucket_bits: u8,
@@ -284,8 +297,10 @@ fn collect_fingerprints(
     max_fingerprints: usize,
 ) -> Result<BTreeMap<ObjectFingerprint, FingerprintAggregate>, ObjectDiffErrorEnvelope> {
     let mut fingerprints = BTreeMap::new();
+    let mut members: Vec<(ObjectId, ObjectFingerprint)> = Vec::new();
 
-    for (&obj_id, obj) in &graph.objects {
+    for obj in until_stopped(graph.objects()) {
+        let obj_id = obj.id();
         let retained_bytes = dom.retained_size(obj_id);
         if retained_bytes < min_retained_bytes {
             continue;
@@ -294,7 +309,7 @@ fn collect_fingerprints(
         let fingerprint = ObjectFingerprint::build(graph, dom, obj_id, strategy, bucket_bits)
             .map_err(|error| ObjectDiffErrorEnvelope::unsupported(error.to_string()))?;
         let class_name = graph
-            .class_name(obj.class_id)
+            .class_name(obj.class_id())
             .unwrap_or("<unknown>")
             .to_string();
         let needs_new_entry = !fingerprints.contains_key(&fingerprint);
@@ -317,10 +332,43 @@ fn collect_fingerprints(
             });
 
         entry.count += 1;
-        entry.retained_bytes += retained_bytes;
+        // The lowest address, so that every run names the same object.
+        entry.example_object_id = entry.example_object_id.min(obj_id);
+        // Right for a fingerprint with one object; the others follow below.
+        entry.retained_bytes = retained_bytes;
+        members.push((obj_id, fingerprint));
     }
 
+    set_shared_retained_sizes(graph, &mut fingerprints, &members);
+
     Ok(fingerprints)
+}
+
+/// Members of a fingerprint can nest, so their retained sizes cannot be added:
+/// a fingerprint with several objects retains what the whole group retains.
+fn set_shared_retained_sizes(
+    graph: &impl Snapshot,
+    fingerprints: &mut BTreeMap<ObjectFingerprint, FingerprintAggregate>,
+    members: &[(ObjectId, ObjectFingerprint)],
+) {
+    let mut group_of_fingerprint = BTreeMap::new();
+    for (fingerprint, aggregate) in fingerprints.iter() {
+        if aggregate.count > 1 {
+            group_of_fingerprint.insert(*fingerprint, group_of_fingerprint.len());
+        }
+    }
+    let group_of_object: HashMap<ObjectId, usize> = members
+        .iter()
+        .filter_map(|(id, fingerprint)| Some((*id, *group_of_fingerprint.get(fingerprint)?)))
+        .collect();
+    let retained = group_retained_sizes(graph, group_of_fingerprint.len(), |object| {
+        group_of_object.get(&object.id()).copied()
+    });
+    for (fingerprint, group) in group_of_fingerprint {
+        if let Some(aggregate) = fingerprints.get_mut(&fingerprint) {
+            aggregate.retained_bytes = retained[group];
+        }
+    }
 }
 
 fn make_delta(
@@ -375,9 +423,9 @@ fn retained_delta_values(before_retained_bytes: u64, after_retained_bytes: u64) 
 
 fn enrich_deltas(
     deltas: &mut [ObjectDelta],
-    before_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
-    after_graph: &ObjectGraph,
+    after_graph: &impl Snapshot,
     after_dom: &DominatorTree,
 ) {
     for delta in deltas {
@@ -387,22 +435,26 @@ fn enrich_deltas(
 
 fn enrich_delta(
     delta: &mut ObjectDelta,
-    before_graph: &ObjectGraph,
+    before_graph: &impl Snapshot,
     before_dom: &DominatorTree,
-    after_graph: &ObjectGraph,
+    after_graph: &impl Snapshot,
     after_dom: &DominatorTree,
 ) {
-    let (graph, dom) = match delta.kind {
-        ObjectDeltaKind::Added | ObjectDeltaKind::RetainedChanged => (after_graph, after_dom),
-        ObjectDeltaKind::Removed => (before_graph, before_dom),
-    };
+    match delta.kind {
+        ObjectDeltaKind::Added | ObjectDeltaKind::RetainedChanged => {
+            add_chains(delta, after_graph, after_dom)
+        }
+        ObjectDeltaKind::Removed => add_chains(delta, before_graph, before_dom),
+    }
+}
 
+fn add_chains(delta: &mut ObjectDelta, graph: &impl Snapshot, dom: &DominatorTree) {
     delta.dominator_chain = build_dominator_chain(graph, dom, delta.example_object_id);
     delta.reference_chain = build_reference_chain(graph, delta.example_object_id);
 }
 
 fn build_dominator_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dom: &DominatorTree,
     obj_id: ObjectId,
 ) -> Vec<String> {
@@ -425,10 +477,9 @@ fn build_dominator_chain(
     labels
 }
 
-fn resolve_stable_class_name(graph: &ObjectGraph, stable_class_id: ClassId) -> String {
+fn resolve_stable_class_name(graph: &impl Snapshot, stable_class_id: ClassId) -> String {
     let mut matches: Vec<&str> = graph
-        .classes
-        .values()
+        .classes()
         .filter_map(|class_info| class_info.name.as_deref())
         .filter(|class_name| u64::from(stable_class_name_id(class_name)) == stable_class_id)
         .collect();

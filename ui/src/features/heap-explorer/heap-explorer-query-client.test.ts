@@ -389,7 +389,7 @@ describe("heap explorer query client", () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xabc",
-        references: [{ objectId: "0x1", className: "java.lang.String", shallowSize: 32 }],
+        total: 1, references: [{ objectId: "0x1", className: "java.lang.String", shallowSize: 32 }],
       }),
     });
 
@@ -397,7 +397,7 @@ describe("heap explorer query client", () => {
       status: "ready",
       data: {
         objectId: "0xabc",
-        references: [
+        total: 1, references: [
           {
             objectId: "0x1",
             className: "java.lang.String",
@@ -413,7 +413,7 @@ describe("heap explorer query client", () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xabc",
-        references: [
+        total: 1, references: [
           {
             objectId: "0x1",
             className: "java.lang.String",
@@ -428,7 +428,7 @@ describe("heap explorer query client", () => {
       status: "ready",
       data: {
         objectId: "0xabc",
-        references: [
+        total: 1, references: [
           {
             objectId: "0x1",
             className: "java.lang.String",
@@ -455,7 +455,7 @@ describe("heap explorer query client", () => {
 
   it("getObjectReferences rejects malformed payloads", async () => {
     setHeapExplorerBridge({
-      getReferences: async () => ({ objectId: 42, references: [] }),
+      getReferences: async () => ({ objectId: 42, total: 0, references: [] }),
     });
 
     const result = await getObjectReferences("0xabc");
@@ -481,7 +481,7 @@ describe("heap explorer query client", () => {
     setHeapExplorerBridge({
       getReferrers: async () => ({
         objectId: "0xabc",
-        referrers: [{ objectId: "0x2", className: "com.example.Cache", shallowSize: 128 }],
+        total: 1, referrers: [{ objectId: "0x2", className: "com.example.Cache", shallowSize: 128 }],
       }),
     });
 
@@ -489,7 +489,7 @@ describe("heap explorer query client", () => {
       status: "ready",
       data: {
         objectId: "0xabc",
-        referrers: [
+        total: 1, referrers: [
           {
             objectId: "0x2",
             className: "com.example.Cache",
@@ -522,7 +522,7 @@ describe("heap explorer query client", () => {
     setHeapExplorerBridge({
       getReferences: async () => ({
         objectId: "0xabc",
-        references: [],
+        total: 0, references: [],
       }),
     });
 
@@ -547,7 +547,7 @@ describe("heap explorer query client", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: null,
-        dominator_children: [],
+        dominator_children_total: 0, dominator_children: [],
       }),
     });
 
@@ -583,7 +583,7 @@ describe("heap explorer query client", () => {
         references_out: [{ object_id: "0x1", class_name: "java.lang.String" }],
         referrers_in: [{ object_id: "0x2", class_name: "com.example.Owner" }],
         dominator_parent: { object_id: "0x3", class_name: "com.example.Root" },
-        dominator_children: [{ object_id: "0x4", class_name: "com.example.Leaf" }],
+        dominator_children_total: 1, dominator_children: [{ object_id: "0x4", class_name: "com.example.Leaf" }],
       }),
     });
 
@@ -598,6 +598,7 @@ describe("heap explorer query client", () => {
         referencesOut: [{ objectId: "0x1", className: "java.lang.String" }],
         referrersIn: [{ objectId: "0x2", className: "com.example.Owner" }],
         dominatorParent: { objectId: "0x3", className: "com.example.Root" },
+        dominatorChildrenTotal: 1,
         dominatorChildren: [{ objectId: "0x4", className: "com.example.Leaf" }],
       },
     });
@@ -613,7 +614,7 @@ describe("heap explorer query client", () => {
         references_out: [],
         referrers_in: [],
         dominator_parent: null,
-        dominator_children: [],
+        dominator_children_total: 0, dominator_children: [],
       }),
     });
 
@@ -628,6 +629,7 @@ describe("heap explorer query client", () => {
         referencesOut: [],
         referrersIn: [],
         dominatorParent: undefined,
+        dominatorChildrenTotal: 0,
         dominatorChildren: [],
       },
     });
@@ -647,7 +649,7 @@ describe("heap explorer query client", () => {
           references_out: [],
           referrers_in: [],
           dominator_parent: null,
-          dominator_children: [],
+          dominator_children_total: 0, dominator_children: [],
         };
       },
     });
@@ -666,6 +668,7 @@ describe("heap explorer query client", () => {
         referencesOut: [],
         referrersIn: [],
         dominatorParent: undefined,
+        dominatorChildrenTotal: 0,
         dominatorChildren: [],
       },
     });

@@ -171,7 +171,7 @@ describe("loadAnalysisArtifactFromText", () => {
             retained_size_bytes: 1024,
             shallow_size_bytes: 64,
             suspect_score: 0.98,
-            instances: 4,
+            retained_objects: 4,
             description: "Cache retains request objects",
           },
         ],

@@ -1,4 +1,5 @@
 use byteorder::{BigEndian, WriteBytesExt};
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     build_dominator_tree,
     hprof::{
@@ -7,8 +8,9 @@ use mnemosyne_core::{
     },
     parse_hprof_with_options,
     query::{
-        execute_query, execute_query_statement, parse_query, parse_query_statement, CellValue,
-        QueryError, QueryStatement,
+        answer_query, execute_query, execute_query_building, execute_query_capped,
+        execute_query_statement, parse_query, parse_query_statement, Answer, CellValue, QueryError,
+        QueryStatement,
     },
     ParseOptions,
 };
@@ -18,6 +20,8 @@ const TAG_LOAD_CLASS: u8 = 0x02;
 const TAG_HEAP_DUMP: u8 = 0x0C;
 const SUB_ROOT_JAVA_FRAME: u8 = 0x03;
 const SUB_CLASS_DUMP: u8 = 0x20;
+const SUB_OBJ_ARRAY_DUMP: u8 = 0x22;
+const SUB_PRIM_ARRAY_DUMP: u8 = 0x23;
 const SUB_INSTANCE_DUMP: u8 = 0x21;
 const TYPE_OBJECT: u8 = 2;
 
@@ -49,18 +53,15 @@ fn add_class(
     name: &str,
     fields: Vec<FieldDescriptor>,
 ) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id,
-            class_loader_id: 0,
-            instance_size: 0,
-            name: Some(name.into()),
-            instance_fields: fields,
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id,
+        class_loader_id: 0,
+        instance_size: 0,
+        name: Some(name.into()),
+        instance_fields: fields,
+        static_references: Vec::new(),
+    });
 }
 
 fn add_string_object(
@@ -69,33 +70,27 @@ fn add_string_object(
     array_id: ObjectId,
     value: &str,
 ) {
-    graph.objects.insert(
-        array_id,
-        HeapObject {
-            id: array_id,
-            class_id: 0,
-            shallow_size: value.len() as u32,
-            references: Vec::new(),
-            field_data: value.as_bytes().to_vec(),
-            kind: ObjectKind::PrimitiveArray {
-                element_type: field_types::BYTE,
-                length: value.len() as u32,
-            },
+    graph.insert_object(HeapObject {
+        id: array_id,
+        class_id: 0,
+        shallow_size: value.len() as u64,
+        references: Vec::new(),
+        field_data: value.as_bytes().to_vec(),
+        kind: ObjectKind::PrimitiveArray {
+            element_type: field_types::BYTE,
+            length: value.len() as u32,
         },
-    );
+    });
 
-    graph.objects.insert(
-        string_id,
-        HeapObject {
-            id: string_id,
-            class_id: 2,
-            shallow_size: 24,
-            references: vec![array_id],
-            field_data: string_field_bytes(array_id, 0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: string_id,
+        class_id: 2,
+        shallow_size: 24,
+        references: vec![array_id],
+        field_data: string_field_bytes(array_id, 0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: string_id,
         root_type: GcRootType::StickyClass,
     });
@@ -110,18 +105,15 @@ fn add_user_object(graph: &mut ObjectGraph, user_id: ObjectId, name_id: ObjectId
         vec![name_id]
     };
 
-    graph.objects.insert(
-        user_id,
-        HeapObject {
-            id: user_id,
-            class_id: 3,
-            shallow_size: 32,
-            references,
-            field_data,
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: user_id,
+        class_id: 3,
+        shallow_size: 32,
+        references,
+        field_data,
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: user_id,
         root_type: GcRootType::StickyClass,
     });
@@ -197,35 +189,29 @@ fn node_projection_field_bytes(
 }
 
 fn add_projection_parent(graph: &mut ObjectGraph, object_id: ObjectId, class_id: ObjectId) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
 }
 
-fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u32) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id: 6,
-            shallow_size,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+fn add_projection_payload(graph: &mut ObjectGraph, object_id: ObjectId, shallow_size: u64) {
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id: 6,
+        shallow_size,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_projection_node(
@@ -245,18 +231,15 @@ fn add_projection_node(
         references.push(payload_id);
     }
 
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 32,
-            references,
-            field_data: node_projection_field_bytes(parent_id, depth, count, payload_id),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 32,
+        references,
+        field_data: node_projection_field_bytes(parent_id, depth, count, payload_id),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -365,51 +348,42 @@ fn build_multi_hop_objects_graph() -> ObjectGraph {
     );
     add_class(&mut graph, 6, 1, "com.example.Payload", Vec::new());
 
-    graph.objects.insert(
-        0x2100,
-        HeapObject {
-            id: 0x2100,
-            class_id: 2,
-            shallow_size: 16,
-            references: vec![0x7000],
-            field_data: object_ref_bytes(0x7000),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x2100,
+        class_id: 2,
+        shallow_size: 16,
+        references: vec![0x7000],
+        field_data: object_ref_bytes(0x7000),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x2100,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        0x2300,
-        HeapObject {
-            id: 0x2300,
-            class_id: 2,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: object_ref_bytes(0),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x2300,
+        class_id: 2,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: object_ref_bytes(0),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x2300,
         root_type: GcRootType::StickyClass,
     });
 
     add_projection_payload(&mut graph, 0x6100, 64);
 
-    graph.objects.insert(
-        0x7000,
-        HeapObject {
-            id: 0x7000,
-            class_id: 7,
-            shallow_size: 16,
-            references: vec![0x6100],
-            field_data: object_ref_bytes(0x6100),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 0x7000,
+        class_id: 7,
+        shallow_size: 16,
+        references: vec![0x6100],
+        field_data: object_ref_bytes(0x6100),
+        kind: ObjectKind::Instance,
+    });
 
     add_projection_node(&mut graph, 0x4100, 4, 0x2100, 4, 1, 0x6100);
     add_projection_node(&mut graph, 0x4300, 4, 0x2300, 8, 3, 0);
@@ -418,17 +392,14 @@ fn build_multi_hop_objects_graph() -> ObjectGraph {
 }
 
 fn add_owner_object(graph: &mut ObjectGraph, object_id: ObjectId, class_id: ObjectId) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_gc_root_target(
@@ -437,17 +408,14 @@ fn add_gc_root_target(
     class_id: ObjectId,
     owner_id: ObjectId,
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 32,
-            references: vec![owner_id],
-            field_data: object_ref_bytes(owner_id),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 32,
+        references: vec![owner_id],
+        field_data: object_ref_bytes(owner_id),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn build_gc_root_path_query_graph() -> ObjectGraph {
@@ -475,34 +443,28 @@ fn build_gc_root_path_query_graph() -> ObjectGraph {
     add_class(&mut graph, 5, 1, "com.example.Owner", Vec::new());
     add_class(&mut graph, 6, 1, "com.example.OtherOwner", Vec::new());
 
-    graph.objects.insert(
-        0x7100,
-        HeapObject {
-            id: 0x7100,
-            class_id: 2,
-            shallow_size: 24,
-            references: vec![0x7200],
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.objects.insert(
-        0x7200,
-        HeapObject {
-            id: 0x7200,
-            class_id: 3,
-            shallow_size: 24,
-            references: vec![0x7300],
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: 0x7100,
+        class_id: 2,
+        shallow_size: 24,
+        references: vec![0x7200],
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_object(HeapObject {
+        id: 0x7200,
+        class_id: 3,
+        shallow_size: 24,
+        references: vec![0x7300],
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
     add_owner_object(&mut graph, 0x7400, 5);
     add_owner_object(&mut graph, 0x7401, 6);
     add_gc_root_target(&mut graph, 0x7300, 4, 0x7400);
     add_gc_root_target(&mut graph, 0x7301, 4, 0x7401);
 
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id: 0x7100,
         root_type: GcRootType::JniGlobal,
     });
@@ -510,6 +472,8 @@ fn build_gc_root_path_query_graph() -> ObjectGraph {
     graph
 }
 
+// java/lang/Object is 8 bytes off the others: the parser reads the usual 8-byte
+// alignment from the addresses, as for a real dump.
 fn build_graph_fixture() -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"JAVA PROFILE 1.0.2\0");
@@ -533,7 +497,7 @@ fn build_graph_fixture() -> Vec<u8> {
 
     let mut load_class = Vec::new();
     load_class.write_u32::<BigEndian>(1).unwrap();
-    load_class.write_u32::<BigEndian>(0x100).unwrap();
+    load_class.write_u32::<BigEndian>(0x108).unwrap();
     load_class.write_u32::<BigEndian>(0).unwrap();
     load_class.write_u32::<BigEndian>(1).unwrap();
     write_record(&mut bytes, TAG_LOAD_CLASS, &load_class);
@@ -547,7 +511,7 @@ fn build_graph_fixture() -> Vec<u8> {
 
     let mut heap = Vec::new();
     heap.write_u8(SUB_CLASS_DUMP).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
     for _ in 0..5 {
@@ -561,7 +525,7 @@ fn build_graph_fixture() -> Vec<u8> {
     heap.write_u8(SUB_CLASS_DUMP).unwrap();
     heap.write_u32::<BigEndian>(0x200).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     for _ in 0..5 {
         heap.write_u32::<BigEndian>(0).unwrap();
     }
@@ -587,7 +551,7 @@ fn build_graph_fixture() -> Vec<u8> {
     heap.write_u8(SUB_INSTANCE_DUMP).unwrap();
     heap.write_u32::<BigEndian>(0x2000).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
-    heap.write_u32::<BigEndian>(0x100).unwrap();
+    heap.write_u32::<BigEndian>(0x108).unwrap();
     heap.write_u32::<BigEndian>(0).unwrap();
 
     write_record(&mut bytes, TAG_HEAP_DUMP, &heap);
@@ -692,13 +656,29 @@ fn build_retained_size_fixture() -> Vec<u8> {
         heap.write_u32::<BigEndian>(entry_id).unwrap();
     }
 
-    for (object_id, class_id) in [(0x3000_u32, 0x300_u32), (0x4000, 0x400), (0x5000, 0x500)] {
-        heap.write_u8(SUB_INSTANCE_DUMP).unwrap();
+    // The payloads are arrays of 125, 250 and 500 references (4 bytes each).
+    for (object_id, class_id, length) in [
+        (0x3000_u32, 0x300_u32, 125_u32),
+        (0x4000, 0x400, 250),
+        (0x5000, 0x500, 500),
+    ] {
+        heap.write_u8(SUB_OBJ_ARRAY_DUMP).unwrap();
         heap.write_u32::<BigEndian>(object_id).unwrap();
         heap.write_u32::<BigEndian>(0).unwrap();
+        heap.write_u32::<BigEndian>(length).unwrap();
         heap.write_u32::<BigEndian>(class_id).unwrap();
-        heap.write_u32::<BigEndian>(0).unwrap();
+        for _ in 0..length {
+            heap.write_u32::<BigEndian>(0).unwrap();
+        }
     }
+
+    // Unreachable, 8 bytes past another object: the parser reads the alignment
+    // from the addresses, as for a real dump.
+    heap.write_u8(SUB_PRIM_ARRAY_DUMP).unwrap();
+    heap.write_u32::<BigEndian>(0x1008).unwrap();
+    heap.write_u32::<BigEndian>(0).unwrap();
+    heap.write_u32::<BigEndian>(0).unwrap();
+    heap.write_u8(field_types::BYTE).unwrap();
 
     write_record(&mut bytes, TAG_HEAP_DUMP, &heap);
     bytes
@@ -706,13 +686,8 @@ fn build_retained_size_fixture() -> Vec<u8> {
 
 #[test]
 fn where_retained_size_in_overview_mode_returns_unavailable_error() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000"#)
             .expect("query should parse");
@@ -729,13 +704,8 @@ fn where_retained_size_in_overview_mode_returns_unavailable_error() {
 
 #[test]
 fn where_retained_size_gt_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000"#)
@@ -752,13 +722,8 @@ fn where_retained_size_gt_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_lt_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize < 1000"#)
@@ -775,16 +740,11 @@ fn where_retained_size_lt_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_eq_threshold_filters_correctly() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize = 1004"#)
+        parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize = 1032"#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -795,13 +755,8 @@ fn where_retained_size_eq_threshold_filters_correctly() {
 
 #[test]
 fn where_retained_size_no_match_returns_empty_result() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 3000"#)
@@ -815,13 +770,8 @@ fn where_retained_size_no_match_returns_empty_result() {
 
 #[test]
 fn select_retained_size_projects_into_result_column() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId, @retainedSize FROM "com.example.BigCache""#)
         .expect("query should parse");
@@ -832,23 +782,18 @@ fn select_retained_size_projects_into_result_column() {
     assert_eq!(
         result.rows,
         vec![
-            vec![CellValue::Id(0x1000), CellValue::Int(504)],
-            vec![CellValue::Id(0x1100), CellValue::Int(1004)],
-            vec![CellValue::Id(0x1200), CellValue::Int(2004)],
-            vec![CellValue::Id(0x1300), CellValue::Int(4)],
+            vec![CellValue::Id(0x1000), CellValue::Int(528)],
+            vec![CellValue::Id(0x1100), CellValue::Int(1032)],
+            vec![CellValue::Id(0x1200), CellValue::Int(2032)],
+            vec![CellValue::Id(0x1300), CellValue::Int(16)],
         ]
     );
 }
 
 #[test]
 fn select_retained_size_in_overview_mode_returns_unavailable_error() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let query = parse_query(r#"SELECT @retainedSize FROM "com.example.BigCache""#)
         .expect("query should parse");
 
@@ -864,13 +809,8 @@ fn select_retained_size_in_overview_mode_returns_unavailable_error() {
 
 #[test]
 fn where_retained_size_combined_with_instanceof_works() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000 AND entries INSTANCEOF "java.lang.Object""#,
@@ -888,13 +828,8 @@ fn where_retained_size_combined_with_instanceof_works() {
 
 #[test]
 fn where_retained_size_combined_with_class_field_eq_works() {
-    let graph = parse_hprof_with_options(
-        &build_retained_size_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_retained_size_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1000 AND entries = 16384"#,
@@ -909,13 +844,8 @@ fn where_retained_size_combined_with_class_field_eq_works() {
 
 #[test]
 fn execute_query_returns_builtin_fields_for_matching_objects() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId, @className, @shallowSize, @retainedSize FROM "com.example.BigCache" WHERE @retainedSize > 1"#,
@@ -936,21 +866,16 @@ fn execute_query_returns_builtin_fields_for_matching_objects() {
         vec![
             CellValue::Id(0x1000),
             CellValue::Str("com.example.BigCache".into()),
-            CellValue::Int(4),
-            CellValue::Int(4),
+            CellValue::Int(16),
+            CellValue::Int(24),
         ]
     );
 }
 
 #[test]
 fn execute_query_applies_limit_after_matching() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId FROM "java.lang.Object" LIMIT 1"#)
         .expect("query should parse");
@@ -963,13 +888,8 @@ fn execute_query_applies_limit_after_matching() {
 
 #[test]
 fn execute_query_matches_from_instanceof_across_superclasses() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(r#"SELECT @objectId FROM INSTANCEOF "java.lang.Object""#)
         .expect("query should parse");
@@ -986,13 +906,8 @@ fn execute_query_matches_from_instanceof_across_superclasses() {
 
 #[test]
 fn execute_query_projects_and_filters_instance_fields() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId, entries FROM "com.example.BigCache" WHERE entries = 8192"#,
@@ -1011,13 +926,8 @@ fn execute_query_projects_and_filters_instance_fields() {
 
 #[test]
 fn execute_query_supports_instanceof_filters_on_instance_fields() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
         r#"SELECT @objectId FROM "com.example.BigCache" WHERE entries INSTANCEOF "java.lang.Object""#,
@@ -1077,6 +987,69 @@ fn objects_projection_omits_rows_with_unresolved_target() {
 
     assert_eq!(result.total_matched, 0);
     assert!(result.rows.is_empty());
+}
+
+#[test]
+fn capped_query_makes_the_first_rows_and_counts_them_all() {
+    let graph = build_objects_projection_graph();
+    let dominator = build_dominator_tree(&graph);
+    for text in [
+        r#"SELECT @objectId FROM "com.example.Node""#,
+        r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
+        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
+        r#"SELECT @objectId FROM "com.example.Node" LIMIT 2"#,
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let whole = execute_query(&query, &graph, Some(&dominator)).expect("whole result");
+        assert!(whole.rows.len() > 1, "{text}");
+
+        let capped =
+            execute_query_capped(&query, &graph, Some(&dominator), 1).expect("capped result");
+
+        assert_eq!(capped.rows, whole.rows[..1], "{text}");
+        assert_eq!(capped.total_matched, whole.total_matched, "{text}");
+        assert!(capped.truncated, "{text}");
+        assert_eq!(
+            execute_query_capped(&query, &graph, Some(&dominator), whole.rows.len()).unwrap(),
+            whole,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn query_builds_the_dominator_tree_only_if_it_reads_it() {
+    let graph = build_objects_projection_graph();
+    let dominator = build_dominator_tree(&graph);
+    for (text, reads_it) in [
+        (r#"SELECT @objectId FROM "com.example.Node""#, false),
+        (r#"SELECT OBJECTS n.parent FROM "com.example.Node""#, false),
+        (r#"SELECT @retainedSize FROM "com.example.Node""#, true),
+        (
+            r#"SELECT @objectId FROM "com.example.Node" WHERE @retainedSize > 0"#,
+            true,
+        ),
+        (
+            r#"SELECT @objectId FROM OBJECTS (SELECT * FROM "com.example.Node" WHERE @retainedSize > 0)"#,
+            true,
+        ),
+        (r#"SELECT @objectId FROM dominators(1)"#, true),
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let mut built = false;
+
+        let result: Result<_, QueryError> = execute_query_building(&query, &graph, 100, || {
+            built = true;
+            Ok(build_dominator_tree(&graph))
+        });
+
+        assert_eq!(built, reads_it, "{text}");
+        assert_eq!(
+            result,
+            execute_query_capped(&query, &graph, Some(&dominator), 100),
+            "{text}"
+        );
+    }
 }
 
 // MAT SELECT Clause without DISTINCT OBJECTS retains duplicate targets
@@ -1352,9 +1325,10 @@ fn objects_projection_preserves_single_hop_self_reference() {
 
     // Node.parent -> self is a valid single-hop self-reference projection.
     let node_id = 0x4100u64;
-    let node = graph.objects.get_mut(&node_id).expect("node fixture");
-    node.field_data = node_projection_field_bytes(node_id, 4, 1, 0x6100);
-    node.references = vec![node_id, 0x6100];
+    graph.change_object(node_id, |node| {
+        node.field_data = node_projection_field_bytes(node_id, 4, 1, 0x6100);
+        node.references = vec![node_id, 0x6100];
+    });
 
     let query =
         parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE @objectId = 16640"#)
@@ -1377,16 +1351,10 @@ fn objects_projection_omits_rows_when_multi_hop_cycle_blocks_further_hops() {
     let dominator = build_dominator_tree(&graph);
 
     // ParentNode.link -> self: hop2 revisits before the final hop, so omit.
-    graph
-        .objects
-        .get_mut(&0x2100)
-        .expect("parent fixture")
-        .field_data = object_ref_bytes(0x2100);
-    graph
-        .objects
-        .get_mut(&0x2100)
-        .expect("parent fixture")
-        .references = vec![0x2100];
+    graph.change_object(0x2100, |parent| {
+        parent.field_data = object_ref_bytes(0x2100);
+        parent.references = vec![0x2100];
+    });
 
     let query = parse_query(
         r#"SELECT OBJECTS n.parent.link.target FROM "com.example.Node" WHERE count = 1"#,
@@ -1865,13 +1833,8 @@ fn contains_combined_with_field_equality_works() {
 
 #[test]
 fn field_ne_null_matches_non_null_object_ref() {
-    let graph = parse_hprof_with_options(
-        &build_graph_fixture(),
-        ParseOptions {
-            retain_field_data: true,
-        },
-    )
-    .expect("fixture should parse");
+    let graph = parse_hprof_with_options(&build_graph_fixture(), ParseOptions::default())
+        .expect("fixture should parse");
     let dominator = build_dominator_tree(&graph);
     let query =
         parse_query(r#"SELECT @objectId FROM "com.example.BigCache" WHERE entries != null"#)
@@ -2132,19 +2095,16 @@ fn add_traversal_node(
     references: Vec<ObjectId>,
     is_gc_root: bool,
 ) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references,
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references,
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
     if is_gc_root {
-        graph.gc_roots.push(GcRoot {
+        graph.insert_gc_root(GcRoot {
             object_id,
             root_type: GcRootType::StickyClass,
         });
@@ -2191,8 +2151,9 @@ fn outbounds_matches_direct_get_references_call() {
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
     let mut expected: Vec<CellValue> = graph
-        .get_references(1)
-        .into_iter()
+        .object(1)
+        .expect("object 1")
+        .references()
         .map(CellValue::Id)
         .collect();
     expected.sort_by_key(|cell| match cell {
@@ -2205,24 +2166,14 @@ fn outbounds_matches_direct_get_references_call() {
 }
 
 #[test]
-fn inbounds_matches_direct_get_referrers_call() {
+fn inbounds_lists_each_referrer_once() {
     let graph = build_outbounds_inbounds_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query("SELECT @objectId FROM inbounds(3)").expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
-    let mut expected: Vec<CellValue> = graph
-        .get_referrers(3)
-        .into_iter()
-        .map(CellValue::Id)
-        .collect();
-    expected.sort_by_key(|cell| match cell {
-        CellValue::Id(id) => *id,
-        _ => unreachable!(),
-    });
     let actual: Vec<CellValue> = result.rows.into_iter().map(|row| row[0].clone()).collect();
-    assert_eq!(actual, expected);
     assert_eq!(actual, vec![CellValue::Id(1), CellValue::Id(4)]);
 }
 
@@ -2662,7 +2613,7 @@ fn union_right_side_limit_bounds_its_own_contribution_before_merge() {
 // M22 Slice 22.B: bounded multi-class `FROM`.
 //
 // MAT refs: FROM Clause multi-class addresses/ids + BNF FromItem list
-// (see docs/design/milestone-22-bounded-mat-oql-polish.md and corpus
+// (see docs/archive/design/milestone-22-bounded-mat-oql-polish.md and corpus
 // `multi-class-from-two-literals`). List-size reject / LIMIT truncation are
 // NON-EQUIVALENCY Mnemosyne bounds (`limit-budget-exhaustion`).
 
@@ -2701,34 +2652,28 @@ fn build_multi_class_from_graph() -> ObjectGraph {
     add_user_object(&mut graph, 0x3000, 0, 1);
     add_user_object(&mut graph, 0x3001, 0, 2);
 
-    graph.objects.insert(
-        0x3100,
-        HeapObject {
-            id: 0x3100,
-            class_id: 4,
-            shallow_size: 24,
-            references: Vec::new(),
-            field_data: int_field_bytes(9),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x3100,
+        class_id: 4,
+        shallow_size: 24,
+        references: Vec::new(),
+        field_data: int_field_bytes(9),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x3100,
         root_type: GcRootType::StickyClass,
     });
 
-    graph.objects.insert(
-        0x3200,
-        HeapObject {
-            id: 0x3200,
-            class_id: 5,
-            shallow_size: 16,
-            references: Vec::new(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
-    graph.gc_roots.push(GcRoot {
+    graph.insert_object(HeapObject {
+        id: 0x3200,
+        class_id: 5,
+        shallow_size: 16,
+        references: Vec::new(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
+    graph.insert_gc_root(GcRoot {
         object_id: 0x3200,
         root_type: GcRootType::StickyClass,
     });
@@ -2849,4 +2794,46 @@ fn multi_class_from_rejects_programmatic_list_over_limit() {
             .contains("multi-class FROM list exceeds limit"),
         "unexpected error: {error}"
     );
+}
+
+/// Enough objects that the rows are written in several batches by several
+/// threads: they come out as the whole result has them.
+#[test]
+fn rows_written_as_they_are_made_match_the_whole_result() {
+    let mut graph = ObjectGraph::new(8);
+    add_class(&mut graph, 1, 0, "com.example.Item", Vec::new());
+    let count = 16 * 1024 * (std::thread::available_parallelism().unwrap().get() + 2) + 7;
+    for at in 0..count as u64 {
+        graph.insert_object(HeapObject {
+            id: 0x1000 + at * 8,
+            class_id: 1,
+            shallow_size: at % 100,
+            references: Vec::new(),
+            field_data: Vec::new(),
+            kind: ObjectKind::Instance,
+        });
+    }
+    for text in [
+        r#"SELECT @objectId, @className, @shallowSize FROM "com.example.Item""#,
+        r#"SELECT * FROM "com.example.Item" LIMIT 40000"#,
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let whole = execute_query(&query, &graph, None).expect("query should execute");
+
+        let Answer::Rows(rows) = answer_query(&query, &graph, None, false).expect("should answer")
+        else {
+            panic!("rows expected");
+        };
+        let mut written = Vec::new();
+        rows.write(&mut written, |row, out| {
+            out.extend_from_slice(format!("{row:?}\n").as_bytes())
+        })
+        .expect("writing to a vector");
+
+        let expected: String = whole.rows.iter().map(|row| format!("{row:?}\n")).collect();
+        assert_eq!(rows.count(), whole.total_matched);
+        assert_eq!(rows.truncated, whole.truncated);
+        assert_eq!(rows.columns, whole.columns);
+        assert_eq!(String::from_utf8(written).unwrap(), expected);
+    }
 }

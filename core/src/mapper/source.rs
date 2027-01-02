@@ -64,14 +64,6 @@ pub fn map_to_code(request: &MapToCodeRequest) -> CoreResult<SourceMapResult> {
         }
     }
 
-    if locations.is_empty() {
-        locations.push(fallback_location(
-            &root,
-            class_hint.as_deref(),
-            &request.leak_id,
-        ));
-    }
-
     Ok(SourceMapResult {
         leak_id: request.leak_id.clone(),
         locations,
@@ -79,9 +71,9 @@ pub fn map_to_code(request: &MapToCodeRequest) -> CoreResult<SourceMapResult> {
 }
 
 fn candidate_files(project_root: &Path, class_hint: Option<&str>) -> Vec<PathBuf> {
-    let class_path = class_hint
-        .map(|class| class.replace('.', "/"))
-        .unwrap_or_else(|| "com/example/LeakHotspot".into());
+    let Some(class_path) = class_hint.map(|class| class.replace('.', "/")) else {
+        return Vec::new();
+    };
 
     let mut candidates = Vec::new();
     let bases = [
@@ -179,20 +171,6 @@ fn find_symbol(contents: &str, hint: Option<&str>) -> (u32, String) {
     (1, contents.lines().next().unwrap_or("").trim().to_string())
 }
 
-fn fallback_location(project_root: &Path, class_hint: Option<&str>, leak_id: &str) -> CodeLocation {
-    let pseudo_file = project_root
-        .join(".mnemosyne")
-        .join("unmapped")
-        .join(format!("{}.txt", leak_id.replace(':', "_")));
-    CodeLocation {
-        file: pseudo_file,
-        line: 1,
-        symbol: class_hint.unwrap_or(leak_id).to_string(),
-        code_snippet: "No matching source file found. Provide --class to improve results.".into(),
-        git: None,
-    }
-}
-
 fn git_metadata(project_root: &Path, file: &Path) -> Option<GitMetadata> {
     let relative = file.strip_prefix(project_root).unwrap_or(file);
     let root = project_root.to_path_buf();
@@ -268,5 +246,18 @@ mod tests {
         let location = &response.locations[0];
         assert_eq!(location.file, file_path);
         assert!(location.code_snippet.contains("MemoryKeeper"));
+    }
+
+    #[test]
+    fn no_source_file_gives_no_location() {
+        let dir = tempdir().unwrap();
+        let response = map_to_code(&MapToCodeRequest {
+            leak_id: "x".into(),
+            class_name: Some("com.example.Foo".into()),
+            project_root: dir.path().to_path_buf(),
+            include_git_info: false,
+        })
+        .unwrap();
+        assert!(response.locations.is_empty());
     }
 }

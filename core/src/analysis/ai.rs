@@ -1,4 +1,5 @@
 use super::engine::LeakInsight;
+use crate::report::{format_size, in_unit};
 use crate::{
     config::{AiConfig, AiMode, AiTaskDefinition, AiTaskKind},
     hprof::HeapSummary,
@@ -21,11 +22,29 @@ fn escape_toon_value(input: &str) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiInsights {
-    pub model: String,
+    /// The model that wrote the text. `None` when built-in rules wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub summary: String,
     pub recommendations: Vec<String>,
-    pub confidence: f32,
+    /// What the model says about its own answer, from 0 to 1. `None` when it
+    /// did not say, and for built-in rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
     pub wire: AiWireExchange,
+}
+
+impl AiInsights {
+    /// Who wrote the text, for reports.
+    pub fn source_label(&self) -> String {
+        match (&self.model, self.confidence) {
+            (None, _) => "built-in rules (no model)".into(),
+            (Some(model), None) => format!("model {model}"),
+            (Some(model), Some(confidence)) => {
+                format!("model {model}, confidence {:.0}%", confidence * 100.0)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,7 +110,7 @@ pub fn generate_ai_insights(
     config: &AiConfig,
 ) -> CoreResult<AiInsights> {
     match config.mode {
-        AiMode::Stub => Ok(generate_stub_ai_insights(summary, leaks, config)),
+        AiMode::Stub => Ok(generate_stub_ai_insights(summary, leaks)),
         AiMode::Rules => Ok(generate_rule_based_ai_insights(summary, leaks, config)),
         AiMode::Provider => generate_provider_ai_insights(summary, leaks, config),
     }
@@ -281,11 +300,7 @@ fn redact_toon_key(prompt: &str, key: &str, replacement: &str) -> String {
         .join("\n")
 }
 
-fn generate_stub_ai_insights(
-    summary: &HeapSummary,
-    leaks: &[LeakInsight],
-    config: &AiConfig,
-) -> AiInsights {
+fn generate_stub_ai_insights(summary: &HeapSummary, leaks: &[LeakInsight]) -> AiInsights {
     let top = leaks
         .iter()
         .max_by_key(|leak| leak.retained_size_bytes)
@@ -293,11 +308,11 @@ fn generate_stub_ai_insights(
 
     let summary_text = match &top {
         Some(leak) => format!(
-            "{class} is retaining ~{size:.2} MB via {instances} instances; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size} in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
-            size = bytes_to_mb(leak.retained_size_bytes),
-            instances = leak.instances,
-            percent = retained_percent(leak.retained_size_bytes, summary.total_size_bytes),
+            size = format_size(leak.retained_size_bytes),
+            retained_objects = leak.retained_objects_text(),
+            percent = retained_percent(leak.retained_size_bytes, summary.total_size_bytes.unwrap_or_default()),
         ),
         None => format!(
             "Heap `{}` looks healthy; continue monitoring but no blockers were detected.",
@@ -322,17 +337,15 @@ fn generate_stub_ai_insights(
         recs.push("Capture a heap dump under load to validate steady-state behavior.".into());
     }
 
-    let confidence = (0.55 + leaks.len() as f32 * 0.05 - config.temperature * 0.1).clamp(0.3, 0.92);
-
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text,
         recommendations: recs,
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt: build_toon_prompt(summary, leaks),
-            response: build_toon_response(summary, &top, confidence, config),
+            response: build_toon_response(summary, &top),
         },
     }
 }
@@ -350,12 +363,10 @@ fn generate_rule_based_ai_insights(
         summary,
         leaks,
         top_leak: top.clone(),
-        config,
     };
 
     let mut summary_text = String::new();
     let mut recommendations = Vec::new();
-    let mut confidence = (0.52 - config.temperature * 0.08).clamp(0.3, 0.9);
 
     for task in &config.tasks {
         if !task.enabled {
@@ -368,8 +379,12 @@ fn generate_rule_based_ai_insights(
                 summary_text = fragment;
             }
         }
-        recommendations.extend(output.recommendations);
-        confidence = (confidence + output.confidence_delta).clamp(0.3, 0.92);
+        for recommendation in output.recommendations {
+            // Two tasks can give the same advice.
+            if !recommendations.contains(&recommendation) {
+                recommendations.push(recommendation);
+            }
+        }
     }
 
     if summary_text.is_empty() {
@@ -381,14 +396,14 @@ fn generate_rule_based_ai_insights(
     }
 
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text,
         recommendations,
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt: build_toon_prompt(summary, leaks),
-            response: build_toon_response(summary, &top, confidence, config),
+            response: build_toon_response(summary, &top),
         },
     }
 }
@@ -415,11 +430,11 @@ fn generate_rule_based_chat_insights(
         .max_by_key(|leak| leak.retained_size_bytes);
     let summary_text = match top {
         Some(leak) => format!(
-            "Answering question '{}': {} retains ~{:.2} MB via {} instances and should be investigated first.",
+            "Answering question '{}': {} retains ~{} in {} objects and should be investigated first.",
             question,
             leak.class_name,
-            bytes_to_mb(leak.retained_size_bytes),
-            leak.instances,
+            format_size(leak.retained_size_bytes),
+            leak.retained_objects_text(),
         ),
         None => format!(
             "Answering question '{}': Heap '{}' currently looks healthy based on the analyzed summary.",
@@ -434,17 +449,15 @@ fn generate_rule_based_chat_insights(
     } else {
         vec!["Capture another heap under load to confirm the healthy-heap baseline.".into()]
     };
-    let confidence = 0.68;
-
     AiInsights {
-        model: config.model.clone(),
+        model: None,
         summary: summary_text.clone(),
         recommendations: recommendations.clone(),
-        confidence,
+        confidence: None,
         wire: AiWireExchange {
             format: AiWireFormat::Toon,
             prompt,
-            response: build_chat_toon_response(&summary_text, &recommendations, confidence, config),
+            response: build_chat_toon_response(&summary_text, &recommendations),
         },
     }
 }
@@ -457,34 +470,18 @@ fn generate_stub_chat_insights(
     focus_leak_id: Option<&str>,
     config: &AiConfig,
 ) -> AiInsights {
-    let mut ai =
-        generate_rule_based_chat_insights(summary, leaks, question, history, focus_leak_id, config);
-    ai.confidence = 0.55;
-    let leak_context = focus_leaks(leaks, focus_leak_id);
-    ai.wire.prompt = build_chat_toon_prompt(
-        summary,
-        &leak_context,
-        question,
-        history,
-        focus_leak_id,
-        config,
-    );
-    ai.wire.response =
-        build_chat_toon_response(&ai.summary, &ai.recommendations, ai.confidence, config);
-    ai
+    generate_rule_based_chat_insights(summary, leaks, question, history, focus_leak_id, config)
 }
 
 struct AiTaskContext<'a> {
     summary: &'a HeapSummary,
     leaks: &'a [LeakInsight],
     top_leak: Option<LeakInsight>,
-    config: &'a AiConfig,
 }
 
 struct AiTaskOutput {
     summary_fragment: Option<String>,
     recommendations: Vec<String>,
-    confidence_delta: f32,
 }
 
 fn run_rule_task(task: &AiTaskDefinition, context: &AiTaskContext<'_>) -> AiTaskOutput {
@@ -500,20 +497,18 @@ fn run_top_leak_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations: Vec::new(),
-            confidence_delta: 0.0,
         };
     };
 
     AiTaskOutput {
         summary_fragment: Some(format!(
-            "{class} is retaining ~{size:.2} MB via {instances} instances; prioritize freeing it to reclaim {percent:.1}% of the heap.",
+            "{class} is retaining ~{size} in {retained_objects} objects; prioritize freeing it to reclaim {percent:.1}% of the heap.",
             class = leak.class_name,
-            size = bytes_to_mb(leak.retained_size_bytes),
-            instances = leak.instances,
-            percent = retained_percent(leak.retained_size_bytes, context.summary.total_size_bytes),
+            size = format_size(leak.retained_size_bytes),
+            retained_objects = leak.retained_objects_text(),
+            percent = retained_percent(leak.retained_size_bytes, context.summary.total_size_bytes.unwrap_or_default()),
         )),
         recommendations: Vec::new(),
-        confidence_delta: 0.12,
     }
 }
 
@@ -522,7 +517,6 @@ fn run_healthy_heap_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations: Vec::new(),
-            confidence_delta: 0.0,
         };
     }
 
@@ -534,7 +528,6 @@ fn run_healthy_heap_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         recommendations: vec![
             "Capture a heap dump under load to validate steady-state behavior.".into(),
         ],
-        confidence_delta: 0.05,
     }
 }
 
@@ -558,7 +551,6 @@ fn run_remediation_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         return AiTaskOutput {
             summary_fragment: None,
             recommendations,
-            confidence_delta: 0.08,
         };
     }
 
@@ -567,7 +559,6 @@ fn run_remediation_task(context: &AiTaskContext<'_>) -> AiTaskOutput {
         recommendations: vec![
             "Capture a heap dump under load to validate steady-state behavior.".into(),
         ],
-        confidence_delta: 0.03,
     }
 }
 
@@ -588,10 +579,7 @@ fn default_rule_summary(context: &AiTaskContext<'_>) -> String {
 
 fn default_rule_recommendation(context: &AiTaskContext<'_>) -> String {
     if context.top_leak.is_some() {
-        format!(
-            "Review the enabled AI task set for model `{}` to include a remediation-oriented rule.",
-            context.config.model
-        )
+        "Review the enabled AI task set to include a remediation-oriented rule.".into()
     } else {
         "Capture another heap sample under representative load before changing the AI task set."
             .into()
@@ -610,8 +598,8 @@ fn build_provider_toon_prompt(
             model: &config.model,
             provider: &config.provider.to_string(),
             heap_path: &summary.heap_path,
-            total_bytes: summary.total_size_bytes,
-            total_objects: summary.total_objects,
+            total_bytes: summary.used_heap_bytes_label(),
+            total_objects: summary.object_count_label(),
             leak_sampled: leaks.len(),
         },
     )?;
@@ -645,8 +633,8 @@ fn build_provider_chat_toon_prompt(
             model: &config.model,
             provider: &config.provider.to_string(),
             heap_path: &summary.heap_path,
-            total_bytes: summary.total_size_bytes,
-            total_objects: summary.total_objects,
+            total_bytes: summary.used_heap_bytes_label(),
+            total_objects: summary.object_count_label(),
             leak_sampled: leak_context.len(),
         },
     )?;
@@ -667,8 +655,8 @@ fn build_request_section(
     body.push_str("section request\n");
     push_kv(&mut body, 2, "intent", intent);
     push_kv(&mut body, 2, "heap_path", &summary.heap_path);
-    push_kv(&mut body, 2, "total_bytes", summary.total_size_bytes);
-    push_kv(&mut body, 2, "total_objects", summary.total_objects);
+    push_kv(&mut body, 2, "total_bytes", summary.used_heap_bytes_label());
+    push_kv(&mut body, 2, "total_objects", summary.object_count_label());
     push_kv(&mut body, 2, "leak_sampled", leaks.len());
 
     body.push_str("section leaks\n");
@@ -688,13 +676,19 @@ fn build_request_section(
         push_kv(&mut body, 4, "class", &leak.class_name);
         push_kv(&mut body, 4, "kind", format!("{:?}", leak.leak_kind));
         push_kv(&mut body, 4, "severity", format!("{:?}", leak.severity));
+        push_kv(&mut body, 4, "retained_bytes", leak.retained_size_bytes);
         push_kv(
             &mut body,
             4,
             "retained_mb",
-            format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
+            in_unit(leak.retained_size_bytes, 1 << 20),
         );
-        push_kv(&mut body, 4, "instances", leak.instances);
+        push_kv(
+            &mut body,
+            4,
+            "retained_objects",
+            leak.retained_objects_text(),
+        );
         push_kv(
             &mut body,
             4,
@@ -751,21 +745,9 @@ fn push_chat_history(buf: &mut String, history: &[AiChatTurn], config: &AiConfig
     }
 }
 
-fn build_chat_toon_response(
-    summary_text: &str,
-    recommendations: &[String],
-    confidence: f32,
-    config: &AiConfig,
-) -> String {
+fn build_chat_toon_response(summary_text: &str, recommendations: &[String]) -> String {
     let mut body = String::from("TOON v1\n");
     body.push_str("section response\n");
-    push_kv(&mut body, 2, "model", &config.model);
-    push_kv(
-        &mut body,
-        2,
-        "confidence_pct",
-        format!("{:.0}", confidence * 100.0),
-    );
     push_kv(&mut body, 2, "summary", summary_text);
     body.push_str("section recommendations\n");
     for (idx, item) in recommendations.iter().enumerate() {
@@ -835,11 +817,10 @@ fn parse_provider_toon_response(
         }
     }
 
-    let model = model.unwrap_or_else(|| config.model.clone());
+    let model = Some(model.unwrap_or_else(|| config.model.clone()));
     let summary = summary.ok_or_else(|| {
         CoreError::InvalidInput("provider TOON output missing response summary".into())
     })?;
-    let confidence = confidence.unwrap_or(0.5);
 
     Ok(AiInsights {
         model,
@@ -859,8 +840,8 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
     body.push_str("section request\n");
     push_kv(&mut body, 2, "intent", "explain_leak");
     push_kv(&mut body, 2, "heap_path", &summary.heap_path);
-    push_kv(&mut body, 2, "total_bytes", summary.total_size_bytes);
-    push_kv(&mut body, 2, "total_objects", summary.total_objects);
+    push_kv(&mut body, 2, "total_bytes", summary.used_heap_bytes_label());
+    push_kv(&mut body, 2, "total_objects", summary.object_count_label());
     push_kv(&mut body, 2, "leak_sampled", leaks.len());
 
     body.push_str("section leaks\n");
@@ -873,13 +854,19 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
             push_kv(&mut body, 4, "class", &leak.class_name);
             push_kv(&mut body, 4, "kind", format!("{:?}", leak.leak_kind));
             push_kv(&mut body, 4, "severity", format!("{:?}", leak.severity));
+            push_kv(&mut body, 4, "retained_bytes", leak.retained_size_bytes);
             push_kv(
                 &mut body,
                 4,
                 "retained_mb",
-                format!("{:.2}", bytes_to_mb(leak.retained_size_bytes)),
+                in_unit(leak.retained_size_bytes, 1 << 20),
             );
-            push_kv(&mut body, 4, "instances", leak.instances);
+            push_kv(
+                &mut body,
+                4,
+                "retained_objects",
+                leak.retained_objects_text(),
+            );
             push_kv(&mut body, 4, "description", &leak.description);
         }
     }
@@ -887,21 +874,9 @@ fn build_toon_prompt(summary: &HeapSummary, leaks: &[LeakInsight]) -> String {
     body
 }
 
-fn build_toon_response(
-    summary: &HeapSummary,
-    top: &Option<LeakInsight>,
-    confidence: f32,
-    config: &AiConfig,
-) -> String {
+fn build_toon_response(summary: &HeapSummary, top: &Option<LeakInsight>) -> String {
     let mut body = String::from("TOON v1\n");
     body.push_str("section response\n");
-    push_kv(&mut body, 2, "model", &config.model);
-    push_kv(
-        &mut body,
-        2,
-        "confidence_pct",
-        format!("{:.0}", confidence * 100.0),
-    );
 
     match top {
         Some(leak) => {
@@ -910,10 +885,10 @@ fn build_toon_response(
                 2,
                 "summary",
                 format!(
-                    "{class} retains ~{size:.2} MB via {instances} instances (severity {severity:?}).",
+                    "{class} retains ~{size} in {retained_objects} objects (severity {severity:?}).",
                     class = leak.class_name,
-                    size = bytes_to_mb(leak.retained_size_bytes),
-                    instances = leak.instances,
+                    size = format_size(leak.retained_size_bytes),
+                    retained_objects = leak.retained_objects_text(),
                     severity = leak.severity
                 ),
             );
@@ -925,7 +900,10 @@ fn build_toon_response(
                 "retained_percent",
                 format!(
                     "{:.1}",
-                    retained_percent(leak.retained_size_bytes, summary.total_size_bytes)
+                    retained_percent(
+                        leak.retained_size_bytes,
+                        summary.total_size_bytes.unwrap_or_default()
+                    )
                 ),
             );
         }
@@ -974,10 +952,6 @@ fn unescape_toon_value(input: &str) -> String {
     out
 }
 
-fn bytes_to_mb(bytes: u64) -> f64 {
-    bytes as f64 / (1024.0 * 1024.0)
-}
-
 fn retained_percent(retained: u64, total: u64) -> f64 {
     if total == 0 {
         return 0.0;
@@ -996,8 +970,9 @@ mod tests {
     fn sample_chat_summary() -> HeapSummary {
         HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 128,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(128),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::UNIX_EPOCH,
             header: None,
@@ -1015,7 +990,9 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
+            suspects_total: None,
             description: "Cache entries stay reachable from a singleton owner.".into(),
             provenance: Vec::new(),
         }
@@ -1025,8 +1002,9 @@ mod tests {
     fn generates_summary_with_leak() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(10),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
             header: None,
@@ -1041,7 +1019,9 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1050,7 +1030,7 @@ mod tests {
         let insights = generate_ai_insights(&summary, &[leak], &config).unwrap();
         assert!(insights.summary.contains("com.example.Leak"));
         assert!(insights.recommendations.len() >= 2);
-        assert!(insights.confidence > 0.5);
+        assert!(insights.model.is_none() && insights.confidence.is_none());
         assert!(insights.wire.prompt.starts_with("TOON v1"));
         assert!(insights.wire.response.contains("section response"));
     }
@@ -1070,8 +1050,9 @@ mod tests {
     fn generates_summary_with_configured_tasks() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(10),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
             header: None,
@@ -1086,7 +1067,9 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1117,8 +1100,9 @@ mod tests {
     fn disabled_top_leak_task_changes_summary() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(10),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
             header: None,
@@ -1133,7 +1117,9 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
+            suspects_total: None,
             description: "Half the heap".into(),
             provenance: Vec::new(),
         };
@@ -1207,13 +1193,13 @@ mod tests {
         std::env::set_var("MNEMOSYNE_TEST_AI_LOCAL_KEY", "dummy-key");
 
         let insights = generate_ai_insights(&summary, &[], &config).unwrap();
-        assert_eq!(insights.model, "test-provider");
+        assert_eq!(insights.model.as_deref(), Some("test-provider"));
         assert_eq!(insights.summary, "Provider-backed summary");
         assert_eq!(
             insights.recommendations,
             vec!["Do the cleanup", "Add instrumentation"]
         );
-        assert!((insights.confidence - 0.81).abs() < f32::EPSILON);
+        assert!((insights.confidence.unwrap() - 0.81).abs() < f32::EPSILON);
         assert_eq!(insights.wire.response, "TOON v1\nsection response\n  model=test-provider\n  confidence_pct=81\n  summary=Provider-backed summary\nsection recommendations\n  item#0=Do the cleanup\n  item#1=Add instrumentation\n");
 
         std::env::remove_var("MNEMOSYNE_TEST_AI_LOCAL_KEY");
@@ -1271,7 +1257,7 @@ mod tests {
         std::env::set_var("MNEMOSYNE_TEST_ANTHROPIC_KEY", "dummy-key");
 
         let insights = generate_ai_insights(&summary, &[], &config).unwrap();
-        assert_eq!(insights.model, "claude-test");
+        assert_eq!(insights.model.as_deref(), Some("claude-test"));
         assert_eq!(insights.summary, "Anthropic-backed summary");
         assert_eq!(
             insights.recommendations,
@@ -1280,7 +1266,7 @@ mod tests {
                 "Add request lifecycle instrumentation"
             ]
         );
-        assert!((insights.confidence - 0.79).abs() < f32::EPSILON);
+        assert!((insights.confidence.unwrap() - 0.79).abs() < f32::EPSILON);
 
         std::env::remove_var("MNEMOSYNE_TEST_ANTHROPIC_KEY");
         server.join().unwrap();
@@ -1326,8 +1312,9 @@ mod tests {
 
         let summary = HeapSummary {
             heap_path: "C:/captures/customer-42/heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(10),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
             header: None,
@@ -1342,7 +1329,9 @@ mod tests {
             retained_size_bytes: 256 * 1024 * 1024,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 42,
+            object_id: None,
+            retained_objects: Some(42),
+            suspects_total: None,
             description: "token=secret-token-123".into(),
             provenance: Vec::new(),
         };
@@ -1373,8 +1362,9 @@ mod tests {
     fn provider_mode_truncates_leak_context_when_max_tokens_is_small() {
         let summary = HeapSummary {
             heap_path: "heap.hprof".into(),
-            total_objects: 10,
-            total_size_bytes: 512 * 1024 * 1024,
+            total_objects: Some(10),
+            total_size_bytes: Some(512 * 1024 * 1024),
+            file_size_bytes: None,
             classes: Vec::new(),
             generated_at: SystemTime::now(),
             header: None,
@@ -1390,7 +1380,9 @@ mod tests {
                 retained_size_bytes: 256 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 42,
+                object_id: None,
+                retained_objects: Some(42),
+                suspects_total: None,
                 description: "A".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1402,7 +1394,9 @@ mod tests {
                 retained_size_bytes: 128 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 7,
+                object_id: None,
+                retained_objects: Some(7),
+                suspects_total: None,
                 description: "B".repeat(800),
                 provenance: Vec::new(),
             },
@@ -1516,7 +1510,9 @@ mod tests {
                 retained_size_bytes: 300 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 90,
+                object_id: None,
+                retained_objects: Some(90),
+                suspects_total: None,
                 description: "Large unrelated leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1528,7 +1524,9 @@ mod tests {
                 retained_size_bytes: 32 * 1024 * 1024,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 4,
+                object_id: None,
+                retained_objects: Some(4),
+                suspects_total: None,
                 description: "Smaller focused leak.".into(),
                 provenance: Vec::new(),
             },
@@ -1581,7 +1579,9 @@ mod tests {
                 retained_size_bytes: 1,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 1,
+                object_id: None,
+                retained_objects: Some(1),
+                suspects_total: None,
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1593,7 +1593,9 @@ mod tests {
                 retained_size_bytes: 2,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 2,
+                object_id: None,
+                retained_objects: Some(2),
+                suspects_total: None,
                 description: String::new(),
                 provenance: Vec::new(),
             },
@@ -1618,7 +1620,9 @@ mod tests {
             retained_size_bytes: 1,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         }];
@@ -1637,7 +1641,9 @@ mod tests {
             retained_size_bytes: 1,
             shallow_size_bytes: None,
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
+            suspects_total: None,
             description: String::new(),
             provenance: Vec::new(),
         }];

@@ -131,11 +131,18 @@ fn has_violations_at_or_above(result: &crate::PolicyResult, fail_on: Severity) -
 }
 
 fn format_violation(violation: &Violation) -> String {
-    format!(
-        "[{}] {}: {} (actual={}, expected {} {})",
+    let line = format!(
+        "[{}] {}: {}",
         severity_label(violation.severity),
         violation.rule_id,
         violation.message,
+    );
+    // A rule that could not run compared nothing.
+    if violation.actual.is_null() && violation.expected.is_null() {
+        return line;
+    }
+    format!(
+        "{line} (actual={}, expected {} {})",
         format_value(&violation.actual),
         comparison_symbol(violation.comparison),
         format_value(&violation.expected)

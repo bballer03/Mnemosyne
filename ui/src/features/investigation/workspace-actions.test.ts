@@ -41,7 +41,7 @@ function buildArtifact(options: {
       leakKind: "cache",
       severity: "high",
       retainedSizeBytes: 100,
-      instances: 1,
+      retainedObjects: 1,
       description: "fixture",
       provenance: [],
     })),

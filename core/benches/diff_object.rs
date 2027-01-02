@@ -577,7 +577,6 @@ fn object_diff_request(
         min_retained_bytes: 4 * 1024,
         retained_change_threshold: 1_048_576,
         top_n: 50,
-        retain_field_data: false,
         cross_reference_leaks: false,
     }
 }

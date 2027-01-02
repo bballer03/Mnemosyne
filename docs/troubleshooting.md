@@ -147,7 +147,7 @@ What to do:
 - confirm that `[meta]`, `[defaults]`, and each `[[rule]]` block are valid TOML
 - keep severity values to `info`, `warning`, `error`, or `critical`
 - make sure the file path you passed to `--policy` is real and readable
-- compare your rule shape to the policy examples in [configuration.md](configuration.md) or the full schema in [design/milestone-7-2-ci-regression-policies.md](design/milestone-7-2-ci-regression-policies.md)
+- compare your rule shape to the policy examples in [configuration.md](configuration.md) or the full schema in [design/milestone-7-2-ci-regression-policies.md](archive/design/milestone-7-2-ci-regression-policies.md)
 
 Useful check:
 

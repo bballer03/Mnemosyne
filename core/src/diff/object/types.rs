@@ -64,6 +64,13 @@ pub struct ObjectDiffTotals {
     pub fingerprint_collisions_before: u64,
     pub fingerprint_collisions_after: u64,
     pub matched_pairs: u64,
+    /// How many deltas of each kind there are; the lists hold only the first.
+    #[serde(default)]
+    pub added_total: u64,
+    #[serde(default)]
+    pub removed_total: u64,
+    #[serde(default)]
+    pub retained_changed_total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

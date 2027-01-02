@@ -1,15 +1,12 @@
 pub mod class;
 pub mod object;
 
-use std::collections::HashMap;
-
+use crate::operation::NoopOperationObserver;
+use crate::operation::{stage_done, stages};
 use crate::{
     errors::{CoreError, CoreResult},
-    graph::build_dominator_tree,
-    hprof::{
-        parse_heap, parse_hprof_file_with_options, ClassDelta, HeapDiff, HeapParseJob, HeapSummary,
-        ParseOptions,
-    },
+    graph::build_dominator_tree_controlled,
+    hprof::{parse_heap, parse_hprof_file_with_options, HeapDiff, HeapParseJob, ParseOptions},
 };
 
 pub use class::compute_class_level_diff;
@@ -28,7 +25,6 @@ pub struct DiffRequest {
     pub min_retained_bytes: u64,
     pub retained_change_threshold: u64,
     pub top_n: usize,
-    pub retain_field_data: bool,
     /// Leak-progression cross-reference (M10-B, opt-in, default `false`):
     /// when `true` and `mode` is `Object`, `run_diff` additionally calls
     /// `detect_leaks()` on the after-heap and annotates `added`/
@@ -50,7 +46,6 @@ impl DiffRequest {
             min_retained_bytes: object::types::DEFAULT_OBJECT_DIFF_MIN_RETAINED_BYTES,
             retained_change_threshold: object::types::DEFAULT_RETAINED_CHANGE_THRESHOLD,
             top_n: object::types::DEFAULT_OBJECT_DIFF_TOP_N,
-            retain_field_data: false,
             cross_reference_leaks: false,
         }
     }
@@ -72,27 +67,30 @@ pub async fn run_diff(request: DiffRequest) -> CoreResult<DiffResult> {
 }
 
 async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
-    if request.identity_strategy == IdentityStrategy::FullFingerprint && !request.retain_field_data
-    {
-        return Err(diff_feature_unavailable(
-            "feature_unavailable_without_field_data",
-            "full-fingerprint requires --retain-field-data",
-        ));
-    }
-
     let mut diff = build_heap_diff_summary(&request.before_path, &request.after_path)?;
 
-    let (before_graph, before_dom) =
-        load_object_diff_graph(&request.before_path, request.retain_field_data)?;
-    let (after_graph, after_dom) =
-        load_object_diff_graph(&request.after_path, request.retain_field_data)?;
+    let (before_graph, before_dom) = load_object_diff_graph(&request.before_path)?;
+    let (after_graph, after_dom) = load_object_diff_graph(&request.after_path)?;
 
-    diff.class_diff = Some(crate::diff::class::compute_class_level_diff(
-        &before_graph,
-        &before_dom,
-        &after_graph,
-        &after_dom,
-    ));
+    diff.delta_objects = crate::analysis::engine::object_delta(
+        Some(before_dom.node_count() as u64),
+        Some(after_dom.node_count() as u64),
+    );
+    diff.delta_bytes = crate::analysis::engine::size_delta(
+        Some(before_graph.total_shallow_size()),
+        Some(after_graph.total_shallow_size()),
+    );
+    // The leak check reads the second dump again: one stage more.
+    let stages = stages(
+        class::CLASS_DIFF_STAGES
+            + object::engine::OBJECT_DIFF_STAGES
+            + u64::from(request.cross_reference_leaks),
+    );
+    let classes = crate::diff::class::compute_class_level_diff(&before_graph, &after_graph);
+    diff.changed_classes = Some(classes.changed);
+    diff.changed_class_total = Some(classes.changed_total);
+    diff.class_diff = Some(classes.deltas);
+    diff.class_diff_total = Some(classes.deltas_total);
 
     let mut report = object::engine::diff_object_graphs_with_limit(
         &before_graph,
@@ -104,7 +102,7 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
             bucket_bits: request.retained_bucket_bits,
             min_retained_bytes: request.min_retained_bytes,
             retained_change_threshold: request.retained_change_threshold,
-            top_n: request.top_n,
+            top_n: request.top_n.min(crate::analysis::LIST_CEILING),
             max_fingerprints: max_object_diff_fingerprints(),
         },
     )
@@ -118,8 +116,10 @@ async fn run_object_diff(request: DiffRequest) -> CoreResult<HeapDiff> {
         .await?;
         object::annotate_leak_progression(&mut report.added, &leak_suspects);
         object::annotate_leak_progression(&mut report.retained_changed, &leak_suspects);
+        stage_done();
     }
 
+    drop(stages);
     diff.object_diff = Some(report);
 
     Ok(diff)
@@ -143,78 +143,21 @@ fn build_heap_diff_summary(before_path: &str, after_path: &str) -> CoreResult<He
     Ok(HeapDiff {
         before: before_summary.heap_path.clone(),
         after: after_summary.heap_path.clone(),
-        delta_bytes: after_summary.total_size_bytes as i64 - before_summary.total_size_bytes as i64,
-        delta_objects: after_summary.total_objects as i64 - before_summary.total_objects as i64,
-        changed_classes: collect_changed_classes(&before_summary, &after_summary),
+        delta_bytes: None,
+        delta_objects: None,
+        changed_classes: None,
+        changed_class_total: None,
+        class_diff_total: None,
         class_diff: None,
         object_diff: None,
     })
 }
 
-fn collect_changed_classes(before: &HeapSummary, after: &HeapSummary) -> Vec<ClassDelta> {
-    if !before.classes.is_empty() || !after.classes.is_empty() {
-        return diff_named_totals(
-            before
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-            after
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.total_size_bytes)),
-        );
-    }
-
-    diff_named_totals(
-        before
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-        after
-            .record_stats
-            .iter()
-            .map(|record| (record.name.clone(), record.bytes)),
-    )
-}
-
-fn diff_named_totals<I, J>(before: I, after: J) -> Vec<ClassDelta>
-where
-    I: IntoIterator<Item = (String, u64)>,
-    J: IntoIterator<Item = (String, u64)>,
-{
-    let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
-
-    for (name, bytes) in before {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(bytes);
-    }
-
-    for (name, bytes) in after {
-        let entry = deltas.entry(name).or_insert((0, 0));
-        entry.1 = entry.1.saturating_add(bytes);
-    }
-
-    let mut changed: Vec<ClassDelta> = deltas
-        .into_iter()
-        .filter(|(_, (before_bytes, after_bytes))| before_bytes != after_bytes)
-        .map(|(name, (before_bytes, after_bytes))| ClassDelta {
-            name,
-            before_bytes,
-            after_bytes,
-        })
-        .collect();
-
-    changed.sort_by_key(|entry| std::cmp::Reverse(entry.after_bytes.abs_diff(entry.before_bytes)));
-    changed.truncate(5);
-    changed
-}
-
 fn load_object_diff_graph(
     heap_path: &str,
-    retain_field_data: bool,
 ) -> CoreResult<(crate::hprof::ObjectGraph, crate::graph::DominatorTree)> {
-    let graph = parse_hprof_file_with_options(heap_path, ParseOptions { retain_field_data })?;
-    if graph.objects.is_empty() {
+    let graph = parse_hprof_file_with_options(heap_path, ParseOptions::default())?;
+    if graph.object_count() == 0 {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",
             format!(
@@ -223,7 +166,7 @@ fn load_object_diff_graph(
         ));
     }
 
-    let dom = build_dominator_tree(&graph);
+    let dom = build_dominator_tree_controlled(&graph, &NoopOperationObserver)?;
     if dom.node_count() == 0 {
         return Err(diff_feature_unavailable(
             "feature_unavailable_in_overview_mode",

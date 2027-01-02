@@ -20,6 +20,7 @@
 //!   entry's `schema_version` doesn't match `SNAPSHOT_SCHEMA_VERSION` --
 //!   auto-discovery misses (including staleness) are silent per §7.
 
+use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::{
     graph::build_dominator_tree,
     hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectGraph, ObjectKind},
@@ -29,36 +30,30 @@ use std::io::Write;
 use tempfile::NamedTempFile;
 
 fn add_class(graph: &mut ObjectGraph, class_id: u64, name: &str) {
-    graph.classes.insert(
-        class_id,
-        ClassInfo {
-            class_obj_id: class_id,
-            super_class_id: 0,
-            class_loader_id: 0,
-            instance_size: 16,
-            name: Some(name.into()),
-            instance_fields: Vec::new(),
-            static_references: Vec::new(),
-        },
-    );
+    graph.insert_class(ClassInfo {
+        class_obj_id: class_id,
+        super_class_id: 0,
+        class_loader_id: 0,
+        instance_size: 16,
+        name: Some(name.into()),
+        instance_fields: Vec::new(),
+        static_references: Vec::new(),
+    });
 }
 
 fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, references: &[u64]) {
-    graph.objects.insert(
-        object_id,
-        HeapObject {
-            id: object_id,
-            class_id,
-            shallow_size: 16,
-            references: references.to_vec(),
-            field_data: Vec::new(),
-            kind: ObjectKind::Instance,
-        },
-    );
+    graph.insert_object(HeapObject {
+        id: object_id,
+        class_id,
+        shallow_size: 16,
+        references: references.to_vec(),
+        field_data: Vec::new(),
+        kind: ObjectKind::Instance,
+    });
 }
 
 fn add_root(graph: &mut ObjectGraph, object_id: u64) {
-    graph.gc_roots.push(GcRoot {
+    graph.insert_gc_root(GcRoot {
         object_id,
         root_type: GcRootType::StickyClass,
     });
@@ -79,6 +74,19 @@ fn write_temp_heap(bytes: &[u8]) -> NamedTempFile {
     file.write_all(bytes).unwrap();
     file.flush().unwrap();
     file
+}
+
+/// Change bytes of an index in place. `from` and `to` are the same length, so
+/// that every offset in the file stays right.
+fn edit_index(path: &std::path::Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = bytes
+        .windows(from.len())
+        .position(|window| window == from.as_bytes())
+        .expect("the text is in the index");
+    bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    std::fs::write(path, bytes).unwrap();
 }
 
 #[test]
@@ -124,8 +132,8 @@ fn list_skips_corrupt_entries_without_erroring() {
     // A corrupt sibling entry must not break the whole listing.
     store.ensure_root().unwrap();
     std::fs::write(
-        store_dir.path().join("corrupt-entry.json"),
-        b"{ not valid json at all",
+        store_dir.path().join("corrupt-entry.mnidx"),
+        b"not an index",
     )
     .unwrap();
 
@@ -209,7 +217,7 @@ fn find_fresh_for_heap_returns_some_after_prior_save() {
 
     let payload = found.expect("expected a fresh cache hit");
     assert_eq!(payload.manifest.heap_sha256, manifest.heap_sha256);
-    assert_eq!(payload.object_graph.objects.len(), graph.objects.len());
+    assert_eq!(payload.object_graph.object_count(), graph.object_count());
 }
 
 #[test]
@@ -230,11 +238,12 @@ fn find_fresh_for_heap_returns_none_when_schema_version_mismatches() {
     // key), mirroring a real stale-schema scenario.
     let path = store_dir
         .path()
-        .join(format!("{}.json", manifest.heap_sha256));
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    value["manifest"]["schema_version"] = serde_json::json!(SNAPSHOT_SCHEMA_VERSION + 1);
-    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        .join(format!("{}.mnidx", manifest.heap_sha256));
+    edit_index(
+        &path,
+        &format!("\"schema_version\":{SNAPSHOT_SCHEMA_VERSION}"),
+        &format!("\"schema_version\":{}", SNAPSHOT_SCHEMA_VERSION + 1),
+    );
 
     let result = store
         .find_fresh_for_heap(heap.path().to_str().unwrap())
@@ -275,4 +284,50 @@ fn find_fresh_for_heap_returns_none_when_heap_bytes_changed_since_save() {
         .unwrap();
 
     assert!(result.is_none());
+}
+
+#[test]
+fn a_snapshot_written_by_other_engine_code_is_not_reused() {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = SnapshotStore::new(store_dir.path().to_path_buf());
+    let graph = build_fixture_graph();
+    let dominator = build_dominator_tree(&graph);
+    let heap = write_temp_heap(b"heap bytes parsed by an earlier build");
+    let heap_path = heap.path().to_str().unwrap();
+
+    let manifest = store.save(heap_path, &graph, &dominator).unwrap();
+    let path = store_dir
+        .path()
+        .join(format!("{}.mnidx", manifest.heap_sha256));
+    let written = std::fs::read(&path).unwrap();
+    let recorded = format!("\"engine_fingerprint\":\"{}\"", manifest.engine_fingerprint);
+    // A build with different engine code, and one too old to record any.
+    let other = format!(
+        "\"engine_fingerprint\":\"{}\"",
+        "-".repeat(manifest.engine_fingerprint.len())
+    );
+    let unrecorded = recorded.replace("fingerprint", "fingerprinx");
+
+    for replacement in [other, unrecorded] {
+        std::fs::write(&path, &written).unwrap();
+        edit_index(&path, &recorded, &replacement);
+
+        assert!(store.find_fresh_for_heap(heap_path).unwrap().is_none());
+        for err in [
+            store.load(&manifest.heap_sha256).unwrap_err(),
+            store
+                .load_checked(&manifest.heap_sha256, heap_path)
+                .unwrap_err(),
+        ] {
+            assert!(
+                err.to_string().contains("snapshot_schema_mismatch"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            store.list().unwrap().len(),
+            1,
+            "still listed, so it can be removed"
+        );
+    }
 }

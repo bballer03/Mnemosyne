@@ -1,16 +1,19 @@
+use crate::operation::{walk, OperationPhase};
+use crate::snapshot::Snapshot;
 use std::collections::HashMap;
 
 use crate::{
-    hprof::{ClassId, ObjectGraph},
+    hprof::ClassId,
     report::flamegraph::{apply_budget, CollapseOptions, FlameRoot, FoldedStack, FoldedStacks},
 };
 
 const JAVA_LANG_OBJECT: &str = "java.lang.Object";
 
-pub fn collapse_class_hierarchy(graph: &ObjectGraph, opts: &CollapseOptions) -> FoldedStacks {
+pub fn collapse_class_hierarchy(graph: &impl Snapshot, opts: &CollapseOptions) -> FoldedStacks {
     let mut bytes_per_class: HashMap<ClassId, u64> = HashMap::new();
-    for object in graph.objects.values() {
-        *bytes_per_class.entry(object.class_id).or_default() += u64::from(object.shallow_size);
+    let numbers = 0..graph.object_ids().0.len() as u32;
+    for number in walk(OperationPhase::Analyzing, "objects", numbers) {
+        *bytes_per_class.entry(graph.class_of(number)).or_default() += graph.shallow_size(number);
     }
 
     let mut stacks = bytes_per_class
@@ -28,16 +31,19 @@ pub fn collapse_class_hierarchy(graph: &ObjectGraph, opts: &CollapseOptions) -> 
             .then_with(|| left.frames.join(";").cmp(&right.frames.join(";")))
     });
 
-    let collapsed = FoldedStacks::new(FlameRoot::ClassHierarchy, stacks);
+    let collapsed = FoldedStacks::new(
+        FlameRoot::ClassHierarchy,
+        stacks,
+        graph.total_shallow_size(),
+    );
     apply_budget(collapsed, opts.min_fraction, opts.max_frames)
 }
 
-fn build_super_chain(graph: &ObjectGraph, class_id: ClassId) -> Vec<String> {
+fn build_super_chain(graph: &impl Snapshot, class_id: ClassId) -> Vec<String> {
     let mut frames = vec![class_name_for_class(graph, class_id)];
     let mut visited = std::collections::HashSet::from([class_id]);
     let mut current = graph
-        .classes
-        .get(&class_id)
+        .class(class_id)
         .map(|class_info| class_info.super_class_id);
 
     while let Some(super_class_id) = current {
@@ -45,7 +51,7 @@ fn build_super_chain(graph: &ObjectGraph, class_id: ClassId) -> Vec<String> {
             break;
         }
 
-        let Some(class_info) = graph.classes.get(&super_class_id) else {
+        let Some(class_info) = graph.class(super_class_id) else {
             break;
         };
 
@@ -60,7 +66,7 @@ fn build_super_chain(graph: &ObjectGraph, class_id: ClassId) -> Vec<String> {
     frames
 }
 
-fn class_name_for_class(graph: &ObjectGraph, class_id: ClassId) -> String {
+fn class_name_for_class(graph: &impl Snapshot, class_id: ClassId) -> String {
     graph
         .class_name(class_id)
         .map(str::to_string)
@@ -96,7 +102,7 @@ mod tests {
         );
     }
 
-    fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, shallow_size: u32) {
+    fn add_object(graph: &mut ObjectGraph, object_id: u64, class_id: u64, shallow_size: u64) {
         graph.objects.insert(
             object_id,
             HeapObject {

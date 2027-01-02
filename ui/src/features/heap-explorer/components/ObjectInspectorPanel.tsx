@@ -251,6 +251,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
     available: boolean,
     state: LiveLookupState<ObjectReferencesResult | ObjectReferrersResult>,
     entries: ObjectReferenceEntry[],
+    total: number,
     unavailableMessage: string,
     emptyMessage: string,
     loadingMessage: string,
@@ -271,7 +272,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
       content = (
         <>
           <p style={liveReferenceMetaStyle}>
-            Showing first {Math.min(entries.length, MAX_RELATION_ROWS)} of {entries.length} returned
+            Showing first {Math.min(entries.length, MAX_RELATION_ROWS)} of {total.toLocaleString("en-US")}
           </p>
           {renderReferenceList(entries)}
         </>
@@ -307,7 +308,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
     } else if (inspectionState.status === "unavailable") {
       content = <p style={{ margin: 0, color: "#cbd5e1", lineHeight: 1.7 }}>Live dominator context is not available.</p>;
     } else {
-      const { dominatorParent, dominatorChildren } = inspectionState.data;
+      const { dominatorParent, dominatorChildren, dominatorChildrenTotal } = inspectionState.data;
 
       content = (
         <div style={{ display: "grid", gap: "0.75rem" }}>
@@ -328,7 +329,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
             ) : (
               <>
                 <p style={liveReferenceMetaStyle}>
-                  Showing first {Math.min(dominatorChildren.length, MAX_RELATION_ROWS)} of {dominatorChildren.length} returned
+                  Showing first {Math.min(dominatorChildren.length, MAX_RELATION_ROWS)} of {dominatorChildrenTotal.toLocaleString("en-US")}
                 </p>
                 {renderDominatorChildrenList(dominatorChildren)}
               </>
@@ -500,6 +501,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
             referencesAvailable,
             referencesState,
             referencesState.status === "ready" ? referencesState.data.references : [],
+            referencesState.status === "ready" ? referencesState.data.total : 0,
             "Live references are not available — no host bridge connected.",
             "No outgoing references.",
             "Loading outgoing references...",
@@ -510,6 +512,7 @@ export function ObjectInspectorPanel({ artifact, objectId, selectedRowIndex }: O
             referrersAvailable,
             referrersState,
             referrersState.status === "ready" ? referrersState.data.referrers : [],
+            referrersState.status === "ready" ? referrersState.data.total : 0,
             "Live referrers are not available — no host bridge connected.",
             "No incoming referrers.",
             "Loading incoming referrers...",

@@ -1,6 +1,9 @@
+use crate::analysis::smallest;
 use crate::graph::DominatorTree;
-use crate::hprof::{ObjectGraph, ObjectId};
+use crate::hprof::ObjectId;
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LargestInstance {
@@ -17,40 +20,36 @@ pub struct TopInstancesReport {
 }
 
 pub fn find_top_instances(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     top_n: usize,
 ) -> TopInstancesReport {
-    let mut instances: Vec<LargestInstance> = graph
-        .objects
-        .values()
-        .map(|object| LargestInstance {
-            object_id: object.id,
+    let retained = dominator.map(DominatorTree::retained_sizes_by_number);
+    let total_count = graph.object_count();
+    // Largest first: by retained size where there is a tree, then shallow size,
+    // then address, which is the order of the numbers.
+    let largest = smallest(
+        top_n,
+        (0..total_count as u32).map(|number| {
+            let shallow = graph.shallow_size(number);
+            let primary = retained.map_or(shallow, |sizes| sizes[number as usize]);
+            (Reverse(primary), Reverse(shallow), number)
+        }),
+    );
+
+    let ids = graph.object_ids();
+    let instances = largest
+        .into_iter()
+        .map(|(_, Reverse(shallow_size), number)| LargestInstance {
+            object_id: ids.0[number as usize],
             class_name: graph
-                .class_name(object.class_id)
+                .class_name(graph.class_of(number))
                 .unwrap_or("<unknown>")
                 .to_string(),
-            shallow_size: u64::from(object.shallow_size),
-            retained_size: dominator.map(|dom| dom.retained_size(object.id)),
+            shallow_size,
+            retained_size: retained.map(|sizes| sizes[number as usize]),
         })
         .collect();
-
-    instances.sort_by(|left, right| {
-        let left_primary = dominator
-            .map(|_| left.retained_size.unwrap_or(0))
-            .unwrap_or(left.shallow_size);
-        let right_primary = dominator
-            .map(|_| right.retained_size.unwrap_or(0))
-            .unwrap_or(right.shallow_size);
-
-        right_primary
-            .cmp(&left_primary)
-            .then_with(|| right.shallow_size.cmp(&left.shallow_size))
-            .then_with(|| left.object_id.cmp(&right.object_id))
-    });
-
-    let total_count = instances.len();
-    instances.truncate(top_n);
 
     TopInstancesReport {
         instances,

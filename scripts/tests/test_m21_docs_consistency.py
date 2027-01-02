@@ -28,7 +28,6 @@ DEFAULT_DOCS = (
     "docs/user-guide.md",
     "docs/troubleshooting.md",
     "SECURITY.md",
-    "docs/design/milestone-21-eclipse-style-installability.md",
 )
 
 

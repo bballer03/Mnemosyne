@@ -1,19 +1,21 @@
 use crate::{
-    analysis::{AnalysisMode, AnalyzeResponse, ProvenanceKind},
+    analysis::{AnalysisMode, AnalyzeResponse, DuplicateClassGroup, ProvenanceKind},
     config::OutputFormat,
     errors::{CoreError, CoreResult},
+    graph::GraphMetrics,
     hprof::{GcRootKind, OverviewSummary},
     plugin::PluginRegistry,
+    report::cut_note,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::to_string_pretty;
+use serde_json::{to_string_pretty, Map, Value};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 const OVERVIEW_BANNER: &str = "Overview mode (streaming, no object graph)";
 const OVERVIEW_LIMITATION_NOTE: &str =
     "Approximate shallow sizes only. Retained sizes, dominator tree, and leak suspects are not available.";
-
-fn escape_html(input: &str) -> String {
+pub(crate) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -495,7 +497,7 @@ fn render_overview_html(summary: &OverviewSummary) -> String {
     )
 }
 
-fn format_byte_count(bytes: u64) -> String {
+pub(crate) fn format_byte_count(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0usize;
@@ -545,6 +547,7 @@ fn gc_root_kind_label(kind: GcRootKind) -> &'static str {
         GcRootKind::MonitorUsed => "monitor_used",
         GcRootKind::ThreadObject => "thread_object",
         GcRootKind::Unknown => "unknown",
+        GcRootKind::Unreachable => "unreachable",
     }
 }
 
@@ -579,29 +582,48 @@ fn render_json(analysis: &AnalyzeResponse) -> CoreResult<String> {
     Ok(to_string_pretty(analysis)?)
 }
 
+fn object_count(count: usize) -> String {
+    format!("{count} object{}", if count == 1 { "" } else { "s" })
+}
+
 fn render_toon(analysis: &AnalyzeResponse) -> String {
     let mut doc = String::new();
     doc.push_str("TOON v1\n");
 
     doc.push_str("section summary\n");
     push_kv(&mut doc, 2, "heap", &analysis.summary.heap_path);
-    push_kv(&mut doc, 2, "objects", analysis.summary.total_objects);
-    push_kv(&mut doc, 2, "bytes", analysis.summary.total_size_bytes);
+    push_kv(
+        &mut doc,
+        2,
+        "objects",
+        analysis.summary.object_count_label(),
+    );
+    let bytes = analysis.summary.total_size_bytes;
+    push_kv(
+        &mut doc,
+        2,
+        "bytes",
+        bytes.map_or_else(|| "not available".into(), |n| n.to_string()),
+    );
     push_kv(
         &mut doc,
         2,
         "size_gb",
-        format!(
-            "{:.2}",
-            analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-        ),
+        bytes.map_or_else(|| "not available".into(), |n| super::in_unit(n, 1 << 30)),
     );
     push_kv(&mut doc, 2, "graph_nodes", analysis.graph.node_count);
     push_kv(&mut doc, 2, "leak_count", analysis.leaks.len());
 
     doc.push_str("section leaks\n");
+    if let Some(total) = leaks_cut_from(analysis) {
+        push_kv(&mut doc, 2, "total", total);
+    }
     if analysis.leaks.is_empty() {
-        push_kv(&mut doc, 2, "status", "empty");
+        let status = match analysis.require_leak_suspects() {
+            Ok(()) => "empty",
+            Err(_) => "not_available",
+        };
+        push_kv(&mut doc, 2, "status", status);
     } else {
         for (idx, leak) in analysis.leaks.iter().enumerate() {
             let header = format!("  leak#{idx}");
@@ -611,24 +633,34 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             push_kv(&mut doc, 4, "class", &leak.class_name);
             push_kv(&mut doc, 4, "kind", format!("{:?}", leak.leak_kind));
             push_kv(&mut doc, 4, "severity", format!("{:?}", leak.severity));
+            push_kv(&mut doc, 4, "retained_bytes", leak.retained_size_bytes);
             push_kv(
                 &mut doc,
                 4,
                 "retained_mb",
-                format!("{:.2}", leak.retained_size_bytes as f64 / (1024.0 * 1024.0)),
+                super::in_unit(leak.retained_size_bytes, 1 << 20),
             );
             if let Some(shallow_size) = leak.shallow_size_bytes {
+                push_kv(&mut doc, 4, "shallow_bytes", shallow_size);
                 push_kv(
                     &mut doc,
                     4,
                     "shallow_mb",
-                    format!("{:.2}", shallow_size as f64 / (1024.0 * 1024.0)),
+                    super::in_unit(shallow_size, 1 << 20),
                 );
             }
             if let Some(score) = leak.suspect_score {
                 push_kv(&mut doc, 4, "suspect_score", format!("{score:.2}"));
             }
-            push_kv(&mut doc, 4, "instances", leak.instances);
+            if let Some(object_id) = leak.object_id {
+                push_kv(&mut doc, 4, "object_id", object_id);
+            }
+            push_kv(
+                &mut doc,
+                4,
+                "retained_objects",
+                leak.retained_objects_text(),
+            );
             push_kv(&mut doc, 4, "description", &leak.description);
             for (pidx, marker) in leak.provenance.iter().enumerate() {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -652,7 +684,8 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             "total_shallow_size",
             histogram.total_shallow_size,
         );
-        for (idx, entry) in histogram.entries.iter().take(10).enumerate() {
+        push_kv(&mut doc, 2, "total_entries", histogram.entries.len());
+        for (idx, entry) in histogram.entries.iter().take(LISTED).enumerate() {
             doc.push_str(&format!("  entry#{idx}\n"));
             push_kv(&mut doc, 4, "key", &entry.key);
             push_kv(&mut doc, 4, "instance_count", entry.instance_count);
@@ -670,7 +703,8 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             "total_shallow_size",
             unreachable.total_shallow_size,
         );
-        for (idx, entry) in unreachable.by_class.iter().take(10).enumerate() {
+        push_kv(&mut doc, 2, "total_classes", unreachable.by_class.len());
+        for (idx, entry) in unreachable.by_class.iter().take(LISTED).enumerate() {
             doc.push_str(&format!("  class#{idx}\n"));
             push_kv(&mut doc, 4, "class_name", &entry.class_name);
             push_kv(&mut doc, 4, "count", entry.count);
@@ -698,6 +732,20 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             }
             if let Some(parent_loader) = loader.parent_loader {
                 push_kv(&mut doc, 4, "parent_loader", parent_loader);
+            }
+        }
+
+        if let Some(note) = classloaders.same_loader_note() {
+            push_kv(&mut doc, 2, "same_loader_duplicates", note);
+        }
+
+        if !classloaders.duplicate_classes.is_empty() {
+            doc.push_str("section duplicate_classes\n");
+            for (idx, group) in classloaders.duplicate_classes.iter().enumerate() {
+                doc.push_str(&format!("  class#{idx}\n"));
+                push_kv(&mut doc, 4, "class_name", &group.class_name);
+                push_kv(&mut doc, 4, "loader_count", group.loader_count);
+                push_kv(&mut doc, 4, "loader_object_ids", loader_ids(group));
             }
         }
 
@@ -733,7 +781,7 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
             let top_classes = entry
                 .top_referrer_classes
                 .iter()
-                .map(|(class_name, count)| format!("{class_name}({count})"))
+                .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                 .collect::<Vec<_>>()
                 .join(", ");
             push_kv(&mut doc, 4, "top_referrer_classes", top_classes);
@@ -744,24 +792,21 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
     if analysis.graph.dominators.is_empty() {
         push_kv(&mut doc, 2, "status", "empty");
     } else {
+        if let Some(total) = analysis.graph.dominator_root_count {
+            push_kv(&mut doc, 2, "total_top_level_objects", total);
+        }
         for (idx, dom) in analysis.graph.dominators.iter().enumerate() {
             doc.push_str(&format!("  dominator#{idx}\n"));
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             push_kv(&mut doc, 4, "name", &dom.name);
             push_kv(&mut doc, 4, "parent", parent);
-            push_kv(&mut doc, 4, "descendants", dom.dominates);
+            push_kv(&mut doc, 4, "immediately_dominates", dom.dominates);
         }
     }
 
     doc.push_str("section ai\n");
     if let Some(ai) = &analysis.ai {
-        push_kv(&mut doc, 2, "model", &ai.model);
-        push_kv(
-            &mut doc,
-            2,
-            "confidence_pct",
-            format!("{:.0}", ai.confidence * 100.0),
-        );
+        push_kv(&mut doc, 2, "source", ai.source_label());
         push_kv(&mut doc, 2, "summary", &ai.summary);
         if ai.recommendations.is_empty() {
             push_kv(&mut doc, 2, "recommendations", "none");
@@ -786,8 +831,35 @@ fn render_toon(analysis: &AnalyzeResponse) -> String {
         }
     }
 
+    doc.push_str(&render_extra_reports(analysis, &OutputFormat::Toon));
+
     doc
 }
+
+/// The number of matching objects, if the leak list leaves some out.
+fn leaks_cut_from(analysis: &AnalyzeResponse) -> Option<u64> {
+    let total = analysis.leaks.first()?.suspects_total?;
+    (total > analysis.leaks.len() as u64).then_some(total)
+}
+
+fn leak_note(analysis: &AnalyzeResponse) -> Option<String> {
+    cut_note(
+        analysis.leaks.len(),
+        leaks_cut_from(analysis)?,
+        "objects that match the leak filters",
+    )
+}
+
+fn dominators_note(graph: &GraphMetrics) -> Option<String> {
+    cut_note(
+        graph.dominators.len(),
+        graph.dominator_root_count? as u64,
+        "top-level objects",
+    )
+}
+
+/// Rows of a histogram or unreachable list in a written report.
+const LISTED: usize = 10;
 
 fn push_kv<T: std::fmt::Display>(buf: &mut String, indent: usize, key: &str, value: T) {
     for _ in 0..indent {
@@ -797,28 +869,224 @@ fn push_kv<T: std::fmt::Display>(buf: &mut String, indent: usize, key: &str, val
     let _ = writeln!(buf, "{}={}", key, escape_toon_value(&raw));
 }
 
+/// The reports that only some flags ask for, written from their serialized
+/// form so that no format drops a field. `Text` gives the Markdown layout; the
+/// CLI adds it to text reports written to a file.
+pub fn render_extra_reports(analysis: &AnalyzeResponse, format: &OutputFormat) -> String {
+    let reports = [
+        ("thread_report", "Threads", json(&analysis.thread_report)),
+        ("string_report", "Strings", json(&analysis.string_report)),
+        (
+            "collection_report",
+            "Collections",
+            json(&analysis.collection_report),
+        ),
+        (
+            "array_report",
+            "Duplicate Arrays",
+            json(&analysis.array_report),
+        ),
+        (
+            "top_instances",
+            "Top Instances",
+            json(&analysis.top_instances),
+        ),
+    ];
+    let mut doc = String::new();
+    for (key, title, report) in reports {
+        let Some(Value::Object(fields)) = report else {
+            continue;
+        };
+        match format {
+            OutputFormat::Toon => {
+                doc.push_str(&format!("section {key}\n"));
+                toon_fields(&mut doc, 2, &fields);
+            }
+            OutputFormat::Html => {
+                doc.push_str(&format!("<section><h2>{title}</h2>"));
+                html_fields(&mut doc, &fields);
+                doc.push_str("</section>");
+            }
+            _ => {
+                doc.push_str(&format!("\n## {title}\n\n"));
+                markdown_fields(&mut doc, &fields);
+            }
+        }
+    }
+    doc
+}
+
+fn loader_ids(group: &DuplicateClassGroup) -> String {
+    let ids: Vec<String> = group
+        .loader_object_ids
+        .iter()
+        .map(|id| format!("{id:#x}"))
+        .collect();
+    ids.join(", ")
+}
+
+fn json<T: serde::Serialize>(report: &Option<T>) -> Option<Value> {
+    report
+        .as_ref()
+        .and_then(|report| serde_json::to_value(report).ok())
+}
+
+fn cell(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "not available".into(),
+        other => other.to_string(),
+    }
+}
+
+type Table<'a> = (Vec<&'a String>, Vec<&'a Map<String, Value>>);
+
+/// The rows of a list of records, with every column that any row has.
+fn table(value: &Value) -> Option<Table<'_>> {
+    let rows: Vec<_> = value
+        .as_array()?
+        .iter()
+        .map(Value::as_object)
+        .collect::<Option<_>>()?;
+    let mut columns: Vec<&String> = Vec::new();
+    for key in rows.iter().flat_map(|row| row.keys()) {
+        if !columns.contains(&key) {
+            columns.push(key);
+        }
+    }
+    (!rows.is_empty()).then_some((columns, rows))
+}
+
+fn toon_fields(doc: &mut String, indent: usize, fields: &Map<String, Value>) {
+    for (key, value) in fields {
+        match table(value) {
+            Some((_, rows)) => {
+                for (idx, row) in rows.iter().enumerate() {
+                    doc.push_str(&format!("{:indent$}{key}#{idx}\n", ""));
+                    toon_fields(doc, indent + 2, row);
+                }
+            }
+            None => push_kv(doc, indent, key, cell(value)),
+        }
+    }
+}
+
+/// The thread report's count is what the thread dominates; only its JSON name
+/// says otherwise.
+fn heading(key: &str) -> &str {
+    match key {
+        "thread_local_count" => "Dominated Objects",
+        other => other,
+    }
+}
+
+fn markdown_fields(doc: &mut String, fields: &Map<String, Value>) {
+    let escape = |value: &Value| escape_controls(&cell(value)).replace('|', "\\|");
+    for (key, value) in fields.iter().filter(|(_, value)| table(value).is_none()) {
+        doc.push_str(&format!("- {}: {}\n", heading(key), escape(value)));
+    }
+    for (key, (columns, rows)) in fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, table(value)?)))
+    {
+        doc.push_str(&format!("\n### {key}\n\n|"));
+        for column in &columns {
+            doc.push_str(&format!(" {} |", heading(column)));
+        }
+        doc.push_str(&format!("\n|{}\n", "---|".repeat(columns.len())));
+        for row in rows {
+            doc.push('|');
+            for column in &columns {
+                let value = row.get(*column).unwrap_or(&Value::Null);
+                doc.push_str(&format!(" {} |", escape(value)));
+            }
+            doc.push('\n');
+        }
+    }
+}
+
+fn html_fields(doc: &mut String, fields: &Map<String, Value>) {
+    doc.push_str("<ul>");
+    for (key, value) in fields.iter().filter(|(_, value)| table(value).is_none()) {
+        doc.push_str(&format!("<li>{key}: {}</li>", escape_html(&cell(value))));
+    }
+    doc.push_str("</ul>");
+    for (key, (columns, rows)) in fields
+        .iter()
+        .filter_map(|(key, value)| Some((key, table(value)?)))
+    {
+        doc.push_str(&format!("<h3>{key}</h3><table><tr>"));
+        for column in &columns {
+            doc.push_str(&format!("<th>{}</th>", heading(column)));
+        }
+        doc.push_str("</tr>");
+        for row in rows {
+            doc.push_str("<tr>");
+            for column in &columns {
+                let value = row.get(*column).unwrap_or(&Value::Null);
+                doc.push_str(&format!("<td>{}</td>", escape_html(&cell(value))));
+            }
+            doc.push_str("</tr>");
+        }
+        doc.push_str("</table>");
+    }
+}
+
+/// `text` with its control characters written as `\n`, `\t`, `\r` or `\u0000`, so
+/// that one value stays one row.
+pub fn escape_controls(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    let mut escaped = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            c if c.is_control() => escaped.push_str(&format!("\\u{:04x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
+    Cow::Owned(escaped)
+}
+
+/// The text report for a terminal that goes on to show the histogram, the class
+/// loaders and the referrers as tables: those sections are left out here.
+pub fn render_text_before_tables(analysis: &AnalyzeResponse) -> String {
+    text_report(analysis, true)
+}
+
 fn render_text(analysis: &AnalyzeResponse) -> String {
+    text_report(analysis, false)
+}
+
+fn text_report(analysis: &AnalyzeResponse, tables_follow: bool) -> String {
     let mut body = format!(
-        "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nTotal Size: {:.2} GB\nDetected Leaks: {}\nGraph Nodes: {}\n",
+        "Mnemosyne Analysis\n=====================\nHeap: {}\nTotal Objects: {}\nUsed Heap: {}\nDetected Leaks: {}\nGraph Nodes: {}\n",
         analysis.summary.heap_path,
-        analysis.summary.total_objects,
-        analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-        analysis.leaks.len(),
+        analysis.summary.object_count_label(),
+        analysis.summary.used_heap_label(),
+        analysis
+            .require_leak_suspects()
+            .map_or_else(|_| "not available".into(), |()| analysis.leaks.len().to_string()),
         analysis.graph.node_count
     );
 
     if !analysis.leaks.is_empty() {
         body.push_str("\nLeak Details\n------------\n");
+        if let Some(note) = leak_note(analysis) {
+            body.push_str(&format!("{note}\n"));
+        }
         for leak in &analysis.leaks {
-            let retained_mb = leak.retained_size_bytes as f64 / (1024.0 * 1024.0);
             body.push_str(&format!(
-                "[{}] {} ({:?}) → ~{:.2} MB across {} instances\n  {}\n",
+                "[{}] {} ({:?}) → ~{}, {} retained objects\n  {}\n",
                 leak.id,
-                leak.class_name,
+                escape_controls(&leak.class_name),
                 leak.severity,
-                retained_mb,
-                leak.instances,
-                leak.description
+                crate::report::format_size(leak.retained_size_bytes),
+                leak.retained_objects_text(),
+                escape_controls(&leak.description)
             ));
             for marker in &leak.provenance {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -833,22 +1101,37 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
 
     if !analysis.graph.dominators.is_empty() {
         body.push_str("\nDominators\n----------\n");
+        if let Some(note) = dominators_note(&analysis.graph) {
+            body.push_str(&format!("{note}\n"));
+        }
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             body.push_str(&format!(
-                "{} dominated by {} ({} descendants)\n",
-                dom.name, parent, dom.dominates
+                "{} dominated by {} (immediately dominates {})\n",
+                escape_controls(&dom.name),
+                escape_controls(parent),
+                object_count(dom.dominates)
             ));
         }
     }
 
-    if let Some(histogram) = &analysis.histogram {
+    if let Some(histogram) = analysis.histogram.as_ref().filter(|_| !tables_follow) {
         body.push_str("\nHistogram\n---------\n");
         body.push_str(&format!("Grouped by {:?}\n", histogram.group_by));
-        for entry in histogram.entries.iter().take(10) {
+        if let Some(note) = cut_note(
+            histogram.entries.len().min(LISTED),
+            histogram.entries.len() as u64,
+            "groups",
+        ) {
+            body.push_str(&format!("{note}\n"));
+        }
+        for entry in histogram.entries.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} instances, shallow {} bytes, retained {} bytes\n",
-                entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
+                escape_controls(&entry.key),
+                entry.instance_count,
+                entry.shallow_size,
+                entry.retained_size
             ));
         }
     }
@@ -859,20 +1142,33 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             "Total unreachable: {} objects / {} bytes\n",
             unreachable.total_count, unreachable.total_shallow_size
         ));
-        for entry in unreachable.by_class.iter().take(10) {
+        if let Some(note) = cut_note(
+            unreachable.by_class.len().min(LISTED),
+            unreachable.by_class.len() as u64,
+            "classes",
+        ) {
+            body.push_str(&format!("{note}\n"));
+        }
+        for entry in unreachable.by_class.iter().take(LISTED) {
             body.push_str(&format!(
                 "{}: {} objects, {} bytes\n",
-                entry.class_name, entry.count, entry.shallow_size
+                escape_controls(&entry.class_name),
+                entry.count,
+                entry.shallow_size
             ));
         }
     }
 
-    if let Some(classloaders) = &analysis.classloader_report {
+    if let Some(classloaders) = analysis
+        .classloader_report
+        .as_ref()
+        .filter(|_| !tables_follow)
+    {
         body.push_str("\nClassLoader Report\n------------------\n");
         for loader in &classloaders.loaders {
             body.push_str(&format!(
                 "{} [{} classes, {} instances, {} shallow bytes",
-                loader.class_name,
+                escape_controls(&loader.class_name),
                 loader.loaded_class_count,
                 loader.instance_count,
                 loader.total_shallow_bytes
@@ -886,18 +1182,36 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             }
         }
 
+        if !classloaders.duplicate_classes.is_empty() {
+            body.push_str("\nDuplicate Classes\n-----------------\n");
+            for group in &classloaders.duplicate_classes {
+                body.push_str(&format!(
+                    "{} [{} loaders: {}]\n",
+                    escape_controls(&group.class_name),
+                    group.loader_count,
+                    loader_ids(group)
+                ));
+            }
+        }
+
+        if let Some(note) = classloaders.same_loader_note() {
+            body.push_str(&format!("\n{note}\n"));
+        }
+
         if !classloaders.potential_leaks.is_empty() {
             body.push_str("\nPotential ClassLoader Leaks\n---------------------------\n");
             for leak in &classloaders.potential_leaks {
                 body.push_str(&format!(
                     "{} [{}]: {}\n",
-                    leak.class_name, leak.object_id, leak.reason
+                    escape_controls(&leak.class_name),
+                    leak.object_id,
+                    leak.reason
                 ));
             }
         }
     }
 
-    if let Some(referrers) = &analysis.referrer_report {
+    if let Some(referrers) = analysis.referrer_report.as_ref().filter(|_| !tables_follow) {
         body.push_str("\nTop referenced objects (by incoming reference count)\n-----------------------------------------------------\n");
         body.push_str(&format!(
             "Objects considered: {}\n",
@@ -911,24 +1225,23 @@ fn render_text(analysis: &AnalyzeResponse) -> String {
             let top_classes: String = entry
                 .top_referrer_classes
                 .iter()
-                .map(|(class_name, count)| format!("{class_name}({count})"))
+                .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                 .collect::<Vec<_>>()
                 .join(", ");
             body.push_str(&format!(
                 "{} {} referrers={} retained={}B top=[{}]\n",
-                entry.object_id, entry.class_name, entry.referrer_count, retained, top_classes
+                entry.object_id,
+                escape_controls(&entry.class_name),
+                entry.referrer_count,
+                retained,
+                top_classes
             ));
         }
     }
 
     if let Some(ai) = &analysis.ai {
         body.push_str("\nAI Insights\n-----------\n");
-        body.push_str(&format!(
-            "Model {} (confidence {:.0}%)\n{}\n",
-            ai.model,
-            ai.confidence * 100.0,
-            ai.summary
-        ));
+        body.push_str(&format!("Source: {}\n{}\n", ai.source_label(), ai.summary));
         for rec in &ai.recommendations {
             body.push_str(&format!("- {rec}\n"));
         }
@@ -951,11 +1264,11 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     doc.push_str(&format!("- **Heap:** {}\n", analysis.summary.heap_path));
     doc.push_str(&format!(
         "- **Total Objects:** {}\n",
-        analysis.summary.total_objects
+        analysis.summary.object_count_label()
     ));
     doc.push_str(&format!(
-        "- **Total Size:** {:.2} GB\n",
-        analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        "- **Used Heap:** {}\n",
+        analysis.summary.used_heap_label()
     ));
     doc.push_str(&format!(
         "- **Graph Nodes:** {}\n\n",
@@ -964,17 +1277,23 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     doc.push_str("## Detected Leaks\n\n");
     if analysis.leaks.is_empty() {
-        doc.push_str("_No leaks detected during this run._\n");
+        doc.push_str(match analysis.require_leak_suspects() {
+            Ok(()) => "_No leaks detected during this run._\n",
+            Err(_) => "_Leak suspects are not available for this dump._\n",
+        });
     } else {
+        if let Some(note) = leak_note(analysis) {
+            doc.push_str(&format!("_{note}_\n"));
+        }
         for leak in &analysis.leaks {
             doc.push_str(&format!(
-                "- [`{}`] `{}` ({:?}): ~{:.2} MB across {} instances — {}\n",
+                "- [`{}`] `{}` ({:?}): ~{}, {} retained objects — {}\n",
                 leak.id,
-                leak.class_name,
+                escape_controls(&leak.class_name),
                 leak.severity,
-                leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
-                leak.instances,
-                leak.description
+                crate::report::format_size(leak.retained_size_bytes),
+                leak.retained_objects_text(),
+                escape_controls(&leak.description)
             ));
             for marker in &leak.provenance {
                 let detail = marker.detail.as_deref().unwrap_or("");
@@ -989,11 +1308,16 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     if !analysis.graph.dominators.is_empty() {
         doc.push_str("\n## Dominator Highlights\n");
+        if let Some(note) = dominators_note(&analysis.graph) {
+            doc.push_str(&format!("- {note}\n"));
+        }
         for dom in &analysis.graph.dominators {
             let parent = dom.immediate_dominator.as_deref().unwrap_or("<heap-root>");
             doc.push_str(&format!(
-                "- `{}` immediately dominated by `{}` ({} descendants)\n",
-                dom.name, parent, dom.dominates
+                "- `{}` immediately dominated by `{}` (immediately dominates {})\n",
+                escape_controls(&dom.name),
+                escape_controls(parent),
+                object_count(dom.dominates)
             ));
         }
     }
@@ -1001,10 +1325,20 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
     if let Some(histogram) = &analysis.histogram {
         doc.push_str("\n## Histogram\n");
         doc.push_str(&format!("- Grouped by `{:?}`\n", histogram.group_by));
-        for entry in histogram.entries.iter().take(10) {
+        if let Some(note) = cut_note(
+            histogram.entries.len().min(LISTED),
+            histogram.entries.len() as u64,
+            "groups",
+        ) {
+            doc.push_str(&format!("- {note}\n"));
+        }
+        for entry in histogram.entries.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} instances, shallow {} bytes, retained {} bytes\n",
-                entry.key, entry.instance_count, entry.shallow_size, entry.retained_size
+                escape_controls(&entry.key),
+                entry.instance_count,
+                entry.shallow_size,
+                entry.retained_size
             ));
         }
     }
@@ -1015,10 +1349,19 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             "- Total unreachable: {} objects / {} bytes\n",
             unreachable.total_count, unreachable.total_shallow_size
         ));
-        for entry in unreachable.by_class.iter().take(10) {
+        if let Some(note) = cut_note(
+            unreachable.by_class.len().min(LISTED),
+            unreachable.by_class.len() as u64,
+            "classes",
+        ) {
+            doc.push_str(&format!("- {note}\n"));
+        }
+        for entry in unreachable.by_class.iter().take(LISTED) {
             doc.push_str(&format!(
                 "- `{}`: {} objects, {} bytes\n",
-                entry.class_name, entry.count, entry.shallow_size
+                escape_controls(&entry.class_name),
+                entry.count,
+                entry.shallow_size
             ));
         }
     }
@@ -1028,7 +1371,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         for loader in &classloaders.loaders {
             doc.push_str(&format!(
                 "- `{}`: {} classes, {} instances, {} shallow bytes",
-                loader.class_name,
+                escape_controls(&loader.class_name),
                 loader.loaded_class_count,
                 loader.instance_count,
                 loader.total_shallow_bytes
@@ -1042,12 +1385,30 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
             }
         }
 
+        if !classloaders.duplicate_classes.is_empty() {
+            doc.push_str("\n### Duplicate Classes\n");
+            for group in &classloaders.duplicate_classes {
+                doc.push_str(&format!(
+                    "- `{}`: {} loaders ({})\n",
+                    escape_controls(&group.class_name),
+                    group.loader_count,
+                    loader_ids(group)
+                ));
+            }
+        }
+
+        if let Some(note) = classloaders.same_loader_note() {
+            doc.push_str(&format!("\n{note}\n"));
+        }
+
         if !classloaders.potential_leaks.is_empty() {
             doc.push_str("\n### Potential ClassLoader Leaks\n");
             for leak in &classloaders.potential_leaks {
                 doc.push_str(&format!(
                     "- `{}` [`{}`]: {}\n",
-                    leak.class_name, leak.object_id, leak.reason
+                    escape_controls(&leak.class_name),
+                    leak.object_id,
+                    leak.reason
                 ));
             }
         }
@@ -1070,12 +1431,16 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
                 let top_classes: String = entry
                     .top_referrer_classes
                     .iter()
-                    .map(|(class_name, count)| format!("{class_name}({count})"))
+                    .map(|(class_name, count)| format!("{}({count})", escape_controls(class_name)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 doc.push_str(&format!(
                     "| `{}` | `{}` | {} | {} | {} |\n",
-                    entry.object_id, entry.class_name, entry.referrer_count, retained, top_classes
+                    entry.object_id,
+                    escape_controls(&entry.class_name),
+                    entry.referrer_count,
+                    retained,
+                    top_classes
                 ));
             }
         }
@@ -1083,11 +1448,7 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
 
     if let Some(ai) = &analysis.ai {
         doc.push_str("\n## AI Insights\n");
-        doc.push_str(&format!(
-            "- Model `{}` confidence {:.0}%\n",
-            ai.model,
-            ai.confidence * 100.0
-        ));
+        doc.push_str(&format!("- Source: {}\n", ai.source_label()));
         doc.push_str(&format!("  {}\n", ai.summary));
         if !ai.recommendations.is_empty() {
             doc.push_str("  ### Recommendations\n");
@@ -1109,14 +1470,22 @@ fn render_markdown(analysis: &AnalyzeResponse) -> String {
         }
     }
 
+    doc.push_str(&render_extra_reports(analysis, &OutputFormat::Markdown));
+
     doc
 }
 
 fn render_html(analysis: &AnalyzeResponse) -> String {
     let mut leak_list = String::new();
     if analysis.leaks.is_empty() {
-        leak_list.push_str("<p>No leaks detected.</p>");
+        leak_list.push_str(match analysis.require_leak_suspects() {
+            Ok(()) => "<p>No leaks detected.</p>",
+            Err(_) => "<p>Leak suspects are not available for this dump.</p>",
+        });
     } else {
+        if let Some(note) = leak_note(analysis) {
+            leak_list.push_str(&format!("<p>{note}</p>"));
+        }
         leak_list.push_str("<ul>");
         for leak in &analysis.leaks {
             let prov_spans: String = leak
@@ -1133,12 +1502,12 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 })
                 .collect();
             leak_list.push_str(&format!(
-                "<li><strong>{}</strong> [{}]: {:?} (~{:.2} MB, {} instances){}</li>",
+                "<li><strong>{}</strong> [{}]: {:?} (~{}, {} retained objects){}</li>",
                 escape_html(&leak.class_name),
                 escape_html(&leak.id),
                 leak.severity,
-                leak.retained_size_bytes as f64 / (1024.0 * 1024.0),
-                leak.instances,
+                crate::report::format_size(leak.retained_size_bytes),
+                leak.retained_objects_text(),
                 prov_spans
             ));
         }
@@ -1157,9 +1526,8 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 format!("<ul>{items}</ul>")
             };
             format!(
-                "<section><h2>AI Insights</h2><p><strong>Model:</strong> {model} (confidence {confidence:.0}%)</p><p>{summary}</p>{recs}</section>",
-                model = escape_html(&ai.model),
-                confidence = ai.confidence * 100.0,
+                "<section><h2>AI Insights</h2><p><strong>Source:</strong> {source}</p><p>{summary}</p>{recs}</section>",
+                source = escape_html(&ai.source_label()),
                 summary = escape_html(&ai.summary),
                 recs = recs,
             )
@@ -1185,10 +1553,13 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
     };
 
     let histogram_block = analysis.histogram.as_ref().map(|histogram| {
+        let note = cut_note(histogram.entries.len().min(LISTED), histogram.entries.len() as u64, "groups")
+            .map(|note| format!("<p>{note}</p>"))
+            .unwrap_or_default();
         let items: String = histogram
             .entries
             .iter()
-            .take(10)
+            .take(LISTED)
             .map(|entry| {
                 format!(
                     "<li><strong>{}</strong>: {} instances, shallow {} bytes, retained {} bytes</li>",
@@ -1200,17 +1571,21 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             })
             .collect();
         format!(
-            "<section><h2>Histogram</h2><p><strong>Grouped by:</strong> {:?}</p><ul>{}</ul></section>",
+            "<section><h2>Histogram</h2><p><strong>Grouped by:</strong> {:?}</p>{}<ul>{}</ul></section>",
             histogram.group_by,
+            note,
             items
         )
     }).unwrap_or_default();
 
     let unreachable_block = analysis.unreachable.as_ref().map(|unreachable| {
+        let note = cut_note(unreachable.by_class.len().min(LISTED), unreachable.by_class.len() as u64, "classes")
+            .map(|note| format!("<p>{note}</p>"))
+            .unwrap_or_default();
         let items: String = unreachable
             .by_class
             .iter()
-            .take(10)
+            .take(LISTED)
             .map(|entry| {
                 format!(
                     "<li><strong>{}</strong>: {} objects, {} bytes</li>",
@@ -1221,9 +1596,10 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             })
             .collect();
         format!(
-            "<section><h2>Unreachable Objects</h2><p><strong>Total:</strong> {} objects / {} bytes</p><ul>{}</ul></section>",
+            "<section><h2>Unreachable Objects</h2><p><strong>Total:</strong> {} objects / {} bytes</p>{}<ul>{}</ul></section>",
             unreachable.total_count,
             unreachable.total_shallow_size,
+            note,
             items
         )
     }).unwrap_or_default();
@@ -1255,6 +1631,27 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                 )
                 })
                 .collect();
+            let duplicate_block = if classloaders.duplicate_classes.is_empty() {
+                String::new()
+            } else {
+                let duplicates: String = classloaders
+                    .duplicate_classes
+                    .iter()
+                    .map(|group| {
+                        format!(
+                            "<li><strong>{}</strong> — {} loaders ({})</li>",
+                            escape_html(&group.class_name),
+                            group.loader_count,
+                            loader_ids(group)
+                        )
+                    })
+                    .collect();
+                format!("<section><h3>Duplicate Classes</h3><ul>{duplicates}</ul></section>")
+            };
+            let note = classloaders
+                .same_loader_note()
+                .map(|note| format!("<p>{}</p>", escape_html(&note)))
+                .unwrap_or_default();
             let leak_block = if classloaders.potential_leaks.is_empty() {
                 String::new()
             } else {
@@ -1272,7 +1669,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
                     .collect();
                 format!("<section><h3>Potential ClassLoader Leaks</h3><ul>{leaks}</ul></section>")
             };
-            format!("<section><h2>ClassLoader Report</h2><ul>{loaders}</ul>{leak_block}</section>")
+            format!("<section><h2>ClassLoader Report</h2><ul>{loaders}</ul>{duplicate_block}{note}{leak_block}</section>")
         })
         .unwrap_or_default();
 
@@ -1318,7 +1715,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
   <h1>Mnemosyne Analysis</h1>
   <p><strong>Heap:</strong> {heap}</p>
   <p><strong>Total Objects:</strong> {objects}</p>
-  <p><strong>Total Size:</strong> {size:.2} GB</p>
+  <p><strong>Used Heap:</strong> {size}</p>
     <p><strong>Leak Count:</strong> {leaks}</p>
     <p><strong>Graph Nodes:</strong> {nodes}</p>
     <div><strong>Leaks:</strong> {leak_list}</div>
@@ -1326,12 +1723,13 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
             {unreachable_block}
             {classloader_block}
             {referrer_block}
+            {extra_block}
       {ai_block}
             {provenance_block}
 </section>"#,
         heap = escape_html(&analysis.summary.heap_path),
-        objects = analysis.summary.total_objects,
-        size = analysis.summary.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        objects = analysis.summary.object_count_label(),
+        size = analysis.summary.used_heap_label(),
         leaks = analysis.leaks.len(),
         nodes = analysis.graph.node_count,
         leak_list = leak_list,
@@ -1339,6 +1737,7 @@ fn render_html(analysis: &AnalyzeResponse) -> String {
         unreachable_block = unreachable_block,
         classloader_block = classloader_block,
         referrer_block = referrer_block,
+        extra_block = render_extra_reports(analysis, &OutputFormat::Html),
         provenance_block = provenance_block
     )
 }
@@ -1360,8 +1759,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
-                total_size_bytes: 1024,
+                total_objects: Some(100),
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1395,7 +1795,18 @@ mod tests {
                     loaded_class_count: 1,
                     reason: "Retains 10.00 MB but loads only 1 classes".into(),
                 }],
-                duplicate_classes: Vec::new(),
+                duplicate_classes: vec![DuplicateClassGroup {
+                    class_name: "com.example.Twice".into(),
+                    loader_object_ids: vec![0, 5000],
+                    loader_count: 2,
+                    class_count: 2,
+                }],
+                same_loader_duplicates: vec![DuplicateClassGroup {
+                    class_name: "com.example.Anonymous".into(),
+                    loader_object_ids: vec![0],
+                    loader_count: 1,
+                    class_count: 7,
+                }],
             }),
             collection_report: None,
             string_report: None,
@@ -1434,7 +1845,7 @@ mod tests {
         let analysis = sample_classloader_response();
         let expected = format!(
             "objects={}|leaks={}",
-            analysis.summary.total_objects,
+            analysis.summary.object_count_label(),
             analysis.leaks.len()
         );
         let request = ReportRequest {
@@ -1523,8 +1934,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
-                total_size_bytes: 1024,
+                total_objects: Some(100),
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1539,7 +1951,9 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1567,6 +1981,7 @@ mod tests {
         };
 
         let text = render_text(&response);
+        assert!(text.contains("Used Heap: 1.00 KiB"), "small heap size");
         assert!(text.contains("[SYNTHETIC]"), "leak provenance missing");
         assert!(
             text.contains("test provenance"),
@@ -1577,6 +1992,45 @@ mod tests {
             text.contains("response provenance"),
             "response provenance detail missing"
         );
+    }
+
+    #[test]
+    fn dominator_counts_are_not_called_descendants() {
+        let mut response = sample_referrer_response();
+        response.graph.dominators = [1, 2]
+            .map(|dominates| crate::graph::DominatorNode {
+                name: "Node".into(),
+                class_name: "Node".into(),
+                object_id: "0x1".into(),
+                dominates,
+                immediate_dominator: None,
+                retained_size: 24,
+                shallow_size: 16,
+            })
+            .into();
+
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(text.contains("(immediately dominates 1 object)"), "{text}");
+            assert!(text.contains("(immediately dominates 2 objects)"), "{text}");
+        }
+        assert!(render_toon(&response).contains("immediately_dominates=2\n"));
+    }
+
+    #[test]
+    fn a_cut_dominator_list_says_how_many_objects_there_are() {
+        let mut response = sample_referrer_response();
+        response.graph.dominators = vec![Default::default(); 2];
+
+        response.graph.dominator_root_count = Some(5);
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(text.contains("Showing 2 of 5 top-level objects."), "{text}");
+        }
+        assert!(render_toon(&response).contains("total_top_level_objects=5\n"));
+
+        response.graph.dominator_root_count = Some(2);
+        for text in [render_text(&response), render_markdown(&response)] {
+            assert!(!text.contains("top-level objects"), "{text}");
+        }
     }
 
     #[test]
@@ -1593,8 +2047,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
-                total_size_bytes: 1024,
+                total_objects: Some(100),
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1609,7 +2064,9 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1665,8 +2122,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
-                total_size_bytes: 1024,
+                total_objects: Some(100),
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,
@@ -1681,7 +2139,9 @@ mod tests {
                 retained_size_bytes: 512,
                 shallow_size_bytes: None,
                 suspect_score: None,
-                instances: 5,
+                object_id: None,
+                retained_objects: Some(5),
+                suspects_total: None,
                 description: "test leak".into(),
                 provenance: vec![ProvenanceMarker::new(
                     ProvenanceKind::Synthetic,
@@ -1746,6 +2206,12 @@ mod tests {
         assert!(toon.contains("section classloaders"));
         assert!(toon.contains("class_name=com.example.PluginClassLoader"));
         assert!(toon.contains("section classloader_leaks"));
+
+        for report in [text, markdown, html, toon] {
+            assert!(report.contains("com.example.Twice"));
+            assert!(report.contains("0x0, 0x1388"));
+            assert!(report.contains("several times (7 classes)"));
+        }
     }
 
     fn sample_referrer_response() -> AnalyzeResponse {
@@ -1759,8 +2225,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "test.hprof".into(),
-                total_objects: 100,
-                total_size_bytes: 1024,
+                total_objects: Some(100),
+                total_size_bytes: Some(1024),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::now(),
                 header: None,

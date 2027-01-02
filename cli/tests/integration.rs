@@ -7,7 +7,7 @@ use std::{
 
 use assert_cmd::Command;
 use mnemosyne_core::hprof::test_fixtures::{
-    build_graph_fixture, build_simple_fixture, build_thread_stack_fixture,
+    build_graph_fixture, build_leak_fixture, build_simple_fixture, build_thread_stack_fixture,
 };
 use mnemosyne_core::{
     analysis::{AiChatTurn, LeakInsight, LeakKind, LeakSeverity},
@@ -102,8 +102,9 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
             leak_types: vec![LeakKind::Cache],
             summary: HeapSummary {
                 heap_path: "seeded-session.hprof".into(),
-                total_objects: 7,
-                total_size_bytes: 4096,
+                total_objects: Some(7),
+                total_size_bytes: Some(4096),
+                file_size_bytes: None,
                 classes: Vec::new(),
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,
@@ -118,7 +119,9 @@ fn persisted_session_fixture(session_id: &str) -> PersistedAiSession {
                 retained_size_bytes: 2048,
                 shallow_size_bytes: Some(128),
                 suspect_score: Some(0.91),
-                instances: 2,
+                object_id: None,
+                retained_objects: Some(2),
+                suspects_total: None,
                 description: "CacheHolder retains request state after completion.".into(),
                 provenance: Vec::new(),
             }],
@@ -173,18 +176,6 @@ fn build_parse_table_fixture() -> Vec<u8> {
     write_record(&mut bytes, 0x22, &[0; 16]);
     write_record(&mut bytes, 0x23, &[0; 8]);
     write_record(&mut bytes, 0x0C, &[0; 12]);
-
-    bytes
-}
-
-fn build_fallback_leak_fixture() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"JAVA PROFILE 1.0.2\0");
-    bytes.extend_from_slice(&8u32.to_be_bytes());
-    bytes.extend_from_slice(&0u64.to_be_bytes());
-
-    write_record(&mut bytes, 0x01, b"synthetic-record");
-    write_record(&mut bytes, 0x0C, &[]);
 
     bytes
 }
@@ -311,7 +302,7 @@ fn test_parse_prints_summary() {
 
     cmd.args(["parse", fixture_path.as_str()]);
     cmd.assert().success().stdout(
-        predicate::str::contains("Estimated objects:")
+        predicate::str::contains("Objects: not available")
             .and(predicate::str::contains("File size:"))
             .and(predicate::str::contains("Total HPROF records:")),
     );
@@ -352,7 +343,7 @@ fn test_parse_nonexistent_file() {
 
 #[test]
 fn test_leaks_succeeds() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -362,7 +353,7 @@ fn test_leaks_succeeds() {
 
 #[test]
 fn test_leaks_with_package_filter() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -372,7 +363,7 @@ fn test_leaks_with_package_filter() {
 
 #[test]
 fn test_leaks_with_severity_filter() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -382,7 +373,7 @@ fn test_leaks_with_severity_filter() {
 
 #[test]
 fn test_leaks_prints_confirmation_when_no_suspects_match() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -400,7 +391,7 @@ fn test_leaks_prints_confirmation_when_no_suspects_match() {
 
 #[test]
 fn test_leaks_emits_table_and_readable_detail_blocks() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -413,20 +404,19 @@ fn test_leaks_emits_table_and_readable_detail_blocks() {
     let stdout = normalized_stdout(&output.stdout);
 
     assert!(stdout.contains("Potential leaks:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert!(stdout.contains("com.example.CacheLeak"));
     assert!(stdout.contains("Cache"));
 
     assert!(stdout.contains("Leak:"));
     assert!(stdout.contains("Description:"));
-    assert!(stdout.contains("Provenance:"));
-    assert!(stdout.contains("SYNTHETIC"));
-    assert!(stdout.contains("FALLBACK"));
+    assert!(!stdout.contains("SYNTHETIC"));
+    assert!(!stdout.contains("FALLBACK"));
 }
 
 #[test]
 fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.really.long.package.name.with.deep.nesting.for.truncation.regression.CacheLeakCandidate"]));
     let fixture_path = path_arg(fixture.path());
     let long_package =
         "com.example.really.long.package.name.with.deep.nesting.for.truncation.regression";
@@ -452,7 +442,7 @@ fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
     let truncated_leak_id = truncate_for_assert(full_leak_id, 20);
 
     assert!(stdout.contains("Potential leaks:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert_ne!(truncated_leak_id, full_leak_id);
     assert!(stdout.contains(&truncated_leak_id));
     assert!(stdout.contains("Full leak IDs for truncated rows:"));
@@ -465,7 +455,10 @@ fn test_leaks_prints_full_ids_and_class_names_after_table_truncation() {
 
 #[test]
 fn test_leaks_discloses_colliding_truncated_ids_with_row_stable_mapping() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&[
+        "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression.CacheHolder",
+        "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression.ArrayListHolder",
+    ]));
     let fixture_path = path_arg(fixture.path());
     let long_package =
         "com.example.really.long.package.name.with.deep.nesting.for.row.stable.id.regression";
@@ -511,7 +504,7 @@ fn test_leaks_discloses_colliding_truncated_ids_with_row_stable_mapping() {
 
 #[test]
 fn test_chat_starts_with_shortlist_and_help() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -534,9 +527,9 @@ fn test_chat_starts_with_shortlist_and_help() {
     assert!(stdout.contains("Analyzed heap:"));
     assert!(stdout.contains(&fixture_path));
     assert!(stdout.contains("Top leak candidates:"));
-    assert!(stdout.contains("Leak ID Class Kind Severity Retained Instances"));
+    assert!(stdout.contains("Leak ID Class Kind Severity Retained Objects"));
     assert_eq!(
-        count_occurrences(&stdout, "Leak ID Class Kind Severity Retained Instances"),
+        count_occurrences(&stdout, "Leak ID Class Kind Severity Retained Objects"),
         1
     );
     assert!(stdout.contains("Commands: /focus <leak-id>, /list, /help, /exit"));
@@ -544,7 +537,7 @@ fn test_chat_starts_with_shortlist_and_help() {
 
 #[test]
 fn test_chat_answers_a_question_in_rules_mode() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -571,7 +564,7 @@ fn test_chat_answers_a_question_in_rules_mode() {
 
 #[test]
 fn test_chat_focuses_on_selected_leak() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -602,7 +595,7 @@ fn test_chat_focuses_on_selected_leak() {
 
 #[test]
 fn test_chat_rejects_invalid_focus_target_and_continues() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -635,7 +628,7 @@ fn test_chat_rejects_invalid_focus_target_and_continues() {
 
 #[test]
 fn test_chat_bare_focus_prints_usage_and_does_not_ask_ai() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("chat-low.toml");
@@ -704,7 +697,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
             request.contains("question=Why is this leaking?"),
             "{request}"
         );
-        assert!(request.contains("leak_sampled=3"), "{request}");
+        assert!(request.contains("leak_sampled=1"), "{request}");
 
         let reply = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
@@ -715,7 +708,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
         stream.flush().unwrap();
     });
 
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let config_path = sandbox.path().join("provider-chat.toml");
@@ -750,7 +743,7 @@ fn test_chat_with_provider_mode_sends_chat_follow_up_prompt_and_renders_response
 
 #[test]
 fn test_chat_default_config_reports_healthy_heap_when_fallback_leaks_are_below_threshold() {
-    let fixture = write_fixture(&build_fallback_leak_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, _sandbox) = cli_command();
 
@@ -845,7 +838,7 @@ fn ci_check_fails_on_above_threshold_returns_one() {
         "policy-fail.toml",
         format!(
             "[[rule]]\nid = \"heap-budget\"\npredicate = \"total_bytes\"\nop = \"<=\"\nvalue = {}\nseverity = \"error\"\n",
-            fixture_bytes.len().saturating_sub(1) as u64
+            1_u64
         ),
     );
     let policy_arg = path_arg(&policy_path);
@@ -1414,6 +1407,15 @@ fn flamegraph_format_json_writes_envelope() {
         json.get("frame_count").and_then(Value::as_u64).is_some(),
         "{json}"
     );
+    let bytes = |field: &str| json.get(field).and_then(Value::as_u64).unwrap();
+    let shown: u64 = json["stacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stack| stack["weight"].as_u64().unwrap())
+        .sum();
+    assert_eq!(shown + bytes("not_shown"), bytes("heap_bytes"), "{json}");
+    assert_eq!(bytes("total_weight"), bytes("heap_bytes"), "{json}");
 }
 
 #[test]
@@ -1560,7 +1562,7 @@ fn flamegraph_explicit_deep_with_large_file_warns_but_proceeds() {
 
 #[test]
 fn flamegraph_min_fraction_truncates_to_other() {
-    let fixture = write_fixture(&build_thread_stack_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let output_path = sandbox.path().join("flame-truncated.json");
@@ -1620,6 +1622,26 @@ fn flamegraph_max_frames_caps_count() {
         .and_then(Value::as_u64)
         .expect("frame_count should be present");
     assert!(frame_count <= 2, "{json}");
+}
+
+#[test]
+fn flamegraph_says_when_max_frames_is_cut() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let fixture_path = path_arg(fixture.path());
+
+    for (frames, said) in [("100000", false), ("1000000000", true)] {
+        let (mut cmd, sandbox) = cli_command();
+        let output_arg = path_arg(&sandbox.path().join("flame.json"));
+        let output = cmd
+            .args(["flamegraph", fixture_path.as_str(), "-o", &output_arg])
+            .args(["--format", "json", "--max-frames", frames])
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{}", stdout_string(&output.stderr));
+        let text = stdout_string(&output.stdout);
+        assert_eq!(text.contains("cut to 100000"), said, "{text}");
+    }
 }
 
 #[test]
@@ -1787,7 +1809,7 @@ fn cli_analyze_mode_overview_emits_overview_sections() {
         stdout.contains("Top Classes by Approximate Shallow Bytes"),
         "{stdout}"
     );
-    assert!(stdout.contains("com/example/Node"), "{stdout}");
+    assert!(stdout.contains("com.example.Node"), "{stdout}");
 }
 
 #[test]
@@ -1875,7 +1897,7 @@ fn cli_parse_mode_overview_emits_overview_sections() {
         stdout.contains("Overview mode (streaming, no object graph)"),
         "{stdout}"
     );
-    assert!(stdout.contains("com/example/Node"), "{stdout}");
+    assert!(stdout.contains("com.example.Node"), "{stdout}");
 }
 
 #[test]
@@ -1896,11 +1918,19 @@ fn test_analyze_json_with_ai_includes_ai_section() {
         .get("ai")
         .and_then(Value::as_object)
         .expect("ai object");
-    assert!(ai.contains_key("model"));
     assert!(ai.contains_key("summary"));
-    assert!(ai.contains_key("recommendations"));
-    assert!(ai.contains_key("confidence"));
     assert!(ai.contains_key("wire"));
+    // Built-in rules call no model, so they report none and no confidence.
+    assert!(!ai.contains_key("model"));
+    assert!(!ai.contains_key("confidence"));
+    let response = ai["wire"]["response"].as_str().unwrap();
+    assert!(!response.contains("model=") && !response.contains("confidence_pct="));
+    let recommendations = ai["recommendations"].as_array().unwrap();
+    let mut seen = Vec::new();
+    for item in recommendations {
+        assert!(!seen.contains(&item), "{recommendations:?}");
+        seen.push(item);
+    }
 }
 
 #[test]
@@ -2522,7 +2552,7 @@ fn test_parse_real_heap_dump() {
     assert!(output.status.success());
     let stdout = normalized_stdout(&output.stdout);
     assert!(stdout.contains("HEAP_DUMP_SEGMENT"));
-    assert!(stdout.contains("Estimated objects:"));
+    assert!(stdout.contains("Objects: not available"));
     assert!(stdout.contains("File size:"));
 }
 
@@ -2661,7 +2691,7 @@ fn test_gc_path_with_max_depth() {
         "gc-path",
         fixture_path.as_str(),
         "--object-id",
-        "0x1000",
+        "0x2000",
         "--max-depth",
         "2",
     ]);
@@ -2677,21 +2707,35 @@ fn test_diff_same_file() {
     cmd.args(["diff", fixture_path.as_str(), fixture_path.as_str()]);
     cmd.assert().success().stdout(
         predicate::str::contains("Heap diff:")
-            .and(predicate::str::contains("Delta size: +0.00 MB"))
+            .and(predicate::str::contains("Delta size: +0 B"))
             .and(predicate::str::contains("Delta objects: +0")),
     );
 }
 
 #[test]
 fn test_fix_succeeds() {
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_graph_fixture());
     let fixture_path = path_arg(fixture.path());
-    let (mut cmd, _sandbox) = cli_command();
+    let (mut cmd, sandbox) = cli_command();
+    let project_root = sandbox.path().join("repo");
+    let source_dir = project_root.join("src/main/java/com/example");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::write(source_dir.join("BigCache.java"), "class BigCache {}\n").unwrap();
 
-    cmd.args(["fix", fixture_path.as_str()]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("Fix for ").and(predicate::str::contains("Patch:")));
+    cmd.args([
+        "fix",
+        fixture_path.as_str(),
+        "--leak-id",
+        "com.example.BigCache",
+        "--project-root",
+        project_root.to_string_lossy().as_ref(),
+    ]);
+    cmd.assert().success().stdout(
+        predicate::str::contains("Fix for ")
+            .and(predicate::str::contains("Patch:"))
+            .and(predicate::str::contains("template, no model"))
+            .and(predicate::str::contains("confidence").not()),
+    );
 }
 
 #[test]
@@ -2729,7 +2773,7 @@ fn test_fix_with_provider_mode_returns_ai_backed_patch() {
         stream.flush().unwrap();
     });
 
-    let fixture = write_fixture(&build_simple_fixture());
+    let fixture = write_fixture(&build_leak_fixture(&["com.example.CacheLeak"]));
     let fixture_path = path_arg(fixture.path());
     let (mut cmd, sandbox) = cli_command();
     let project_root = sandbox.path().join("repo");
@@ -2762,6 +2806,8 @@ fn test_fix_with_provider_mode_returns_ai_backed_patch() {
             config_path.to_string_lossy().as_ref(),
             "fix",
             fixture_path.as_str(),
+            "--leak-id",
+            "com.example.CacheLeak",
             "--project-root",
             project_root.to_string_lossy().as_ref(),
         ])
@@ -2784,7 +2830,7 @@ fn test_explain_invalid_leak_id_errors() {
     let fixture_path = if real_fixture_path.exists() {
         real_fixture_path
     } else {
-        synthetic_fixture = write_fixture(&build_simple_fixture());
+        synthetic_fixture = write_fixture(&build_graph_fixture());
         synthetic_fixture.path().to_path_buf()
     };
     let fixture_arg = path_arg(&fixture_path);
@@ -2812,7 +2858,7 @@ fn test_fix_invalid_leak_id_errors() {
     let fixture_path = if real_fixture_path.exists() {
         real_fixture_path
     } else {
-        synthetic_fixture = write_fixture(&build_simple_fixture());
+        synthetic_fixture = write_fixture(&build_graph_fixture());
         synthetic_fixture.path().to_path_buf()
     };
     let fixture_arg = path_arg(&fixture_path);
@@ -3569,6 +3615,15 @@ fn test_serve_propose_fix_reads_persisted_session_from_stdio() {
     let session = persisted_session_fixture("session-fix-1");
     seed_persisted_ai_session(&sessions_dir, &session);
 
+    let project_root = sandbox.path().join("repo");
+    let source_dir = project_root.join("src/main/java/com/example");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::write(
+        source_dir.join("CacheHolder.java"),
+        "class CacheHolder {}\n",
+    )
+    .unwrap();
+
     let config_path = sandbox.path().join("serve-session-fix.toml");
     fs::write(
         &config_path,
@@ -3584,7 +3639,8 @@ fn test_serve_propose_fix_reads_persisted_session_from_stdio() {
         "method": "propose_fix",
         "params": {
             "session_id": session.session_id,
-            "style": FixStyle::Minimal
+            "style": FixStyle::Minimal,
+            "project_root": project_root
         }
     })
     .to_string()
@@ -3891,4 +3947,111 @@ fn test_invalid_config_file_shows_error() {
     cmd.assert()
         .failure()
         .stderr(predicate::str::contains("TOML").or(predicate::str::contains("config")));
+}
+
+#[test]
+fn text_reports_do_not_round_small_sizes_to_zero() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let (mut command, _sandbox) = cli_command();
+    let output = command
+        .args(["analyze"])
+        .arg(fixture.path())
+        .args(["--top-instances", "--strings", "--threads", "--collections"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("0.00 MB"), "{text}");
+    assert!(text.contains(" B "), "{text}");
+
+    for args in [&["parse"][..], &["analyze", "--format", "toon"][..]] {
+        let (mut command, _sandbox) = cli_command();
+        let output = command.args(args).arg(fixture.path()).output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for zero in ["0.00 GB", "0.00 MB", "_gb=0.00\n", "_mb=0.00\n"] {
+            assert!(!text.contains(zero), "{args:?}: {text}");
+        }
+    }
+}
+
+#[test]
+fn analyze_writes_every_requested_report_in_every_format() {
+    let fixture = write_fixture(&build_graph_fixture());
+    let dir = tempfile::tempdir().unwrap();
+    let flags = [
+        "--threads",
+        "--strings",
+        "--collections",
+        "--duplicate-arrays",
+        "--top-instances",
+    ];
+    for (format, headings) in [
+        (
+            "toon",
+            [
+                "section thread_report",
+                "section string_report",
+                "section collection_report",
+                "section array_report",
+                "section top_instances",
+            ],
+        ),
+        (
+            "markdown",
+            [
+                "## Threads",
+                "## Strings",
+                "## Collections",
+                "## Duplicate Arrays",
+                "## Top Instances",
+            ],
+        ),
+        (
+            "html",
+            [
+                "<h2>Threads",
+                "<h2>Strings",
+                "<h2>Collections",
+                "<h2>Duplicate Arrays",
+                "<h2>Top Instances",
+            ],
+        ),
+        (
+            "text",
+            [
+                "## Threads",
+                "## Strings",
+                "## Collections",
+                "## Duplicate Arrays",
+                "## Top Instances",
+            ],
+        ),
+    ] {
+        let path = dir.path().join(format);
+        let (mut command, _sandbox) = cli_command();
+        command
+            .arg("analyze")
+            .arg(fixture.path())
+            .args(flags)
+            .args(["--format", format, "-o"])
+            .arg(&path)
+            .assert()
+            .success();
+        let report = fs::read_to_string(&path).unwrap();
+        for heading in headings {
+            assert!(report.contains(heading), "{format} {heading}: {report}");
+        }
+        assert!(report.contains("object_id"), "{format}: {report}");
+    }
+
+    let (mut command, _sandbox) = cli_command();
+    command
+        .arg("analyze")
+        .arg(fixture.path())
+        .args(flags)
+        .args(["--mode", "overview"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Not shown in overview mode"));
 }

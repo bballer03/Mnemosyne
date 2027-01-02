@@ -1,5 +1,6 @@
 use crate::{
-    analysis::LeakSeverity, diff::ObjectDiffReport, AnalysisMode, GcRootKind, ProvenanceKind,
+    analysis::LeakSeverity, diff::ObjectDiffReport, graph::metrics::retained_size_of_classes,
+    hprof::ObjectGraph, AnalysisMode, GcRootKind, ProvenanceKind,
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -19,10 +20,23 @@ use super::{
 /// byte -- the same additive-parameter shape used for `requested_mode`
 /// when deep-only predicates were introduced.
 pub fn evaluate(
+    policy: &super::Policy,
+    input: &PolicyInput<'_>,
+    requested_mode: AnalysisMode,
+    object_diff: Option<&ObjectDiffReport>,
+) -> PolicyResult {
+    evaluate_with_graph(policy, input, requested_mode, object_diff, None)
+}
+
+/// [`evaluate`] with the object graph the input was computed from. A
+/// `retained_size` rule whose `class_pattern` matches several classes needs it:
+/// without it that rule is not available.
+pub fn evaluate_with_graph(
     policy: &Policy,
     input: &PolicyInput<'_>,
     requested_mode: AnalysisMode,
     object_diff: Option<&ObjectDiffReport>,
+    graph: Option<&ObjectGraph>,
 ) -> PolicyResult {
     let mut result = PolicyResult {
         mode_used: input.mode_used(),
@@ -41,7 +55,7 @@ pub fn evaluate(
                     severity: super::Severity::Critical,
                     message: format!(
                         "deep-only predicate `{}` cannot run in explicit overview mode",
-                        rule.id
+                        predicate_name(rule.predicate)
                     ),
                     actual: Value::Null,
                     expected: Value::Null,
@@ -57,7 +71,7 @@ pub fn evaluate(
             continue;
         }
 
-        let Some(outcome) = evaluate_rule(rule, input, object_diff) else {
+        let Some(outcome) = evaluate_rule(rule, input, object_diff, graph) else {
             result.skipped.push(SkippedRule {
                 rule_id: rule.id.clone(),
                 reason: SkipReason::UnsupportedInThisMode,
@@ -88,6 +102,9 @@ pub fn evaluate(
     result
 }
 
+/// How many of the classes a pattern matched a rule's message names.
+const NAMED_CLASSES: usize = 5;
+
 struct RuleOutcome {
     passed: bool,
     actual: Value,
@@ -99,19 +116,26 @@ fn evaluate_rule(
     rule: &super::PolicyRule,
     input: &PolicyInput<'_>,
     object_diff: Option<&ObjectDiffReport>,
+    graph: Option<&ObjectGraph>,
 ) -> Option<RuleOutcome> {
     match rule.predicate {
-        Predicate::TotalBytes => {
-            let actual = match input {
-                PolicyInput::Deep(response) => response.summary.total_size_bytes,
-                PolicyInput::Overview(summary) => summary.total_size_bytes,
+        Predicate::TotalBytes | Predicate::TotalInstances => {
+            let (what, actual) = match (rule.predicate, input) {
+                (Predicate::TotalBytes, PolicyInput::Deep(response)) => {
+                    ("total bytes", response.summary.total_size_bytes)
+                }
+                (Predicate::TotalBytes, PolicyInput::Overview(_)) => ("total bytes", None),
+                (_, PolicyInput::Deep(response)) => {
+                    ("total instances", response.summary.total_objects)
+                }
+                (_, PolicyInput::Overview(_)) => ("total instances", None),
             };
-            Some(evaluate_numeric(rule, actual))
-        }
-        Predicate::TotalInstances => {
-            let actual = match input {
-                PolicyInput::Deep(response) => response.summary.total_objects,
-                PolicyInput::Overview(summary) => summary.total_instances,
+            let Some(actual) = actual else {
+                return Some(invalid_rule_outcome(
+                    Value::Null,
+                    json!(rule.threshold),
+                    format!("{what} is not available: it needs an object graph"),
+                ));
             };
             Some(evaluate_numeric(rule, actual))
         }
@@ -209,10 +233,18 @@ fn evaluate_rule(
             };
 
             let actual = match parse_retained_size_scope(rule.scope.as_deref()) {
-                Some(RetainedSizeScope::Class) => match retained_size_for_class(rule, response) {
-                    Ok(actual) => actual,
-                    Err(outcome) => return Some(outcome),
-                },
+                Some(RetainedSizeScope::Class) => {
+                    match retained_size_for_class(rule, response, graph) {
+                        Ok((actual, matched)) => {
+                            let mut outcome = evaluate_numeric(rule, actual);
+                            if let Some(matched) = matched {
+                                outcome.message = format!("{} ({matched})", outcome.message);
+                            }
+                            return Some(outcome);
+                        }
+                        Err(outcome) => return Some(outcome),
+                    }
+                }
                 Some(RetainedSizeScope::LeakSuspect) => {
                     match retained_size_for_leak_suspect(rule, response) {
                         Ok(actual) => actual,
@@ -238,13 +270,14 @@ fn evaluate_rule(
                 return None;
             };
 
-            let actual = response
-                .graph
-                .dominators
-                .iter()
-                .filter(|node| node.immediate_dominator.is_none())
-                .count() as u64;
-            Some(evaluate_numeric(rule, actual))
+            let Some(actual) = response.graph.dominator_root_count else {
+                return Some(invalid_rule_outcome(
+                    Value::Null,
+                    json!(rule.threshold),
+                    "dominator root count is not available: there is no object graph".into(),
+                ));
+            };
+            Some(evaluate_numeric(rule, actual as u64))
         }
         Predicate::ClassloaderLeakCount => {
             let PolicyInput::Deep(response) = input else {
@@ -655,69 +688,100 @@ fn parse_retained_size_scope(scope: Option<&str>) -> Option<RetainedSizeScope> {
     }
 }
 
+/// Retained size of all instances of the classes a rule names, and for a
+/// `class_pattern` which classes it matched. One class is read from the class
+/// histogram; several are one set, whose size the graph gives.
 fn retained_size_for_class(
     rule: &super::PolicyRule,
     response: &crate::AnalyzeResponse,
-) -> Result<u64, RuleOutcome> {
-    if let Some(class_name) = &rule.class {
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| leak.class_name == *class_name)
-            .map(|leak| leak.retained_size_bytes)
-            .sum());
-    }
-
-    if let Some(pattern) = rule.class_pattern.as_deref() {
-        let regex = Regex::new(pattern).map_err(|err| {
+    graph: Option<&ObjectGraph>,
+) -> Result<(u64, Option<String>), RuleOutcome> {
+    let regex = match (&rule.class, rule.class_pattern.as_deref()) {
+        (Some(_), _) => None,
+        (None, Some(pattern)) => Some(Regex::new(pattern).map_err(|err| {
             invalid_rule_outcome(
                 json!(pattern),
                 json!("valid class regex"),
                 format!("invalid class_pattern regex for rule '{}': {err}", rule.id),
             )
-        })?;
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| regex.is_match(&leak.class_name))
-            .map(|leak| leak.retained_size_bytes)
-            .sum());
-    }
+        })?),
+        (None, None) => {
+            return Err(invalid_rule_outcome(
+                Value::Null,
+                json!(["class", "class_pattern"]),
+                format!(
+                    "retained_size rule '{}' with scope=class requires class or class_pattern",
+                    rule.id
+                ),
+            ))
+        }
+    };
+    let not_available = |reason: &str| {
+        invalid_rule_outcome(
+            Value::Null,
+            json!(rule.threshold),
+            format!("retained size is not available: {reason}"),
+        )
+    };
 
-    Err(invalid_rule_outcome(
-        Value::Null,
-        json!(["class", "class_pattern"]),
-        format!(
-            "retained_size rule '{}' with scope=class requires class or class_pattern",
-            rule.id
-        ),
-    ))
+    let histogram = response
+        .histogram
+        .as_ref()
+        .filter(|histogram| histogram.group_by == crate::HistogramGroupBy::Class)
+        .ok_or_else(|| not_available("there is no class histogram"))?;
+    let mut matched = histogram.entries.iter().filter(|entry| {
+        entry.instance_count > 0
+            && match &regex {
+                Some(regex) => regex.is_match(&entry.key),
+                None => rule.class.as_deref() == Some(entry.key.as_str()),
+            }
+    });
+    let Some(entry) = matched.next() else {
+        let note = regex.map(|_| "class_pattern matches no class".to_string());
+        return Ok((0, note));
+    };
+    if matched.next().is_none() {
+        let note = regex.map(|_| format!("class_pattern matches {}", entry.key));
+        return Ok((entry.retained_size, note));
+    }
+    // Classes can hold each other's objects, so their sizes do not add up.
+    let (Some(graph), Some(regex)) = (graph, regex) else {
+        return Err(not_available(
+            "class_pattern matches several classes, whose retained sizes overlap, \
+             and there is no object graph",
+        ));
+    };
+    let (retained, names) = retained_size_of_classes(graph, |name| regex.is_match(name));
+    let mut note = format!(
+        "retained set of the {} classes class_pattern matches: {}",
+        names.len(),
+        names[..names.len().min(NAMED_CLASSES)].join(", ")
+    );
+    if names.len() > NAMED_CLASSES {
+        note.push_str(&format!(" and {} more", names.len() - NAMED_CLASSES));
+    }
+    Ok((retained, Some(note)))
 }
 
+/// Retained size of the leak suspect a rule names; the largest one for a class.
 fn retained_size_for_leak_suspect(
     rule: &super::PolicyRule,
     response: &crate::AnalyzeResponse,
 ) -> Result<u64, RuleOutcome> {
-    if let Some(leak_id) = &rule.leak_id {
-        return Ok(response
+    let largest = |matches: &dyn Fn(&crate::analysis::LeakInsight) -> bool| {
+        response
             .leaks
             .iter()
-            .find(|leak| leak.id == *leak_id)
-            .map(|leak| leak.retained_size_bytes)
-            .unwrap_or_default());
-    }
-
-    if let Some(class_name) = &rule.class {
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| leak.class_name == *class_name)
+            .filter(|leak| matches(leak))
             .map(|leak| leak.retained_size_bytes)
             .max()
-            .unwrap_or_default());
-    }
+    };
 
-    if let Some(pattern) = rule.class_pattern.as_deref() {
+    let found = if let Some(leak_id) = &rule.leak_id {
+        largest(&|leak| leak.id == *leak_id)
+    } else if let Some(class_name) = &rule.class {
+        largest(&|leak| leak.class_name == *class_name)
+    } else if let Some(pattern) = rule.class_pattern.as_deref() {
         let regex = Regex::new(pattern).map_err(|err| {
             invalid_rule_outcome(
                 json!(pattern),
@@ -725,23 +789,27 @@ fn retained_size_for_leak_suspect(
                 format!("invalid class_pattern regex for rule '{}': {err}", rule.id),
             )
         })?;
-        return Ok(response
-            .leaks
-            .iter()
-            .filter(|leak| regex.is_match(&leak.class_name))
-            .map(|leak| leak.retained_size_bytes)
-            .max()
-            .unwrap_or_default());
-    }
+        largest(&|leak| regex.is_match(&leak.class_name))
+    } else {
+        return Err(invalid_rule_outcome(
+            Value::Null,
+            json!(["leak_id", "class", "class_pattern"]),
+            format!(
+                "retained_size rule '{}' with scope=leak_suspect requires leak_id, class, or class_pattern",
+                rule.id
+            ),
+        ));
+    };
 
-    Err(invalid_rule_outcome(
-        Value::Null,
-        json!(["leak_id", "class", "class_pattern"]),
-        format!(
-            "retained_size rule '{}' with scope=leak_suspect requires leak_id, class, or class_pattern",
-            rule.id
-        ),
-    ))
+    // Only some objects are listed as suspects, so no match says nothing
+    // about their size.
+    found.ok_or_else(|| {
+        invalid_rule_outcome(
+            Value::Null,
+            json!(rule.threshold),
+            "retained size is not available: no leak suspect matches".into(),
+        )
+    })
 }
 
 fn parse_gc_root_kind(kind: &str) -> Option<GcRootKind> {
@@ -755,6 +823,7 @@ fn parse_gc_root_kind(kind: &str) -> Option<GcRootKind> {
         "monitor_used" => Some(GcRootKind::MonitorUsed),
         "thread_object" => Some(GcRootKind::ThreadObject),
         "other" | "unknown" => Some(GcRootKind::Unknown),
+        "unreachable" => Some(GcRootKind::Unreachable),
         _ => None,
     }
 }
@@ -859,9 +928,8 @@ mod tests {
         OverviewSummary {
             heap_path: "heap.hprof".into(),
             total_bytes_processed: total_size_bytes,
-            total_size_bytes,
             total_record_count: 1,
-            total_instances,
+            total_object_records: total_instances,
             loaded_class_count,
             class_stats: OverviewClassStats {
                 entries: class_entries,
@@ -929,8 +997,9 @@ mod tests {
             overview: None,
             summary: HeapSummary {
                 heap_path: "heap.hprof".into(),
-                total_objects,
-                total_size_bytes,
+                total_objects: Some(total_objects),
+                total_size_bytes: Some(total_size_bytes),
+                file_size_bytes: None,
                 classes,
                 generated_at: SystemTime::UNIX_EPOCH,
                 header: None,
@@ -949,6 +1018,7 @@ mod tests {
                 node_count: dominators.len(),
                 edge_count: 0,
                 dominators,
+                dominator_root_count: None,
             },
             ai: None,
             histogram,
@@ -994,7 +1064,9 @@ mod tests {
             retained_size_bytes: retained_size,
             shallow_size_bytes: Some(retained_size / 2),
             suspect_score: None,
-            instances: 1,
+            object_id: None,
+            retained_objects: Some(1),
+            suspects_total: None,
             description: format!("{class_name} retains {retained_size} bytes"),
             provenance: Vec::new(),
         }
@@ -1016,6 +1088,7 @@ mod tests {
         DuplicateClassGroup {
             class_name: class_name.to_string(),
             loader_count: loader_object_ids.len(),
+            class_count: loader_object_ids.len(),
             loader_object_ids,
         }
     }
@@ -1028,6 +1101,7 @@ mod tests {
             loaders: Vec::new(),
             potential_leaks: Vec::new(),
             duplicate_classes,
+            same_loader_duplicates: Vec::new(),
         });
         response
     }
@@ -1079,74 +1153,22 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_total_bytes_pass_when_below_threshold() {
-        let overview = overview_summary(1024 * 1024, 10, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "total-heap-budget",
-            Predicate::TotalBytes,
-            Comparison::Lt,
-            2 * 1024 * 1024,
-        ));
-
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
-
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations.len(), 1);
-        assert!(result.evaluations[0].passed);
-        assert_eq!(result.evaluations[0].actual, json!(1024 * 1024_u64));
-    }
-
-    #[test]
-    fn evaluate_total_bytes_fail_when_above_threshold() {
-        let overview = overview_summary(5 * 1024 * 1024, 10, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "total-heap-budget",
-            Predicate::TotalBytes,
-            Comparison::Lt,
-            2 * 1024 * 1024,
-        ));
-
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
-
-        assert_eq!(result.evaluations.len(), 1);
-        assert!(!result.evaluations[0].passed);
-        assert_eq!(result.violations.len(), 1);
-        assert_eq!(result.violations[0].rule_id, "total-heap-budget");
-        assert_eq!(result.violations[0].predicate, "total_bytes");
-        assert_eq!(result.violations[0].actual, json!(5 * 1024 * 1024_u64));
-        assert_eq!(result.violations[0].expected, json!(2 * 1024 * 1024_u64));
-        assert_eq!(result.violations[0].severity, Severity::Error);
-    }
-
-    #[test]
-    fn evaluate_total_instances_overview() {
+    fn overview_has_no_used_heap_or_object_count() {
         let overview = overview_summary(1024, 42, 3, Vec::new());
-        let policy = policy_with_rule(numeric_rule(
-            "instance-count-budget",
-            Predicate::TotalInstances,
-            Comparison::Eq,
-            42,
-        ));
+        for predicate in [Predicate::TotalBytes, Predicate::TotalInstances] {
+            let policy =
+                policy_with_rule(numeric_rule("budget", predicate, Comparison::Lt, u64::MAX));
 
-        let result = evaluate(
-            &policy,
-            &PolicyInput::Overview(&overview),
-            AnalysisMode::Overview,
-            None,
-        );
+            let result = evaluate(
+                &policy,
+                &PolicyInput::Overview(&overview),
+                AnalysisMode::Overview,
+                None,
+            );
 
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(42_u64));
+            assert!(!result.evaluations[0].passed);
+            assert_eq!(result.evaluations[0].actual, Value::Null);
+        }
     }
 
     #[test]
@@ -1353,7 +1375,7 @@ mod tests {
         assert_eq!(result.violations[0].severity, Severity::Critical);
         assert_eq!(
             result.violations[0].message,
-            "deep-only predicate `no-critical-leaks` cannot run in explicit overview mode"
+            "deep-only predicate `leak_count` cannot run in explicit overview mode"
         );
     }
 
@@ -1588,12 +1610,8 @@ mod tests {
             4096,
             128,
             Vec::new(),
+            vec![histogram_entry("com.example.Cache", 3, 300, 3072)],
             Vec::new(),
-            vec![
-                deep_leak("leak-1", "com.example.Cache", LeakSeverity::High, 2048),
-                deep_leak("leak-2", "com.example.Cache", LeakSeverity::High, 1024),
-                deep_leak("leak-3", "com.example.Other", LeakSeverity::Medium, 512),
-            ],
             Vec::new(),
             Vec::new(),
         );
@@ -1620,27 +1638,16 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_retained_size_per_class_pattern_aggregates() {
+    fn evaluate_retained_size_per_class_pattern_over_several_classes_is_not_available() {
         let response = deep_response_with_details(
             4096,
             128,
             Vec::new(),
-            Vec::new(),
             vec![
-                deep_leak(
-                    "leak-1",
-                    "com.example.cache.Primary",
-                    LeakSeverity::High,
-                    2048,
-                ),
-                deep_leak(
-                    "leak-2",
-                    "com.example.cache.Secondary",
-                    LeakSeverity::High,
-                    1024,
-                ),
-                deep_leak("leak-3", "com.example.Other", LeakSeverity::Medium, 512),
+                histogram_entry("com.example.cache.Primary", 1, 100, 2048),
+                histogram_entry("com.example.cache.Secondary", 1, 100, 1024),
             ],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -1662,8 +1669,75 @@ mod tests {
             None,
         );
 
-        assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(3072_u64));
+        assert_eq!(result.violations.len(), 1);
+        assert_eq!(result.evaluations[0].actual, serde_json::Value::Null);
+        assert!(result.violations[0].message.contains("not available"));
+    }
+
+    #[test]
+    fn evaluate_retained_size_over_several_classes_is_their_retained_set() {
+        use crate::hprof::{ClassInfo, GcRoot, GcRootType, HeapObject, ObjectKind};
+
+        // Root 1 holds an `a.A` (2) and an `a.B` (3), which share object 4.
+        let mut graph = ObjectGraph::new(8);
+        for (class_obj_id, name) in [(100, "Root"), (101, "a.A"), (102, "a.B")] {
+            graph.insert_class(ClassInfo {
+                class_obj_id,
+                super_class_id: 0,
+                class_loader_id: 0,
+                instance_size: 0,
+                name: Some(name.into()),
+                instance_fields: Vec::new(),
+                static_references: Vec::new(),
+            });
+        }
+        for (id, class_id, references) in [
+            (1, 100, vec![2, 3]),
+            (2, 101, vec![4]),
+            (3, 102, vec![4]),
+            (4, 100, vec![]),
+        ] {
+            graph.insert_object(HeapObject {
+                id,
+                class_id,
+                shallow_size: 10,
+                references,
+                field_data: Vec::new(),
+                kind: ObjectKind::Instance,
+            });
+        }
+        graph.insert_gc_root(GcRoot {
+            object_id: 1,
+            root_type: GcRootType::StickyClass,
+        });
+        let response = deep_response_with_details(
+            40,
+            4,
+            Vec::new(),
+            vec![
+                histogram_entry("a.A", 1, 10, 10),
+                histogram_entry("a.B", 1, 10, 10),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut rule = numeric_rule("set", Predicate::RetainedSize, Comparison::Lt, 30);
+        rule.mode_requirement = ModeRequirement::DeepOnly;
+        rule.scope = Some("class".into());
+        rule.class_pattern = Some("^a\\.".into());
+
+        let result = evaluate_with_graph(
+            &policy_with_rule(rule),
+            &PolicyInput::Deep(&response),
+            AnalysisMode::Deep,
+            None,
+            Some(&graph),
+        );
+
+        // Both and what they share; neither alone retains object 4.
+        assert_eq!(result.evaluations[0].actual, json!(30_u64));
+        assert!(result.violations[0].message.contains("a.A, a.B"));
     }
 
     #[test]
@@ -1705,7 +1779,7 @@ leak_id = "leak-2"
     }
 
     #[test]
-    fn evaluate_retained_size_missing_class_returns_zero_actual_passes_when_threshold_positive() {
+    fn evaluate_retained_size_without_a_matching_suspect_is_not_available() {
         let response = deep_response_with_details(
             4096,
             128,
@@ -1717,6 +1791,46 @@ leak_id = "leak-2"
                 LeakSeverity::High,
                 2048,
             )],
+            Vec::new(),
+            Vec::new(),
+        );
+        for (leak_id, class, pattern) in [
+            (Some("leak-9"), None, None),
+            (None, Some("com.example.Missing"), None),
+            (None, None, Some("Missing$")),
+        ] {
+            let mut rule = numeric_rule(
+                "no-suspect",
+                Predicate::RetainedSize,
+                Comparison::Lt,
+                1_000_000,
+            );
+            rule.mode_requirement = ModeRequirement::DeepOnly;
+            rule.scope = Some("leak_suspect".into());
+            rule.leak_id = leak_id.map(str::to_string);
+            rule.class = class.map(str::to_string);
+            rule.class_pattern = pattern.map(str::to_string);
+
+            let result = evaluate(
+                &policy_with_rule(rule),
+                &PolicyInput::Deep(&response),
+                AnalysisMode::Deep,
+                None,
+            );
+
+            assert_eq!(result.violations.len(), 1);
+            assert!(result.violations[0].message.contains("not available"));
+        }
+    }
+
+    #[test]
+    fn evaluate_retained_size_missing_class_returns_zero_actual_passes_when_threshold_positive() {
+        let response = deep_response_with_details(
+            4096,
+            128,
+            Vec::new(),
+            vec![histogram_entry("com.example.Cache", 1, 100, 2048)],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -1744,24 +1858,22 @@ leak_id = "leak-2"
 
     #[test]
     fn evaluate_dominator_root_count() {
-        let response = deep_response_with_details(
+        // The list holds only the largest objects; the rule reads the count.
+        let mut response = deep_response_with_details(
             4096,
             128,
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec![
-                dominator_node("0x1", None),
-                dominator_node("0x2", Some("0x1")),
-                dominator_node("0x3", None),
-            ],
+            vec![dominator_node("0x1", None)],
             Vec::new(),
         );
+        response.graph.dominator_root_count = Some(20);
         let mut rule = numeric_rule(
             "dominator-root-cap",
             Predicate::DominatorRootCount,
             Comparison::Eq,
-            2,
+            20,
         );
         rule.mode_requirement = ModeRequirement::DeepOnly;
         let policy = policy_with_rule(rule);
@@ -1774,7 +1886,17 @@ leak_id = "leak-2"
         );
 
         assert!(result.violations.is_empty());
-        assert_eq!(result.evaluations[0].actual, json!(2_u64));
+        assert_eq!(result.evaluations[0].actual, json!(20_u64));
+
+        response.graph.dominator_root_count = None;
+        let result = evaluate(
+            &policy,
+            &PolicyInput::Deep(&response),
+            AnalysisMode::Deep,
+            None,
+        );
+        assert_eq!(result.violations.len(), 1);
+        assert!(result.violations[0].message.contains("not available"));
     }
 
     #[test]

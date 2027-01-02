@@ -76,12 +76,17 @@ export function LeakFixPage() {
       {showUnavailable ? <div>Fix proposal unavailable: {fix.error ?? "Required local context is missing."}</div> : null}
       {showError ? <div>Fix proposal failed: {fix.error ?? "Unknown error."}</div> : null}
       {showFallback ? <div>Fallback: provider-backed generation was unavailable, showing heuristic guidance.</div> : null}
+      {currentFix?.not_available ? <div>Fix not available: {currentFix.not_available}</div> : null}
       {currentFix?.suggestions.map((suggestion, index) => (
         <article key={`${suggestion.target_file ?? "suggestion"}:${index}`} style={cardStyle}>
           <div>{suggestion.description ?? "No description available."}</div>
           <div>Target file: {suggestion.target_file ?? "Unknown target"}</div>
           <div>Style: {suggestion.style ?? "Unknown"}</div>
-          <div>Confidence: {suggestion.confidence ?? 0}</div>
+          <div>
+            {suggestion.confidence === undefined
+              ? "Template suggestion (no model)"
+              : `Confidence: ${suggestion.confidence}`}
+          </div>
           <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>{suggestion.diff ?? "No diff preview available."}</pre>
         </article>
       ))}

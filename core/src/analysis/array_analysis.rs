@@ -28,7 +28,9 @@
 //! Named here as a deliberate, documented deferral rather than a silent
 //! gap, matching the design doc's own discipline for named exclusions.
 
-use crate::hprof::{ObjectGraph, ObjectKind};
+use crate::hprof::ObjectKind;
+use crate::operation::until_stopped;
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -64,38 +66,33 @@ pub struct ArrayReport {
 
 /// Detect duplicate-content primitive arrays in `graph`.
 ///
-/// Requires the heap to have been parsed with field data retained (the
-/// same `retain_field_data` precondition `analyze_strings` has for its
-/// backing-array reads) -- arrays whose `field_data` is empty are counted
-/// in `total_arrays` but excluded from grouping, since their content
-/// cannot be verified as identical rather than merely uninspected.
-pub fn analyze_duplicate_arrays(graph: &ObjectGraph, min_duplicate_count: usize) -> ArrayReport {
+/// Contents are read from the dump. An array whose content cannot be read is
+/// counted in `total_arrays` but not grouped.
+pub fn analyze_duplicate_arrays(graph: &impl Snapshot, min_duplicate_count: usize) -> ArrayReport {
     let mut total_arrays = 0usize;
     // Key: (element_type, length, content_hash) -> (count, max shallow_size seen).
     let mut grouped: HashMap<(u8, usize, u64), (usize, u64)> = HashMap::new();
 
-    for object in graph.objects.values() {
+    for object in until_stopped(graph.objects()) {
         let ObjectKind::PrimitiveArray {
             element_type,
             length,
-        } = object.kind
+        } = object.kind()
         else {
             continue;
         };
 
         total_arrays += 1;
 
-        if object.field_data.is_empty() {
+        if object.field_data().is_empty() {
             continue;
         }
 
-        let content_hash = xxhash_rust::xxh64::xxh64(&object.field_data, 0);
+        let content_hash = xxhash_rust::xxh64::xxh64(object.field_data(), 0);
         let key = (element_type, length as usize, content_hash);
-        let entry = grouped
-            .entry(key)
-            .or_insert((0, u64::from(object.shallow_size)));
+        let entry = grouped.entry(key).or_insert((0, object.shallow_size()));
         entry.0 += 1;
-        entry.1 = entry.1.max(u64::from(object.shallow_size));
+        entry.1 = entry.1.max(object.shallow_size());
     }
 
     let unique_contents = grouped.len();
@@ -164,7 +161,7 @@ mod tests {
         id: u64,
         element_type: u8,
         length: u32,
-        shallow_size: u32,
+        shallow_size: u64,
         field_data: Vec<u8>,
     ) {
         graph.objects.insert(

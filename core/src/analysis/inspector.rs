@@ -6,14 +6,14 @@
 //! `DominatorTree` accessors (`get_object` / `get_references` /
 //! `get_referrers` / `immediate_dominator` / `dominated_by` /
 //! `retained_size`) plus the existing typed field reader
-//! (`read_all_fields`), gated by `retain_field_data` — the same opt-in
-//! discipline already used by the string/collection analyzers. No new
+//! (`read_all_fields`). No new
 //! graph-walking algorithms are introduced here. See
-//! `docs/design/milestone-8-reachability-references.md` §6/§10 (Slice 8.C).
+//! `docs/archive/design/milestone-8-reachability-references.md` §6/§10 (Slice 8.C).
 
 use crate::analysis::string_analysis::extract_string_value;
 use crate::graph::{DominatorTree, VIRTUAL_ROOT_ID};
-use crate::hprof::{read_all_fields, FieldValue, ObjectGraph, ObjectId};
+use crate::hprof::{FieldValue, ObjectId, ObjectKind, DUMP_UNAVAILABLE};
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 
 /// A single typed instance field, rendered to a display string.
@@ -50,20 +50,29 @@ pub struct ObjectInspection {
     pub class_name: String,
     pub shallow_size: u64,
     pub retained_size: Option<u64>,
-    /// `Some(...)` only when `retain_field_data` was requested AND the
-    /// graph actually retained field data for this object (i.e. the heap
-    /// was parsed with `ParseOptions { retain_field_data: true }` and this
-    /// object has non-empty `field_data`).
+    /// The field values of an instance that has any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldValueEntry>>,
+    /// Why `fields` cannot be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields_unavailable: Option<String>,
+    /// The first [`REFERENCE_LIMIT`] of each list, with the length of the
+    /// whole list beside it.
     pub references_out: Vec<ObjectRef>,
+    pub references_out_total: usize,
     pub referrers_in: Vec<ObjectRef>,
+    pub referrers_in_total: usize,
     pub dominator_parent: Option<ObjectRef>,
     pub dominator_children: Vec<ObjectRef>,
+    pub dominator_children_total: usize,
 }
 
+/// How many entries of a reference list are given unless all are asked for. A
+/// class object has one referrer for every instance.
+pub const REFERENCE_LIMIT: usize = 100;
+
 /// Inspect a single object: identity/size, refs in/out, dominator context,
-/// and (opt-in) typed field values.
+/// and typed field values.
 ///
 /// Returns `None` when `object_id` does not exist in `graph` — callers map
 /// that to the "object id not found" error, reusing the same exit
@@ -75,33 +84,46 @@ pub struct ObjectInspection {
 /// no-dominator-tree convention already used by
 /// `analysis::referrers::analyze_by_referrer`.
 pub fn inspect_object(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     object_id: ObjectId,
-    retain_field_data: bool,
 ) -> Option<ObjectInspection> {
-    let object = graph.get_object(object_id)?;
-    let id_size = graph.identifier_size as usize;
+    inspect_object_with_limit(graph, dominator, object_id, REFERENCE_LIMIT)
+}
+
+/// [`inspect_object`] with lists of up to `limit` entries.
+pub fn inspect_object_with_limit(
+    graph: &impl Snapshot,
+    dominator: Option<&DominatorTree>,
+    object_id: ObjectId,
+    limit: usize,
+) -> Option<ObjectInspection> {
+    let object = graph.object(object_id)?;
+    let id_size = graph.identifier_size() as usize;
 
     let class_name = graph
-        .class_name(object.class_id)
-        .map(prettify_class_name)
+        .class_name(object.class_id())
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
 
-    let mut references_out_ids = graph.get_references(object_id);
+    let mut references_out_ids = graph.outbounds(object_id);
     references_out_ids.sort_unstable();
+    let references_out_total = references_out_ids.len();
     let references_out = references_out_ids
         .into_iter()
+        .take(limit)
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
-    let mut referrers_in_ids = graph.get_referrers(object_id);
-    referrers_in_ids.sort_unstable();
+    let referrers_in_ids = graph.inbounds(object_id);
+    let referrers_in_total = referrers_in_ids.len();
     let referrers_in = referrers_in_ids
         .into_iter()
+        .take(limit)
         .map(|id| object_ref(graph, id_size, id))
         .collect();
 
+    let mut dominator_children_total = 0;
     let (dominator_parent, dominator_children, retained_size) = match dominator {
         Some(dom) => {
             let parent = dom
@@ -109,10 +131,11 @@ pub fn inspect_object(
                 .filter(|&parent_id| parent_id != VIRTUAL_ROOT_ID)
                 .map(|parent_id| object_ref(graph, id_size, parent_id));
 
-            let mut children_ids = dom.dominated_by(object_id).to_vec();
-            children_ids.sort_unstable();
-            let children = children_ids
-                .into_iter()
+            let children = dom
+                .dominated_by(object_id)
+                .inspect(|_| dominator_children_total += 1)
+                .enumerate()
+                .filter_map(|(at, id)| (at < limit).then_some(id))
                 .map(|id| object_ref(graph, id_size, id))
                 .collect();
 
@@ -121,8 +144,12 @@ pub fn inspect_object(
         None => (None, Vec::new(), None),
     };
 
-    let fields = (retain_field_data && !object.field_data.is_empty()).then(|| {
-        read_all_fields(object, &graph.classes, graph.identifier_size)
+    let instance = object.kind() == ObjectKind::Instance;
+    let fields_unavailable =
+        (instance && !graph.values_available()).then(|| DUMP_UNAVAILABLE.to_string());
+    let fields = (instance && !object.field_data().is_empty()).then(|| {
+        graph
+            .fields(object)
             .into_iter()
             .map(|(name, value)| {
                 let (type_name, rendered_value) = render_field_value(graph, id_size, &value);
@@ -138,13 +165,17 @@ pub fn inspect_object(
     Some(ObjectInspection {
         object_id: format_object_id(object_id, id_size),
         class_name,
-        shallow_size: u64::from(object.shallow_size),
+        shallow_size: object.shallow_size(),
         retained_size,
         fields,
+        fields_unavailable,
         references_out,
+        references_out_total,
         referrers_in,
+        referrers_in_total,
         dominator_parent,
         dominator_children,
+        dominator_children_total,
     })
 }
 
@@ -156,7 +187,11 @@ pub fn inspect_object(
 /// calls — to render `java.lang.String` contents as a quoted literal;
 /// anything else renders as its hex object id, same convention as
 /// [`format_object_id`].
-fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -> (String, String) {
+fn render_field_value(
+    graph: &impl Snapshot,
+    id_size: usize,
+    value: &FieldValue,
+) -> (String, String) {
     match value {
         FieldValue::Boolean(v) => ("boolean".to_string(), v.to_string()),
         FieldValue::Byte(v) => ("byte".to_string(), v.to_string()),
@@ -173,9 +208,9 @@ fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -
         FieldValue::Double(v) => ("double".to_string(), v.to_string()),
         FieldValue::ObjectRef(Some(ref_id)) => {
             let type_name = graph
-                .get_object(*ref_id)
-                .and_then(|obj| graph.class_name(obj.class_id))
-                .map(prettify_class_name)
+                .object(*ref_id)
+                .and_then(|obj| graph.class_name(obj.class_id()))
+                .map(str::to_string)
                 .unwrap_or_else(|| "<unknown>".to_string());
             let rendered = extract_string_value(graph, *ref_id)
                 .map(|s| format!("\"{s}\""))
@@ -188,11 +223,11 @@ fn render_field_value(graph: &ObjectGraph, id_size: usize, value: &FieldValue) -
 
 /// Build a structured [`ObjectRef`], resolving the class name by looking
 /// the id up in `graph`.
-fn object_ref(graph: &ObjectGraph, id_size: usize, id: ObjectId) -> ObjectRef {
+fn object_ref(graph: &impl Snapshot, id_size: usize, id: ObjectId) -> ObjectRef {
     let class_name = graph
-        .get_object(id)
-        .and_then(|obj| graph.class_name(obj.class_id))
-        .map(prettify_class_name)
+        .object(id)
+        .and_then(|obj| graph.class_name(obj.class_id()))
+        .map(str::to_string)
         .unwrap_or_else(|| "<unknown>".to_string());
     ObjectRef {
         object_id: format_object_id(id, id_size),
@@ -206,13 +241,6 @@ fn object_ref(graph: &ObjectGraph, id_size: usize, id: ObjectId) -> ObjectRef {
 fn format_object_id(object_id: ObjectId, id_size: usize) -> String {
     let width = id_size * 2;
     format!("0x{object_id:0width$X}")
-}
-
-/// Convert an HPROF-internal class name (`com/example/Foo`) to its
-/// dotted display form (`com.example.Foo`), matching the convention
-/// already used by `core::graph::gc_path::prettify_class_name`.
-fn prettify_class_name(raw: &str) -> String {
-    raw.replace('/', ".")
 }
 
 #[cfg(test)]
@@ -249,7 +277,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
     ) {
         graph.objects.insert(
@@ -269,7 +297,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
         field_data: Vec<u8>,
     ) {
@@ -316,7 +344,7 @@ mod tests {
         let dominator = build_dominator_tree(&graph);
 
         let inspection =
-            inspect_object(&graph, Some(&dominator), 2, false).expect("object 2 must be found");
+            inspect_object(&graph, Some(&dominator), 2).expect("object 2 must be found");
 
         assert_eq!(inspection.object_id, "0x0000000000000002");
         assert_eq!(inspection.class_name, "com.example.Middle");
@@ -330,7 +358,7 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        let inspection = inspect_object(&graph, Some(&dominator), 2, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 2).unwrap();
 
         assert_eq!(
             inspection.references_out,
@@ -353,7 +381,7 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        let inspection = inspect_object(&graph, Some(&dominator), 2, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 2).unwrap();
 
         assert_eq!(
             inspection.dominator_parent,
@@ -378,7 +406,7 @@ mod tests {
 
         // Object 1 is itself a GC root: its immediate dominator is the
         // virtual super-root, which is not a real object.
-        let inspection = inspect_object(&graph, Some(&dominator), 1, false).unwrap();
+        let inspection = inspect_object(&graph, Some(&dominator), 1).unwrap();
 
         assert_eq!(inspection.dominator_parent, None);
     }
@@ -387,7 +415,7 @@ mod tests {
     fn no_dominator_tree_yields_none_retained_size_and_empty_dominator_data() {
         let graph = build_chain_graph();
 
-        let inspection = inspect_object(&graph, None, 2, false).unwrap();
+        let inspection = inspect_object(&graph, None, 2).unwrap();
 
         assert_eq!(inspection.retained_size, None);
         assert_eq!(inspection.dominator_parent, None);
@@ -399,41 +427,20 @@ mod tests {
         let graph = build_chain_graph();
         let dominator = build_dominator_tree(&graph);
 
-        assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF, false).is_none());
+        assert!(inspect_object(&graph, Some(&dominator), 0xDEAD_BEEF).is_none());
     }
 
     #[test]
-    fn retain_field_data_false_leaves_fields_none_even_with_data_present() {
-        let mut graph = ObjectGraph::new(8);
-        add_class(
-            &mut graph,
-            100,
-            "com.example.Holder",
-            vec![("count", field_types::INT)],
-        );
-        let mut field_bytes = Vec::new();
-        field_bytes.extend_from_slice(&42i32.to_be_bytes());
-        add_object_with_fields(&mut graph, 1, 100, 16, &[], field_bytes);
-
-        let inspection = inspect_object(&graph, None, 1, false).unwrap();
-
-        assert_eq!(inspection.fields, None);
-    }
-
-    #[test]
-    fn retain_field_data_true_but_no_data_retained_leaves_fields_none() {
+    fn an_instance_without_data_has_no_fields() {
         let graph = build_chain_graph();
 
-        // Object 2's class has no declared fields and field_data is empty
-        // (built via `add_object`, not `add_object_with_fields`) — this is
-        // the "parsed without retain_field_data" case.
-        let inspection = inspect_object(&graph, None, 2, true).unwrap();
+        let inspection = inspect_object(&graph, None, 2).unwrap();
 
         assert_eq!(inspection.fields, None);
     }
 
     #[test]
-    fn retain_field_data_true_populates_primitive_and_object_ref_fields() {
+    fn populates_primitive_and_object_ref_fields() {
         let mut graph = ObjectGraph::new(8);
         add_class(
             &mut graph,
@@ -449,7 +456,7 @@ mod tests {
         field_bytes.extend_from_slice(&2u64.to_be_bytes());
         add_object_with_fields(&mut graph, 1, 100, 24, &[2], field_bytes);
 
-        let inspection = inspect_object(&graph, None, 1, true).unwrap();
+        let inspection = inspect_object(&graph, None, 1).unwrap();
 
         let fields = inspection.fields.expect("fields must be populated");
         assert_eq!(fields.len(), 2);
@@ -462,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn retain_field_data_true_resolves_string_field_content() {
+    fn resolves_string_field_content() {
         let mut graph = ObjectGraph::new(8);
         add_class(
             &mut graph,
@@ -501,7 +508,7 @@ mod tests {
         label_field_bytes.extend_from_slice(&2u64.to_be_bytes());
         add_object_with_fields(&mut graph, 1, 100, 8, &[2], label_field_bytes);
 
-        let inspection = inspect_object(&graph, None, 1, true).unwrap();
+        let inspection = inspect_object(&graph, None, 1).unwrap();
 
         let fields = inspection.fields.expect("fields must be populated");
         assert_eq!(fields.len(), 1);

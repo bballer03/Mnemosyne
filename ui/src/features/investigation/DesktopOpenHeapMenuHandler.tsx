@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { isTauriRuntime } from "../../host/tauri-bridge";
+import { useArtifactStore } from "../artifact-loader/use-artifact-store";
 import { applyOpenedHeap, openDesktopHeapLean } from "./workspace-actions";
 
 const OPEN_HEAP_MENU_EVENT = "mnemosyne://open-heap-requested";
@@ -58,12 +59,16 @@ export function DesktopOpenHeapMenuHandler({
         }
         if (result.status === "unavailable" || result.status === "error") {
           setMessage(result.message);
+          // A failed open can close the old heap; the home page then says why.
+          if (!useArtifactStore.getState().artifact) {
+            navigate("/");
+          }
           return;
         }
 
         applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
         setMessage(`Opened ${result.displayName}.`);
-        navigate("/dashboard");
+        navigate("/workbench");
       } finally {
         inFlight.current = false;
       }

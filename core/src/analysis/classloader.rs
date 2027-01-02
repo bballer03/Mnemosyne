@@ -1,5 +1,7 @@
-use crate::graph::DominatorTree;
-use crate::hprof::{read_field, FieldValue, ObjectGraph, ObjectId};
+use crate::graph::{metrics::resolve_class_loader_name, DominatorTree};
+use crate::hprof::{FieldValue, ObjectId};
+use crate::operation::until_stopped;
+use crate::snapshot::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -16,6 +18,7 @@ const MAX_LOADER_CHAIN_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassLoaderInfo {
+    /// 0 is the bootstrap loader, which is no object of the heap.
     pub object_id: ObjectId,
     pub class_name: String,
     pub loaded_class_count: usize,
@@ -48,6 +51,9 @@ pub struct DuplicateClassGroup {
     /// Sorted ascending for determinism.
     pub loader_object_ids: Vec<ObjectId>,
     pub loader_count: usize,
+    /// Classes of this name: more than `loader_count` if a loader has several.
+    #[serde(default)]
+    pub class_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -55,6 +61,28 @@ pub struct ClassLoaderReport {
     pub loaders: Vec<ClassLoaderInfo>,
     pub potential_leaks: Vec<ClassLoaderLeakCandidate>,
     pub duplicate_classes: Vec<DuplicateClassGroup>,
+    /// Names that a single loader defined more than once. The JVM does that for
+    /// its anonymous classes, so they are no sign of a leak.
+    #[serde(default)]
+    pub same_loader_duplicates: Vec<DuplicateClassGroup>,
+}
+
+impl ClassLoaderReport {
+    /// What the duplicate class list leaves out, or `None` if nothing.
+    pub fn same_loader_note(&self) -> Option<String> {
+        let names = self.same_loader_duplicates.len();
+        let classes: usize = self
+            .same_loader_duplicates
+            .iter()
+            .map(|group| group.class_count)
+            .sum();
+        (names > 0).then(|| {
+            format!(
+                "Not listed as duplicates: {names} class name(s) that one loader defined \
+                 several times ({classes} classes)."
+            )
+        })
+    }
 }
 
 #[derive(Default)]
@@ -64,43 +92,47 @@ struct LoaderAggregate {
     total_shallow_bytes: u64,
 }
 
+/// Every class loader in the graph, also those that defined no class.
 pub fn analyze_classloaders(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
 ) -> ClassLoaderReport {
     let mut by_loader: HashMap<ObjectId, LoaderAggregate> = HashMap::new();
 
-    for class_info in graph.classes.values() {
-        if class_info.class_loader_id == 0 {
-            continue;
-        }
-
+    for class_info in graph.classes() {
         by_loader
             .entry(class_info.class_loader_id)
             .or_default()
             .loaded_class_count += 1;
     }
 
-    for object in graph.objects.values() {
-        let Some(class_info) = graph.classes.get(&object.class_id) else {
+    for object in until_stopped(graph.objects()) {
+        let Some(class_info) = graph.class(object.class_id()) else {
             continue;
         };
-        if class_info.class_loader_id == 0 {
-            continue;
-        }
-
         let aggregate = by_loader.entry(class_info.class_loader_id).or_default();
         aggregate.instance_count += 1;
-        aggregate.total_shallow_bytes += u64::from(object.shallow_size);
+        aggregate.total_shallow_bytes += object.shallow_size();
+    }
+
+    let loader_classes: HashSet<ObjectId> = graph
+        .classes()
+        .map(|class| class.class_obj_id)
+        .filter(|&class_id| is_loader_class(graph, class_id))
+        .collect();
+    for object in until_stopped(graph.objects()) {
+        if loader_classes.contains(&object.class_id()) {
+            by_loader.entry(object.id()).or_default();
+        }
     }
 
     // Single pass over graph.classes, grouped by normalized class name to
     // its distinct set of class_loader_id values. Both duplicate_classes and
     // every loader's unique_class_count are derived from this one grouping
     // rather than scanning graph.classes twice for two different purposes.
-    let name_to_loaders = group_classes_by_normalized_name(graph);
-    let unique_class_counts = compute_unique_class_counts(&name_to_loaders);
-    let duplicate_classes = build_duplicate_groups(name_to_loaders);
+    let groups = group_classes_by_normalized_name(graph);
+    let unique_class_counts = compute_unique_class_counts(&groups);
+    let (duplicate_classes, same_loader_duplicates) = build_duplicate_groups(groups);
 
     let mut loaders: Vec<ClassLoaderInfo> = by_loader
         .into_iter()
@@ -125,6 +157,7 @@ pub fn analyze_classloaders(
         loaders,
         potential_leaks,
         duplicate_classes,
+        same_loader_duplicates,
     }
 }
 
@@ -132,42 +165,43 @@ pub fn analyze_classloaders(
 /// by normalized class name and keeps only groups where the set of distinct
 /// `class_loader_id` values has size >= 2 -- a class loaded twice by the
 /// exact same loader id is not a duplicate in this sense.
-pub fn detect_duplicate_classes(graph: &ObjectGraph) -> Vec<DuplicateClassGroup> {
-    build_duplicate_groups(group_classes_by_normalized_name(graph))
+pub fn detect_duplicate_classes(graph: &impl Snapshot) -> Vec<DuplicateClassGroup> {
+    build_duplicate_groups(group_classes_by_normalized_name(graph)).0
 }
 
 /// Groups `graph.classes` by normalized class name, collecting the distinct
 /// `class_loader_id` values (sorted ascending) that declare a class object
 /// under that name.
-fn group_classes_by_normalized_name(graph: &ObjectGraph) -> HashMap<String, Vec<ObjectId>> {
-    let mut grouping: HashMap<String, BTreeSet<ObjectId>> = HashMap::new();
+fn group_classes_by_normalized_name(graph: &impl Snapshot) -> Vec<DuplicateClassGroup> {
+    let mut grouping: HashMap<String, (BTreeSet<ObjectId>, usize)> = HashMap::new();
 
-    for class_info in graph.classes.values() {
+    for class_info in graph.classes() {
         let Some(name) = class_info.name.as_deref() else {
             continue;
         };
-        let normalized = normalize_class_name(name);
-        grouping
-            .entry(normalized)
-            .or_default()
-            .insert(class_info.class_loader_id);
+        let (loaders, class_count) = grouping.entry(name.to_string()).or_default();
+        loaders.insert(class_info.class_loader_id);
+        *class_count += 1;
     }
 
     grouping
         .into_iter()
-        .map(|(name, loader_ids)| (name, loader_ids.into_iter().collect()))
+        .map(|(class_name, (loaders, class_count))| DuplicateClassGroup {
+            class_name,
+            loader_count: loaders.len(),
+            loader_object_ids: loaders.into_iter().collect(),
+            class_count,
+        })
         .collect()
 }
 
 /// For every class name owned by exactly one distinct loader, credit that
 /// loader with one unique class.
-fn compute_unique_class_counts(
-    name_to_loaders: &HashMap<String, Vec<ObjectId>>,
-) -> HashMap<ObjectId, usize> {
+fn compute_unique_class_counts(groups: &[DuplicateClassGroup]) -> HashMap<ObjectId, usize> {
     let mut counts: HashMap<ObjectId, usize> = HashMap::new();
 
-    for loader_ids in name_to_loaders.values() {
-        if let [only_loader] = loader_ids.as_slice() {
+    for group in groups {
+        if let [only_loader] = group.loader_object_ids.as_slice() {
             *counts.entry(*only_loader).or_insert(0) += 1;
         }
     }
@@ -175,18 +209,11 @@ fn compute_unique_class_counts(
     counts
 }
 
+/// The names that several loaders share, and those that one loader repeats.
 fn build_duplicate_groups(
-    name_to_loaders: HashMap<String, Vec<ObjectId>>,
-) -> Vec<DuplicateClassGroup> {
-    let mut groups: Vec<DuplicateClassGroup> = name_to_loaders
-        .into_iter()
-        .filter(|(_, loader_ids)| loader_ids.len() >= 2)
-        .map(|(class_name, loader_object_ids)| DuplicateClassGroup {
-            class_name,
-            loader_count: loader_object_ids.len(),
-            loader_object_ids,
-        })
-        .collect();
+    mut groups: Vec<DuplicateClassGroup>,
+) -> (Vec<DuplicateClassGroup>, Vec<DuplicateClassGroup>) {
+    groups.retain(|group| group.class_count >= 2);
 
     groups.sort_by(|left, right| {
         right
@@ -196,20 +223,33 @@ fn build_duplicate_groups(
     });
 
     groups
+        .into_iter()
+        .partition(|group| group.loader_count >= 2)
+}
+
+fn is_loader_class(graph: &impl Snapshot, class_id: ObjectId) -> bool {
+    let mut current = class_id;
+    // Bounded, because a broken dump can hold a superclass cycle.
+    for _ in 0..graph.class_count() {
+        let Some(class) = graph.class(current) else {
+            return false;
+        };
+        if class.name.as_deref() == Some("java.lang.ClassLoader") {
+            return true;
+        }
+        current = class.super_class_id;
+    }
+    false
 }
 
 fn build_loader_info(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     dominator: Option<&DominatorTree>,
     loader_id: ObjectId,
     aggregate: LoaderAggregate,
     unique_class_count: usize,
 ) -> ClassLoaderInfo {
-    let loader_object = graph.objects.get(&loader_id);
-    let class_name = loader_object
-        .and_then(|loader| graph.class_name(loader.class_id))
-        .map(normalize_class_name)
-        .unwrap_or_else(|| format!("<loader:{loader_id}>"));
+    let class_name = resolve_class_loader_name(graph, loader_id);
     let parent_loader = resolve_parent_loader(graph, loader_id);
     let ancestor_chain = resolve_loader_chain(graph, loader_id, MAX_LOADER_CHAIN_DEPTH);
 
@@ -229,14 +269,9 @@ fn build_loader_info(
 /// Resolves a single loader's `parent` field to its parent classloader's
 /// object ID, if any. This is the single-edge resolution that
 /// `resolve_loader_chain` repeats to walk a full ancestor chain.
-fn resolve_parent_loader(graph: &ObjectGraph, loader_id: ObjectId) -> Option<ObjectId> {
-    let loader_object = graph.objects.get(&loader_id)?;
-    match read_field(
-        loader_object,
-        &graph.classes,
-        "parent",
-        graph.identifier_size,
-    ) {
+fn resolve_parent_loader(graph: &impl Snapshot, loader_id: ObjectId) -> Option<ObjectId> {
+    let loader_object = graph.object(loader_id)?;
+    match graph.field(loader_object, "parent") {
         Some(FieldValue::ObjectRef(Some(parent_id))) => Some(parent_id),
         _ => None,
     }
@@ -249,7 +284,7 @@ fn resolve_parent_loader(graph: &ObjectGraph, loader_id: ObjectId) -> Option<Obj
 /// alone is not the only guard; the visited-set check terminates on a cycle
 /// well before `max_depth` would ever be reached. See M13 design doc R2.
 pub fn resolve_loader_chain(
-    graph: &ObjectGraph,
+    graph: &impl Snapshot,
     loader_id: ObjectId,
     max_depth: usize,
 ) -> Vec<ObjectId> {
@@ -279,7 +314,9 @@ fn build_leak_candidate(loader: &ClassLoaderInfo) -> Option<ClassLoaderLeakCandi
     if retained_bytes < LEAK_RETAINED_THRESHOLD_BYTES {
         return None;
     }
-    if loader.loaded_class_count > LEAK_MAX_CLASS_COUNT {
+    // The bootstrap loader lives as long as the JVM, and a loader without
+    // classes says nothing about them.
+    if loader.object_id == 0 || !(1..=LEAK_MAX_CLASS_COUNT).contains(&loader.loaded_class_count) {
         return None;
     }
 
@@ -296,14 +333,11 @@ fn build_leak_candidate(loader: &ClassLoaderInfo) -> Option<ClassLoaderLeakCandi
     })
 }
 
-fn normalize_class_name(name: &str) -> String {
-    name.replace('/', ".")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graph::build_dominator_tree;
+    use crate::hprof::ObjectGraph;
     use crate::hprof::{
         field_types, ClassInfo, FieldDescriptor, GcRoot, GcRootType, HeapObject, ObjectKind,
     };
@@ -373,7 +407,7 @@ mod tests {
         graph: &mut ObjectGraph,
         object_id: u64,
         class_id: u64,
-        shallow_size: u32,
+        shallow_size: u64,
         references: &[u64],
     ) {
         graph.objects.insert(
@@ -485,9 +519,9 @@ mod tests {
         add_class(&mut graph, 101, "com.example.webapp.WebappLoader", 0);
 
         // First generation: loader 1 loads RequestHandler (class obj 200).
-        add_class(&mut graph, 200, "com/example/webapp/RequestHandler", 1);
+        add_class(&mut graph, 200, "com.example.webapp.RequestHandler", 1);
         // Second generation: loader 2 loads its own RequestHandler (class obj 201).
-        add_class(&mut graph, 201, "com/example/webapp/RequestHandler", 2);
+        add_class(&mut graph, 201, "com.example.webapp.RequestHandler", 2);
 
         add_object(&mut graph, 1, 100, 16, &[10]);
         add_object(&mut graph, 2, 101, 16, &[11]);
@@ -497,6 +531,26 @@ mod tests {
         add_root(&mut graph, 2);
 
         graph
+    }
+
+    #[test]
+    fn a_loader_without_classes_is_listed_and_never_a_leak() {
+        let mut graph = ObjectGraph::new(8);
+        add_class(&mut graph, 100, "java.lang.ClassLoader", 0);
+        add_class(&mut graph, 101, "com.example.IdleLoader", 0);
+        graph.classes.get_mut(&101).unwrap().super_class_id = 100;
+        add_object(&mut graph, 1, 101, 9_000_000, &[]);
+        add_root(&mut graph, 1);
+
+        let report = analyze_classloaders(&graph, Some(&build_dominator_tree(&graph)));
+
+        let counts: Vec<_> = report
+            .loaders
+            .iter()
+            .map(|loader| (loader.object_id, loader.loaded_class_count))
+            .collect();
+        assert_eq!(counts, [(1, 0), (0, 2)]);
+        assert!(report.potential_leaks.is_empty());
     }
 
     #[test]
@@ -518,8 +572,8 @@ mod tests {
         add_class(&mut graph, 100, "com.example.SoloLoader", 0);
         // Two class objects, same normalized name, but declared by the SAME
         // loader (id 1) -- must not be treated as a cross-loader duplicate.
-        add_class(&mut graph, 200, "com/example/Widget", 1);
-        add_class(&mut graph, 201, "com/example/Widget", 1);
+        add_class(&mut graph, 200, "com.example.Widget", 1);
+        add_class(&mut graph, 201, "com.example.Widget", 1);
 
         add_object(&mut graph, 1, 100, 16, &[10, 11]);
         add_object(&mut graph, 10, 200, 32, &[]);
@@ -529,6 +583,10 @@ mod tests {
         let duplicates = detect_duplicate_classes(&graph);
 
         assert!(duplicates.is_empty());
+        let repeated = analyze_classloaders(&graph, None).same_loader_duplicates;
+        assert_eq!(repeated.len(), 1);
+        assert_eq!(repeated[0].class_name, "com.example.Widget");
+        assert_eq!((repeated[0].loader_count, repeated[0].class_count), (1, 2));
     }
 
     #[test]
@@ -564,11 +622,11 @@ mod tests {
         add_class(&mut graph, 101, "com.example.LoaderTwo", 0);
         add_class(&mut graph, 102, "com.example.LoaderThree", 0);
 
-        add_class(&mut graph, 200, "com/example/Shared", 1);
-        add_class(&mut graph, 201, "com/example/OnlyInOne", 1);
-        add_class(&mut graph, 202, "com/example/Shared", 2);
-        add_class(&mut graph, 203, "com/example/OnlyInTwo", 2);
-        add_class(&mut graph, 204, "com/example/OnlyInThree", 3);
+        add_class(&mut graph, 200, "com.example.Shared", 1);
+        add_class(&mut graph, 201, "com.example.OnlyInOne", 1);
+        add_class(&mut graph, 202, "com.example.Shared", 2);
+        add_class(&mut graph, 203, "com.example.OnlyInTwo", 2);
+        add_class(&mut graph, 204, "com.example.OnlyInThree", 3);
 
         add_object(&mut graph, 1, 100, 16, &[20, 21]);
         add_object(&mut graph, 2, 101, 16, &[22, 23]);
