@@ -1,12 +1,11 @@
 use super::oql_eval::{key, matches_class_pattern, walk_query, Eval, Shared, Val};
 use super::types::{
     Attribute, CellValue, ClassPattern, Expr, Function, InList, Query, QueryError, QueryResult,
-    QueryStatement, SelectItem, SelectKind, Source, TraversalFunction,
-    MAX_MULTI_CLASS_FROM_LIST_SIZE,
+    QueryStatement, SelectItem, SelectKind, Source, MAX_MULTI_CLASS_FROM_LIST_SIZE,
 };
 use crate::snapshot::Snapshot;
 use crate::{
-    graph::{retained::retained_set, DominatorTree, VIRTUAL_ROOT_ID},
+    graph::{retained::retained_set, DominatorTree},
     hprof::DUMP_UNAVAILABLE,
     hprof::{ClassId, ObjectId},
     operation::{quiet, stop_asked, until_stopped, walk, OperationPhase, Progress},
@@ -14,11 +13,6 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, OnceLock};
-
-/// Bounded-walk-with-cycle-guard depth for `dominators(...)` chain
-/// resolution. Dominator chains cannot cycle by construction (the dominator
-/// tree is a tree), but the bound costs nothing.
-const DOMINATOR_CHAIN_MAX_DEPTH: usize = 64;
 
 /// Cell text a result with a `@gcRootPath` column may hold before it stops
 /// taking rows.
@@ -47,6 +41,7 @@ impl<'a> Derived<'a> {
                 full_paths: false,
                 dominator,
                 gc_root_paths: OnceLock::new(),
+                thread_locals: OnceLock::new(),
             },
         }
     }
@@ -75,21 +70,18 @@ pub fn execute_query_with_full_paths(
 
 /// What in `query` reads the dominator tree, and what to say without one.
 fn needs_dominators(query: &Query) -> Option<(&'static str, &'static str)> {
-    let mut needed = matches!(
-        query.from.source,
-        Source::Traversal(TraversalFunction::Dominators(_))
-    )
-    .then_some(("dominators(...)", DOMINATORS_OVERVIEW_HINT));
-    walk_query(query, &mut |inner, expr| {
-        if matches!(expr, Expr::Attribute(_, Attribute::RetainedSize)) {
+    let mut needed = None;
+    walk_query(query, &mut |_, expr| match expr {
+        Expr::Attribute(_, Attribute::RetainedSize) => {
             needed = Some(("@retainedSize", RETAINED_SIZE_OVERVIEW_HINT));
         }
-        if matches!(
-            inner.from.source,
-            Source::Traversal(TraversalFunction::Dominators(_))
-        ) {
+        Expr::Call(Function::Dominators, _) => {
             needed = Some(("dominators(...)", DOMINATORS_OVERVIEW_HINT));
         }
+        Expr::Call(Function::DominatorOf, _) => {
+            needed = Some(("dominatorof(...)", DOMINATORS_OVERVIEW_HINT));
+        }
+        _ => {}
     });
     needed
 }
@@ -106,8 +98,17 @@ fn reads_values(query: &Query) -> bool {
         };
         reads |= match expr {
             Expr::Name(_) => !this(expr),
-            Expr::Field(..) | Expr::Index(..) | Expr::Slice(..) => true,
-            Expr::Attribute(_, Attribute::ToString) | Expr::Call(Function::ToString, _) => true,
+            Expr::Field(..) | Expr::Index(..) | Expr::Slice(..) | Expr::Method(..) => true,
+            Expr::Attribute(
+                _,
+                Attribute::ToString
+                | Attribute::ClassSpecificName
+                | Attribute::DisplayName
+                | Attribute::OutboundReferences
+                | Attribute::ValueArray
+                | Attribute::ReferenceArray,
+            )
+            | Expr::Call(Function::ToString, _) => true,
             Expr::Matches(of, ..) | Expr::Contains(of, _) => this(of),
             _ => false,
         };
@@ -321,11 +322,6 @@ fn matched<G: Snapshot>(
             }
             return Ok(of_classes(query, graph, patterns, keep));
         }
-        Source::Traversal(traversal) => {
-            let mut ids = resolve_traversal(*traversal, graph, eval.shared.dominator);
-            ids.sort_unstable();
-            ids
-        }
         Source::Query(inner) => objects_of(inner, graph, derived).map(|mut ids| {
             ids.truncate(inner.limit.unwrap_or(usize::MAX));
             ids
@@ -390,41 +386,6 @@ fn of_classes(
     progress.finish();
 
     ids
-}
-
-/// The objects of an `outbounds(id)` / `inbounds(id)` / `dominators(id)`
-/// `FROM`; none for an id without an object.
-fn resolve_traversal(
-    traversal: TraversalFunction,
-    graph: &impl Snapshot,
-    dominator: Option<&DominatorTree>,
-) -> Vec<ObjectId> {
-    match traversal {
-        TraversalFunction::Outbounds(id) => graph.outbounds(id),
-        TraversalFunction::Inbounds(id) => graph.inbounds(id),
-        // `check` refuses this without a tree.
-        TraversalFunction::Dominators(id) => {
-            dominator.map_or_else(Vec::new, |tree| dominator_chain(tree, id))
-        }
-    }
-}
-
-/// The immediate dominators of `object_id`, nearest first, without the
-/// virtual root.
-fn dominator_chain(dominator: &DominatorTree, object_id: ObjectId) -> Vec<ObjectId> {
-    let mut chain = Vec::new();
-    let mut current = object_id;
-    while chain.len() < DOMINATOR_CHAIN_MAX_DEPTH {
-        let Some(next) = dominator.immediate_dominator(current) else {
-            break;
-        };
-        if next == VIRTUAL_ROOT_ID || next == object_id || chain.contains(&next) {
-            break;
-        }
-        chain.push(next);
-        current = next;
-    }
-    chain
 }
 
 /// The columns of `SELECT *`.

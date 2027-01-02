@@ -198,12 +198,19 @@ fn skips(
             let target_id = snapshot.object_ids().0[target as usize];
             let (mut named, mut other) = (false, false);
             let wanted = |id| id == target_id;
-            links::each_reference(snapshot, referrer, wanted, locals, |to, field| {
-                if to == target_id {
-                    named |= fields.contains(field);
-                    other |= !fields.contains(field);
-                }
-            });
+            links::each_reference(
+                snapshot,
+                referrer,
+                wanted,
+                links::ARRAY_PLACES,
+                locals,
+                |to, field| {
+                    if to == target_id {
+                        named |= fields.contains(field);
+                        other |= !fields.contains(field);
+                    }
+                },
+            );
             named && !other
         }
     }

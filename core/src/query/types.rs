@@ -50,10 +50,10 @@ pub const MAX_MULTI_CLASS_FROM_LIST_SIZE: usize = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Classes(Vec<ClassPattern>),
-    Traversal(TraversalFunction),
     /// The objects a sub-select gives.
     Query(Box<Query>),
-    /// `FROM [OBJECTS] x, y`: the objects the expressions give.
+    /// `FROM [OBJECTS] x, y`: the objects the expressions give, which may be
+    /// functions: `outbounds(0x1f)`.
     Objects(Vec<Expr>),
 }
 
@@ -62,18 +62,6 @@ pub enum ClassPattern {
     Exact(String),
     /// Each `*` stands for any text.
     Glob(String),
-}
-
-/// `outbounds(id)` / `inbounds(id)` / `dominators(id)` in `FROM`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TraversalFunction {
-    /// Objects the given object id directly references (outgoing edges).
-    Outbounds(u64),
-    /// Objects that directly reference the given object id (incoming edges).
-    Inbounds(u64),
-    /// The chain of immediate dominators of the given object id, nearest
-    /// first, walking towards the virtual super-root (exclusive).
-    Dominators(u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +84,8 @@ pub enum Expr {
     /// Both ends are part of the slice.
     Slice(Box<Expr>, Box<Expr>, Box<Expr>),
     Call(Function, Box<Expr>),
+    /// `x.get(i)` and the other methods.
+    Method(Box<Expr>, Box<Method>),
     Negate(Box<Expr>),
     Arithmetic(Box<Expr>, Arithmetic, Box<Expr>),
     Compare(Box<Expr>, ComparisonOp, Box<Expr>),
@@ -151,8 +141,20 @@ pub enum Attribute {
     ToString,
     GcRootPath,
     Length,
-    /// The name of a class object.
+    /// The name of a class object, or of a reference.
     Name,
+    /// The class object.
+    Clazz,
+    TechnicalName,
+    ClassSpecificName,
+    DisplayName,
+    OutboundReferences,
+    /// The object a reference points to.
+    Object,
+    ValueArray,
+    ReferenceArray,
+    ClassLoaderId,
+    DefinedClasses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +162,23 @@ pub enum Function {
     ToString,
     ToHex,
     ClassOf,
+    Outbounds,
+    Inbounds,
+    /// The objects the argument immediately dominates.
+    Dominators,
+    /// The immediate dominator of the argument.
+    DominatorOf,
+    Eval,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Method {
+    /// Element of a list.
+    Get(Expr),
+    /// Element of a primitive array.
+    ValueAt(Expr),
+    HasSuperClass,
+    IsArrayType,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

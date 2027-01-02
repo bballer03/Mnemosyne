@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB16 (2027-01-02) P5-02: functions and attributes of OQL
+Changed to MAT's meaning: `dominators(x)` gives what x immediately dominates
+(it gave the chain above x). Not copied: (a) MAT writes a list as a Java array
+hash (`[I@5177e388`); ours writes its addresses. (b) MAT's `@class` is the name
+of its own Java implementation class; ours refuses it (`@clazz` is the class).
+(c) `@objectId`, `@classLoaderId` and `get(i)` of `outbounds` give MAT's private
+ids; ours give addresses. (d) Where MAT stops with an error (an attribute the
+object lacks, `getValueAt` past the end) ours gives null. (e) Ours also takes
+`FROM outbounds(x)` and `.@length` of any list, which MAT refuses.
+Choices: as above, or copy MAT in (a), (b) and (d). Chosen: as above. Reason:
+MAT's forms show nothing about the dump.
+Answer:
+
 ## QB15 (2027-01-02) P5-01, P5-500, P5-501: OQL changes of the CLI and MCP, and where MAT is not copied
 Changed to MAT's meaning: `LIKE` takes a regular expression (was SQL `%`/`_`);
 `and` binds tighter than `or` (was left to right); `UNION` keeps duplicates; a

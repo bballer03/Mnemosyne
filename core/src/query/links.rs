@@ -16,7 +16,7 @@ use crate::snapshot::Snapshot;
 /// A label of array places is cut after about this many characters.
 const LABEL_CHARS: usize = 150;
 /// Only this many places of an array are searched.
-const ARRAY_PLACES: usize = 1 << 20;
+pub(super) const ARRAY_PLACES: usize = 1 << 20;
 
 /// What is said of one row of an object list.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -159,12 +159,13 @@ pub(super) fn thread_locals(snapshot: &impl Snapshot) -> ThreadLocals {
 }
 
 /// Every reference `holder` has, as the address referenced and the name of the
-/// reference. Array places are named only up to [`ARRAY_PLACES`], and only those
-/// that hold an address `wanted` says yes to.
+/// reference. Only the first `places` places of an array are
+/// named, and only those that hold an address `wanted` says yes to.
 pub(super) fn each_reference(
     snapshot: &impl Snapshot,
     holder: u32,
     wanted: impl Fn(u64) -> bool,
+    places: usize,
     locals: &ThreadLocals,
     mut name: impl FnMut(u64, &str),
 ) {
@@ -195,7 +196,7 @@ pub(super) fn each_reference(
                 name(target, &field);
             }
         }
-        for (place, target) in snapshot.elements(holder).take(ARRAY_PLACES).enumerate() {
+        for (place, target) in snapshot.elements(holder).take(places).enumerate() {
             if let Some(target) = target.filter(|&id| wanted(id)) {
                 name(target, &format!("[{place}]"));
             }
@@ -220,6 +221,7 @@ fn links(
         snapshot,
         holder,
         |id| wanted.contains_key(&id),
+        ARRAY_PLACES,
         locals,
         |target, name| {
             let Some(&number) = wanted.get(&target) else {

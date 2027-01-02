@@ -1,7 +1,7 @@
 use super::types::{
     Arithmetic, Attribute, ClassPattern, ComparisonOp, Expr, FromClause, Function, InList, Kind,
-    Pattern, Query, QueryParseError, QueryStatement, SelectClause, SelectItem, SelectKind, Source,
-    TraversalFunction, MAX_MULTI_CLASS_FROM_LIST_SIZE,
+    Method, Pattern, Query, QueryParseError, QueryStatement, SelectClause, SelectItem, SelectKind,
+    Source, MAX_MULTI_CLASS_FROM_LIST_SIZE,
 };
 use regex::Regex;
 
@@ -152,8 +152,6 @@ impl<'a> Parser<'a> {
         let instanceof = self.consume_keyword("INSTANCEOF");
         let source = if instanceof {
             self.classes()?
-        } else if let Some(traversal) = self.traversal()? {
-            Source::Traversal(traversal)
         } else if self.consume_keyword("OBJECTS") {
             self.skip_ws();
             match self.subquery()? {
@@ -164,7 +162,7 @@ impl<'a> Parser<'a> {
             Source::Query(query)
         } else {
             self.skip_ws();
-            if matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
+            if matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) || self.at_call() {
                 self.objects()?
             } else {
                 self.classes()?
@@ -253,30 +251,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `outbounds(<id>)`, `inbounds(<id>)` or `dominators(<id>)`.
-    fn traversal(&mut self) -> Result<Option<TraversalFunction>, QueryParseError> {
-        type Make = fn(u64) -> TraversalFunction;
-        let functions: [(&str, Make); 3] = [
-            ("outbounds", TraversalFunction::Outbounds),
-            ("inbounds", TraversalFunction::Inbounds),
-            ("dominators", TraversalFunction::Dominators),
-        ];
-        let Some((keyword, make)) = functions
-            .into_iter()
-            .find(|(keyword, _)| self.consume_keyword(keyword))
-        else {
-            return Ok(None);
-        };
-        if !self.consume_char('(') {
-            return Err(self.error(format!("expected '(' after '{keyword}'")));
-        }
-        self.skip_ws();
-        let digits = self.take_while(|c| c.is_ascii_digit());
-        let id = digits
-            .parse()
-            .map_err(|_| self.error("expected object id"))?;
-        self.expect_char(')')?;
-        Ok(Some(make(id)))
+    /// Whether a function call comes next, which no class name does.
+    fn at_call(&mut self) -> bool {
+        let start = self.pos;
+        let call = self.identifier().is_ok() && self.consume_char('(');
+        self.pos = start;
+        call
     }
 
     fn expr(&mut self) -> Result<Expr, QueryParseError> {
@@ -446,10 +426,11 @@ impl<'a> Parser<'a> {
                     value = self.attribute(value)?;
                 } else {
                     let name = self.identifier()?;
-                    if self.consume_char('(') {
-                        return Err(self.error(format!("method '{name}()' is not supported")));
-                    }
-                    value = Expr::Field(Box::new(value), name);
+                    value = if self.consume_char('(') {
+                        self.method(value, &name)?
+                    } else {
+                        Expr::Field(Box::new(value), name)
+                    };
                 }
             } else if self.consume_char('[') {
                 let from = Box::new(self.expr()?);
@@ -470,6 +451,19 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The rest of `of.name(...)`, after the `(`.
+    fn method(&mut self, of: Expr, name: &str) -> Result<Expr, QueryParseError> {
+        let method = match name {
+            "get" => Method::Get(self.expr()?),
+            "getValueAt" => Method::ValueAt(self.expr()?),
+            "hasSuperClass" => Method::HasSuperClass,
+            "isArrayType" => Method::IsArrayType,
+            _ => return Err(self.error(format!("method '{name}()' is not supported"))),
+        };
+        self.expect_char(')')?;
+        Ok(Expr::Method(Box::new(of), Box::new(method)))
+    }
+
     fn attribute(&mut self, of: Expr) -> Result<Expr, QueryParseError> {
         let name = self.identifier()?;
         let attribute = match name.as_str() {
@@ -482,6 +476,16 @@ impl<'a> Parser<'a> {
             "gcRootPath" => Attribute::GcRootPath,
             "length" => Attribute::Length,
             "name" => Attribute::Name,
+            "clazz" => Attribute::Clazz,
+            "technicalName" => Attribute::TechnicalName,
+            "classSpecificName" => Attribute::ClassSpecificName,
+            "displayName" => Attribute::DisplayName,
+            "outboundReferences" => Attribute::OutboundReferences,
+            "object" => Attribute::Object,
+            "valueArray" => Attribute::ValueArray,
+            "referenceArray" => Attribute::ReferenceArray,
+            "classLoaderId" => Attribute::ClassLoaderId,
+            "definedClasses" => Attribute::DefinedClasses,
             _ => return Err(self.error(format!("invalid built-in field '@{name}'"))),
         };
         Ok(Expr::Attribute(Box::new(of), attribute))
@@ -532,6 +536,11 @@ impl<'a> Parser<'a> {
             "toString" => Function::ToString,
             "toHex" => Function::ToHex,
             "classof" => Function::ClassOf,
+            "outbounds" => Function::Outbounds,
+            "inbounds" => Function::Inbounds,
+            "dominators" => Function::Dominators,
+            "dominatorof" => Function::DominatorOf,
+            "eval" => Function::Eval,
             _ => return Err(self.error(format!("function '{word}()' is not supported"))),
         };
         let argument = self.expr()?;

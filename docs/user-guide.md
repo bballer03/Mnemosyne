@@ -832,15 +832,18 @@ The language follows Eclipse MAT's OQL:
 
 ```text
 SELECT [AS RETAINED SET] [DISTINCT] * | OBJECTS x | item [AS name], ...
-FROM [INSTANCEOF] class, ... | (SELECT ...) | OBJECTS x, ... | outbounds(id) [alias]
+FROM [INSTANCEOF] class, ... | (SELECT ...) | OBJECTS x, ... | function(x) [alias]
 [WHERE condition] [LIMIT n]
 [UNION (SELECT ...)] ...
 ```
 
 - A class is a plain name (`java.util.HashMap$Node`, `char[]`) or a quoted one, in which `*` stands for any text.
 - With an alias (`FROM java.lang.String s`), `s` is the current object. A bare name is one of its fields.
-- Values: `s.field.field`, `x[i]`, `x[a:b]` (both ends included, negative ones counted from the end), `+ - * /` (`/` gives a fraction), `toString(x)`, `toHex(n)`, `classof(x)`, and numbers, `'c'`, `"text"`, `0x...`, `true`, `false`, `null`.
-- Attributes: `@objectId`, `@objectAddress`, `@className`, `@name` (of a class), `@length`, `@usedHeapSize` (`@shallowSize`), `@retainedHeapSize` (`@retainedSize`), `@toString`, `@gcRootPath`.
+- Values: `s.field.field`, `x[i]`, `x[a:b]` (both ends included, negative ones counted from the end), `+ - * /` (`/` gives a fraction), the functions below, and numbers, `'c'`, `"text"`, `0x...`, `true`, `false`, `null`.
+- Attributes: `@objectId`, `@objectAddress`, `@className`, `@name` (of a class), `@length`, `@usedHeapSize` (`@shallowSize`), `@retainedHeapSize` (`@retainedSize`), `@toString`, `@gcRootPath`, `@clazz` (the class object), `@technicalName` (`X @ 0x...`), `@classSpecificName`, `@displayName`, `@outboundReferences` (each with `@name`, `@objectAddress`, `@object`), `@valueArray` (of a primitive array), `@referenceArray` (the addresses of an object array), `@classLoaderId` (the loader's address) and `@definedClasses`. An attribute the object does not have is `null`.
+- Functions: `toString(x)`, `toHex(n)`, `classof(x)`, `outbounds(x)`, `inbounds(x)`, `dominators(x)` (what `x` immediately dominates), `dominatorof(x)` (its immediate dominator, `null` at the top), `eval(x)`. A function also works in `FROM`: `FROM outbounds(0x1f)`.
+- Methods: `list.get(i)`, `array.getValueAt(i)`, `class.hasSuperClass()`, `class.isArrayType()`. No other Java method is supported.
+- A list is written as its first 20 elements and the count of the rest.
 - Conditions, loosest first: `or`; `and`; `=` `!=`; `<` `>` `<=` `>=`, `[NOT] LIKE`, `[NOT] IN`, `implements`, `instanceof`, `IS [NOT] NULL`, `CONTAINS`, `=~`. Keywords may be in any case.
 - `LIKE` takes a regular expression that must match the whole text (`"java\..*"`); `=~` one that must match a part. The syntax is that of the `regex` crate: no lookaround and no backreferences.
 - `implements` takes MAT's object kinds (`IClass`, `IInstance`, `IClassLoader`, `IArray`, `IObjectArray`, `IPrimitiveArray`, `IObject`). For a class and its subclasses use `instanceof "name"`.
@@ -857,7 +860,6 @@ Other notes:
 
 - `SELECT @gcRootPath` is `null` for objects unreachable from any GC root.
 - A path of more than 60 objects is written as its first and last 30 around `[K of N objects omitted]`, and a result holding paths stops taking rows at about 6 MB of text; a `Note:` says what was left out. `--full-paths` writes everything.
-- `dominators(id)` in `FROM` gives the chain of dominators above an object, not MAT's meaning; other functions of MAT, and Java method calls, are not supported yet.
 
 Expected output pattern:
 
@@ -867,7 +869,7 @@ Matched: 1
 0x00001000 | 42
 ```
 
-Only `@retainedHeapSize` and `dominators()` need the dominator tree. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
+Only `@retainedHeapSize`, `dominators()` and `dominatorof()` need the dominator tree. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
 
 ### Duplicate primitive-array detection
 

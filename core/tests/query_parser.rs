@@ -129,7 +129,6 @@ fn what_cannot_be_run_is_refused_by_name() {
     refused("SELECT * FROM a.B WHERE a implements a.C", "instanceof");
     refused("SELECT a AS x FROM a.B WHERE a NOT 5", "after NOT");
     refused("SELECT AS RETAINED SET a FROM a.B", "takes * or OBJECTS");
-    refused("SELECT * FROM outbounds(-1)", "expected object id");
     refused("SELECT * FROM a.B extra words", "expected end of query");
     // A deeply nested query is refused, not run until the stack ends.
     let deep = format!("SELECT * FROM a.B WHERE {}1", "(".repeat(10_000));

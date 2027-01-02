@@ -27,6 +27,17 @@ OBJECTS = [
     "SELECT * FROM OBJECTS (SELECT OBJECTS s.elementData FROM java.util.ArrayList s) t WHERE t.@length > 10",
     "SELECT AS RETAINED SET * FROM java.util.HashMap",
     "SELECT * FROM java.util.ArrayList s WHERE s IN (SELECT * FROM java.util.ArrayList t WHERE t.size > 10)",
+    # P5-02: functions.
+    "SELECT OBJECTS dominators(m) FROM java.util.HashMap m",
+    "SELECT OBJECTS outbounds(s) FROM java.util.ArrayList s",
+    "SELECT OBJECTS inbounds(s) FROM java.util.ArrayList s",
+    "SELECT OBJECTS dominatorof(s) FROM java.util.ArrayList s",
+    "SELECT OBJECTS outbounds(classof(s)) FROM java.util.ArrayList s",
+    "SELECT OBJECTS inbounds(classof(s)) FROM java.util.ArrayList s",
+    "SELECT OBJECTS dominators(classof(s)) FROM java.util.ArrayList s",
+    "SELECT OBJECTS outbounds(t) FROM INSTANCEOF java.lang.Thread t",
+    "SELECT OBJECTS s.@definedClasses FROM INSTANCEOF java.lang.ClassLoader s",
+    "SELECT OBJECTS eval(s) FROM java.util.ArrayList s",
 ]
 
 # What gives a table.
@@ -49,6 +60,32 @@ TABLES = [
     "SELECT s.size FROM java.util.ArrayList s UNION (SELECT x.size FROM java.util.LinkedList x)",
     "SELECT classof(s).serialVersionUID FROM java.util.ArrayList s",
     "SELECT toHex(s.this$0.@objectAddress), s.this$0.size AS n FROM java.util.HashMap$KeySet s",
+    # P5-02: functions, attributes and methods.
+    "SELECT dominatorof(m), outbounds(m).@length, inbounds(m).@length, dominators(m).@length"
+    " FROM java.util.HashMap m",
+    "SELECT outbounds(t).@length, inbounds(t).@length, dominatorof(classof(t)) FROM INSTANCEOF java.lang.Thread t",
+    "SELECT eval(s.size), eval(s), s.@clazz, classof(s).@clazz FROM java.util.ArrayList s",
+    "SELECT s.@technicalName, s.@classSpecificName, s.@displayName FROM java.lang.String s"
+    " WHERE s.value != null AND s.value.@length > 100",
+    "SELECT s.@technicalName, s.@classSpecificName, s.@displayName FROM java.lang.Object[] s"
+    " WHERE s.@length = 3",
+    "SELECT classof(s).@name, classof(s).hasSuperClass(), classof(s).isArrayType(),"
+    " classof(s).@technicalName, classof(s).@displayName, classof(s).@classLoaderId"
+    " FROM java.util.ArrayList s",
+    "SELECT s.@referenceArray[0:3], s.@referenceArray.@length FROM java.lang.Object[] s"
+    " WHERE s.@length = 3",
+    "SELECT s.getValueAt(0), s.getValueAt(2), s.@valueArray[0:1], s.@valueArray.@length"
+    " FROM byte[] s WHERE s.@length = 3",
+    "SELECT s.@outboundReferences, s.@outboundReferences[1].@name,"
+    " s.@outboundReferences.get(1).@objectAddress, s.@outboundReferences[1].@object,"
+    " toString(s.@outboundReferences[1]) FROM java.util.ArrayList s",
+    "SELECT classof(s).@outboundReferences, classof(s).@outboundReferences[1].@name,"
+    " classof(s).@outboundReferences[3].@name FROM java.util.ArrayList s",
+    "SELECT s.@outboundReferences, s.@outboundReferences[1].@name FROM java.lang.Object[] s"
+    " WHERE s.@length = 3",
+    # MAT's order of a thread's locals is its own.
+    "SELECT s.@outboundReferences[0].@name, s.@outboundReferences[0].@objectAddress"
+    " FROM INSTANCEOF java.lang.Thread s",
 ]
 
 
@@ -120,7 +157,7 @@ def ours(diff, dump, queries):
     answers = [json.loads(line) for line in reply.stdout.rstrip("\n").split("\n")]
     rows, columns = {}, {}
     for answer in answers:
-        if "result" in answer and "rows" in answer["result"]:
+        if "rows" in (answer.get("result") or {}):
             result = answer["result"]
             assert result["total_matched"] == len(result["rows"]), "rows were cut"
             rows[queries[answer["id"]]] = result["rows"]
@@ -164,6 +201,13 @@ def diff(diff, dump):
                 found = [row[0]["Id"] for row in found]
             else:
                 found = [[our_cell(cell) for cell in row] for row in found]
+            if "@classSpecificName" in query:
+                # MAT writes some letters of a name as an escape (QB15). Its
+                # rows that hold one are left out on both sides, by address.
+                escaped = {row[0].lower() for row in expected if "\\u" in str(row[1:])}
+                expected = [row for row in expected if row[0].lower() not in escaped]
+                found = [row for row in found if row[0].lower() not in escaped]
+                assert expected or not escaped, "no name left to compare"
             expected = sorted(expected, key=repr)
             found = sorted(found, key=repr)
         if expected != found:

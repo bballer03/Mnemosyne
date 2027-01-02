@@ -1931,49 +1931,31 @@ fn inbounds_lists_each_referrer_once() {
     assert_eq!(actual, vec![CellValue::Id(1), CellValue::Id(4)]);
 }
 
+/// MAT's `dominators(x)`: what `x` immediately dominates, not what is above it.
 #[test]
-fn dominators_matches_direct_immediate_dominator_walk() {
+fn dominators_gives_the_immediately_dominated_and_dominatorof_the_one_above() {
     let graph = build_dominator_chain_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query("SELECT @objectId FROM dominators(30)").expect("query should parse");
+    let rows = |text: &str| {
+        let query = parse_query(text).expect("query should parse");
+        let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
+        result.rows
+    };
 
-    let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
-
-    // Manually walk immediate_dominator the same way the executor's
-    // resolve_dominator_chain does, to prove equivalence per this project's
-    // "zero new analysis logic, pure composition" discipline. The traversal
-    // set then flows through the same `matched_ids.sort_unstable()` every
-    // other FROM source does, so results come back in ascending object-id
-    // order, not dominance-chain order.
-    let first = dominator
-        .immediate_dominator(30)
-        .expect("30 should be dominated");
-    let second = dominator
-        .immediate_dominator(first)
-        .expect("intermediate node should be dominated");
-    let mut expected = vec![CellValue::Id(first), CellValue::Id(second)];
-    expected.sort_by_key(|cell| match cell {
-        CellValue::Id(id) => *id,
-        _ => unreachable!(),
-    });
-    let actual: Vec<CellValue> = result.rows.into_iter().map(|row| row[0].clone()).collect();
-    assert_eq!(actual, expected);
-    assert_eq!(actual, vec![CellValue::Id(10), CellValue::Id(20)]);
-}
-
-#[test]
-fn dominators_chain_stops_before_virtual_root() {
-    let graph = build_dominator_chain_graph();
-    let dominator = build_dominator_tree(&graph);
-    let query = parse_query("SELECT @objectId FROM dominators(10)").expect("query should parse");
-
-    let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
-
-    // 10 is a direct GC-root child of the virtual super-root; its only
-    // "dominator" is the virtual root itself, which must never leak into
-    // OQL results.
-    assert!(result.rows.is_empty());
-    assert_eq!(result.total_matched, 0);
+    assert_eq!(
+        rows("SELECT @objectId FROM dominators(10)"),
+        vec![vec![CellValue::Id(20)]]
+    );
+    assert!(rows("SELECT @objectId FROM dominators(30)").is_empty());
+    // 10 is a GC root: nothing in the heap dominates it.
+    assert_eq!(
+        rows("SELECT dominatorof(s) FROM com.example.Node s"),
+        vec![
+            vec![CellValue::Null],
+            vec![CellValue::Id(10)],
+            vec![CellValue::Id(20)],
+        ]
+    );
 }
 
 #[test]

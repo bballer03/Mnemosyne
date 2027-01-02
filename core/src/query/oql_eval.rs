@@ -1,10 +1,10 @@
 //! The values of OQL expressions (docs/parity/specs/P5-01-oql-expressions.md).
 //! An expression never fails: what cannot be computed is null.
 
-use super::synth::synth_to_string;
+use super::links::ThreadLocals;
 use super::types::{
     Arithmetic, Attribute, CellValue, ClassPattern, ComparisonOp, Expr, Function, InList, Kind,
-    Query, SelectKind, Source,
+    Method, Query, SelectKind, Source,
 };
 use crate::analysis::string_analysis::extract_string_value;
 use crate::graph::{gc_root_path::GcRootPathIndex, DominatorTree};
@@ -31,6 +31,8 @@ pub(super) enum Val {
     Address(u64),
     Object(ObjectId),
     List(Vec<Val>),
+    /// One of `@outboundReferences`.
+    Reference(Arc<str>, u64),
     /// A GC root path of which only the ends are written.
     CutPath(String),
 }
@@ -42,6 +44,7 @@ pub(super) struct Shared<'a> {
     pub dominator: Option<&'a DominatorTree>,
     /// Built once, and shared by the threads that make rows.
     pub gc_root_paths: OnceLock<GcRootPathIndex>,
+    pub thread_locals: OnceLock<Box<ThreadLocals>>,
 }
 
 /// Evaluates the expressions of one `SELECT`.
@@ -84,8 +87,19 @@ impl<G: Snapshot> Eval<'_, G> {
             Expr::Attribute(base, attribute) => match value(base) {
                 Val::Object(id) => self.attribute(id, *attribute),
                 Val::List(items) if *attribute == Attribute::Length => Val::Int(items.len() as i64),
+                Val::Reference(name, address) => self.of_reference(&name, address, *attribute),
                 _ => Val::Null,
             },
+            Expr::Method(base, method) => {
+                let base = value(base);
+                let at = |at: &Expr| integer(&value(at));
+                match &**method {
+                    Method::Get(index) => self.get(&base, at(index)),
+                    Method::ValueAt(index) => self.value_at(&base, at(index)),
+                    Method::HasSuperClass => self.has_super_class(&base),
+                    Method::IsArrayType => self.is_array_type(&base),
+                }
+            }
             Expr::Index(base, at) => {
                 let base = value(base);
                 let Some((length, at)) = self.length(&base).zip(integer(&value(at))) else {
@@ -204,7 +218,7 @@ impl<G: Snapshot> Eval<'_, G> {
             Val::Char(c) => CellValue::Str(c.to_string()),
             Val::Str(s) | Val::CutPath(s) => CellValue::Str(s),
             Val::Id(id) => CellValue::Id(id),
-            Val::Address(a) => CellValue::Str(format!("0x{a:08X}")),
+            Val::Address(a) | Val::Reference(_, a) => CellValue::Str(format!("0x{a:08X}")),
             Val::Object(id) => match extract_string_value(self.graph, id) {
                 Some(text) if !this => CellValue::Str(text),
                 _ => CellValue::Id(id),
@@ -232,7 +246,7 @@ impl<G: Snapshot> Eval<'_, G> {
         }
     }
 
-    fn paths(&self) -> &GcRootPathIndex {
+    pub(super) fn paths(&self) -> &GcRootPathIndex {
         self.shared
             .gc_root_paths
             .get_or_init(|| GcRootPathIndex::new(self.graph))
@@ -266,7 +280,7 @@ impl<G: Snapshot> Eval<'_, G> {
         }
     }
 
-    fn attribute(&self, id: ObjectId, attribute: Attribute) -> Val {
+    pub(super) fn attribute(&self, id: ObjectId, attribute: Attribute) -> Val {
         let graph = self.graph;
         let object = graph.object(id);
         let int = |n: u64| Val::Int(n as i64);
@@ -282,10 +296,7 @@ impl<G: Snapshot> Eval<'_, G> {
                 .shared
                 .dominator
                 .map_or(Val::Null, |tree| int(tree.retained_size(id))),
-            Attribute::ToString => match synth_to_string(graph, id) {
-                CellValue::Str(name) => Val::Str(name),
-                _ => Val::Null,
-            },
+            Attribute::ToString | Attribute::ClassSpecificName => self.specific_name(id),
             Attribute::Length => match object.map(|object| object.kind()) {
                 Some(ObjectKind::ObjectArray { length })
                 | Some(ObjectKind::PrimitiveArray { length, .. }) => int(length.into()),
@@ -296,6 +307,18 @@ impl<G: Snapshot> Eval<'_, G> {
                 None => Val::Null,
             },
             Attribute::GcRootPath => self.gc_root_path(id),
+            Attribute::Clazz => self.class_of(id),
+            Attribute::TechnicalName => self.technical_name(id).map_or(Val::Null, Val::Str),
+            Attribute::DisplayName => self.display_name(id),
+            Attribute::OutboundReferences => self.outbound_references(id),
+            // Only a reference has one.
+            Attribute::Object => Val::Null,
+            Attribute::ValueArray => self.value_array(id),
+            Attribute::ReferenceArray => self.reference_array(id),
+            Attribute::ClassLoaderId => graph
+                .class(id)
+                .map_or(Val::Null, |class| Val::Address(class.class_loader_id)),
+            Attribute::DefinedClasses => self.defined_classes(id),
         }
     }
 
@@ -334,6 +357,15 @@ impl<G: Snapshot> Eval<'_, G> {
 
     fn call(&self, function: Function, argument: Val) -> Val {
         match function {
+            Function::Outbounds => self.neighbours(argument, |id| self.graph.outbounds(id)),
+            Function::Inbounds => self.neighbours(argument, |id| self.graph.inbounds(id)),
+            // `check` refuses these two without a tree.
+            Function::Dominators => self.neighbours(argument, |id| {
+                let tree = self.shared.dominator;
+                tree.map_or_else(Vec::new, |tree| tree.dominated_by(id).collect())
+            }),
+            Function::DominatorOf => self.dominator_of(argument),
+            Function::Eval => argument,
             Function::ToString => match argument {
                 Val::Null => Val::Null,
                 Val::Object(id) => self.attribute(id, Attribute::ToString),
@@ -349,10 +381,7 @@ impl<G: Snapshot> Eval<'_, G> {
                 other => integer(&other).map_or(Val::Null, |n| Val::Str(format!("0x{n:x}"))),
             },
             Function::ClassOf => match argument {
-                Val::Object(id) => self
-                    .graph
-                    .object(id)
-                    .map_or(Val::Null, |object| Val::Object(object.class_id())),
+                Val::Object(id) => self.class_of(id),
                 _ => Val::Null,
             },
         }
@@ -373,7 +402,7 @@ impl<G: Snapshot> Eval<'_, G> {
     }
 
     /// Element `at`, which is below [`Self::length`].
-    fn element(&self, base: &Val, at: usize) -> Val {
+    pub(super) fn element(&self, base: &Val, at: usize) -> Val {
         let id = match base {
             Val::List(items) => return items.get(at).cloned().unwrap_or(Val::Null),
             Val::Object(id) => *id,
@@ -457,7 +486,7 @@ impl<G: Snapshot> Eval<'_, G> {
 }
 
 /// A whole number: also a char, an address or an id.
-fn integer(value: &Val) -> Option<i64> {
+pub(super) fn integer(value: &Val) -> Option<i64> {
     match value {
         Val::Int(n) => Some(*n),
         Val::Char(c) => Some(i64::from(u32::from(*c))),
@@ -499,7 +528,7 @@ fn arithmetic(left: &Val, op: Arithmetic, right: &Val) -> Val {
 }
 
 /// Element `at` of a primitive array's bytes, if they are kept.
-fn primitive(element_type: u8, data: &[u8], at: usize) -> Option<Val> {
+pub(super) fn primitive(element_type: u8, data: &[u8], at: usize) -> Option<Val> {
     let size = match element_type {
         field_types::BOOLEAN | field_types::BYTE => 1,
         field_types::CHAR | field_types::SHORT => 2,
@@ -592,7 +621,7 @@ pub(super) fn walk_query<'q>(query: &'q Query, seen: &mut impl FnMut(&'q Query, 
                 walk_expr(query, expr, seen);
             }
         }
-        Source::Classes(_) | Source::Traversal(_) => {}
+        Source::Classes(_) => {}
     }
     if let Some(filter) = &query.filter {
         walk_expr(query, filter, seen);
@@ -612,6 +641,12 @@ fn walk_expr<'q>(query: &'q Query, expr: &'q Expr, seen: &mut impl FnMut(&'q Que
         | Expr::Address(_)
         | Expr::This
         | Expr::Name(_) => {}
+        Expr::Method(a, method) => {
+            walk(a);
+            if let Method::Get(at) | Method::ValueAt(at) = &**method {
+                walk(at);
+            }
+        }
         Expr::Field(a, _)
         | Expr::Attribute(a, _)
         | Expr::Call(_, a)

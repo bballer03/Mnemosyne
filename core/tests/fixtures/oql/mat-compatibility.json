@@ -196,18 +196,18 @@
       }
     },
     {
-      "id": "unsupported-eval",
+      "id": "unsupported-method",
       "category": "unsupported-syntax",
       "status": "unsupported",
       "equivalency": "non-equivalency",
-      "non_equivalency_reason": "Named M22 gap: eval(...) / Java expression execution remains explicitly unsupported.",
+      "non_equivalency_reason": "Calling Java methods of MAT's objects is not supported (spec P5-02).",
       "mat_refs": [
         {
-          "section": "SELECT Clause — Expressions (experimental); Mnemosyne does not ship eval",
+          "section": "SELECT Clause — Expressions (experimental); Mnemosyne calls no Java method",
           "url": "https://help.eclipse.org/latest/topic/org.eclipse.mat.ui.help/reference/oqlsyntaxselect.html"
         }
       ],
-      "query": "SELECT eval(s.@objectId + 1) FROM java.lang.String s",
+      "query": "SELECT s.toString() FROM java.lang.String s",
       "expect": {
         "parse": "error",
         "result_budget": "n/a"

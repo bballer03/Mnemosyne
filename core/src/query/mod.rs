@@ -12,6 +12,7 @@ mod loaders;
 mod names;
 mod names_jdk;
 mod oql_eval;
+mod oql_members;
 mod overview;
 mod parser;
 mod paths;
@@ -38,6 +39,5 @@ pub use registry::{
 pub use types::{
     Arithmetic, Attribute, CellValue, ClassPattern, ComparisonOp, Expr, FromClause, Function,
     InList, Kind, Pattern, Query, QueryError, QueryParseError, QueryResult, QueryStatement,
-    SelectClause, SelectItem, SelectKind, Source, TraversalFunction,
-    MAX_MULTI_CLASS_FROM_LIST_SIZE,
+    SelectClause, SelectItem, SelectKind, Source, MAX_MULTI_CLASS_FROM_LIST_SIZE,
 };
