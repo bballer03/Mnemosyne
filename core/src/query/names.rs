@@ -263,7 +263,7 @@ fn member<S: Snapshot>(fields: &Fields<'_, S>, constructor: bool) -> Option<Stri
     Some(text)
 }
 
-fn value_text(value: &FieldValue) -> Option<String> {
+pub(super) fn value_text(value: &FieldValue) -> Option<String> {
     Some(match *value {
         FieldValue::Boolean(v) => v.to_string(),
         FieldValue::Byte(v) => v.to_string(),

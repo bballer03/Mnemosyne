@@ -46,6 +46,7 @@ from xml.sax.saxutils import escape
 import basics
 import collection_queries
 import constant_arrays
+import string_queries
 import components
 import consumers
 import html_report
@@ -1123,7 +1124,7 @@ LAST = threading.local()
 
 # The flags of `run` whose value is the next argument.
 VALUED = {"-skip", "-collection", "-size_attribute", "-array_attribute",
-          "-key_attribute", "-value_attribute"}
+          "-key_attribute", "-value_attribute", "-pattern", "-field"}
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -1179,7 +1180,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         reply = subprocess.run(
             [str(BIN), "serve"], capture_output=True, text=True, check=True,
             input=json.dumps({"id": 1, "method": "run_" + name, "params": params}) + "\n")
-        answer = json.loads(reply.stdout.splitlines()[-1])
+        # A string of the reply may hold U+2028, which ends no line of it.
+        answer = json.loads(reply.stdout.rstrip("\n").split("\n")[-1])
         if not answer.get("success"):
             raise ToolError(f"run_{name} failed: {answer}")
         return answer["result"]
@@ -1199,6 +1201,7 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
             result["more"] = page["more"]
         else:
             del result["more"]
+    LAST.rows = result["rows"]
     LAST.selection = selection = result.get("selection")
     if row and told != {
             "Selection": f"{selection['objects']} objects, {selection['description']} "
@@ -2378,6 +2381,8 @@ def compare_dump(source, dump, show):
         ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
         ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
         ("constant primitive arrays", None if no_graph else constant_arrays.diff(sys.modules[__name__], dump)),
+        ("find strings", None if no_graph else string_queries.diff_find_strings(sys.modules[__name__], dump)),
+        ("group by value", None if no_graph else string_queries.diff_group_by_value(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),
         ("hash entries", None if no_graph else collection_queries.diff_hash_entries(sys.modules[__name__], dump)),
         ("list and set values", None if no_graph else collection_queries.diff_values(sys.modules[__name__], dump)),

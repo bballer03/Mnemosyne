@@ -372,6 +372,10 @@ const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
 const FILL_RATIO: &str = "collection_fill_ratio";
 const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
+const FIND_STRINGS: &str = "find_strings";
+const GROUP_BY_VALUE: &str = "group_by_value";
+const PATTERN: &str = "pattern";
+const FIELD: &str = "field";
 const COLLISION_RATIO: &str = "map_collision_ratio";
 const CONSTANT_ARRAYS: &str = "primitive_arrays_with_a_constant_value";
 const HASH_ENTRIES: &str = "hash_entries";
@@ -510,6 +514,23 @@ const CONSTANT_ARRAY_COLUMNS: &[Column] = &[
     column("value", ColumnKind::Text, false),
     column("objects", ColumnKind::Count, true),
     column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const FOUND_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
+/// `average_retained_size` is the mean of what each object retains alone.
+const GROUPED_VALUE_COLUMNS: &[Column] = &[
+    column("value", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("average_retained_size", ColumnKind::Bytes, false),
     column("min_retained_size", ColumnKind::Bytes, false),
 ];
 
@@ -652,6 +673,32 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: &[],
         objects: Objects::Optional,
         columns: CONSTANT_ARRAY_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: FIND_STRINGS,
+        category: "Strings",
+        help: "Find the strings, or other objects with text, that a pattern matches as a whole",
+        flags: &[
+            INCLUDE_SUBCLASSES_FLAG,
+            custom(PATTERN, "the regular expression, which must match the whole text (needed)"),
+        ],
+        objects: Objects::Optional,
+        columns: FOUND_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: GROUP_BY_VALUE,
+        category: "Strings",
+        help: "Group objects by their text, or by what a field holds, to find what repeats",
+        flags: &[
+            INCLUDE_SUBCLASSES_FLAG,
+            custom(FIELD, "group by what this field holds; dots follow references"),
+        ],
+        objects: Objects::Required,
+        columns: GROUPED_VALUE_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
     },
@@ -2569,7 +2616,7 @@ pub fn run_query_on(
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
                             CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
-                            | VALUE_ATTRIBUTE => {
+                            | VALUE_ATTRIBUTE | PATTERN | FIELD => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2651,6 +2698,25 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )?),
+        FIND_STRINGS => {
+            let pattern = own.get(PATTERN).filter(|pattern| !pattern.is_empty());
+            let pattern = pattern.ok_or_else(|| format!("{FIND_STRINGS} needs -{PATTERN}"))?;
+            Body::Made(collections::strings::find_strings(
+                snapshot,
+                dominator,
+                input.as_ref(),
+                pattern,
+            )?)
+        }
+        GROUP_BY_VALUE => Body::Made(match input.as_ref() {
+            Some(set) => collections::strings::group_by_value(
+                snapshot,
+                dominator,
+                set,
+                own.get(FIELD).copied(),
+            )?,
+            None => Vec::new(),
+        }),
         COLLISION_RATIO => {
             let custom = custom_collection(query.name, &own)?;
             let (rows, left_out) = collections::collision_ratio(

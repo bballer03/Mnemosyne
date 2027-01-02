@@ -22,6 +22,7 @@ use super::{CellValue, ObjectSet};
 
 pub(crate) mod constant_arrays;
 pub(crate) mod entries;
+pub(crate) mod strings;
 pub(crate) mod values;
 
 /// How the size and the backing array of a collection class are read. A path

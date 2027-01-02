@@ -4,6 +4,7 @@ Labels as in P3-01. Source: `inspections/{FindStrings,GroupByValue}Query` (deriv
 reference/inspections/{find_strings,group_by_value}.
 
 ## find_strings
+The output also has a `value` column with the whole text; rows do not open to references.
 1. **Question:** where is the string that says this?
 2. **Input:** nothing (all instances of `java.lang.String`) or a set of objects.
 3. **Arguments:** `pattern`, required: a regular expression that must match the **whole**
@@ -11,10 +12,13 @@ reference/inspections/{find_strings,group_by_value}.
 4. **Output:** object list (Class Name with text, Shallow, Retained) in object order.
 5. **Rules:** the text is the object's name as in `core/src/query/names.rs`, so a set of
    `Integer` can be searched too (observed). Arrays, classes and class loaders in a given
-   set are skipped. An object without text never matches. A pattern that cannot be
+   set are skipped. An object without text never matches. A dot matches line breaks too
+   (observed). A pattern that cannot be
    compiled is an error. Rust's regex lacks back-references and look-around: say so.
 7. **Headless:** `-command="find_strings java.lang.String -pattern \".*java.*\""`. Without
    a class this MAT build fails with a NullPointerException (observed).
+   MAT's list cuts a name after 256 characters of its escaped CSV; Mnemosyne's `value` column is
+   whole and the check compares the start.
 8. **Acceptance** (observed, generated-compressed): `java` on String: 1, 0xffe6cd30.
    `1..` on `java.lang.Integer`: 172. `.*java.*` on String: compare the CSV.
 
@@ -29,7 +33,8 @@ reference/inspections/{find_strings,group_by_value}.
 5. **Rules:** key = the object's text; with `field`, the field's value: a number as
    itself, an object as its text. No text, null, or no such field: all in one group with
    an empty value (MAT shows it like the empty string; Mnemosyne shows null apart from "",
-   which splits the row: note it). Observed: `elementData.@length` is not a field path.
+   which splits the row: note it). Observed: `elementData.@length` is not a field path. A path that goes on through a
+   number is an error (observed).
 6. **Next actions:** a row opens to its objects: list, paths, merged paths.
 7. **Headless:** `-command="group_by_value java.lang.String"`. Text output stops at 500 rows.
 8. **Acceptance** (observed, generated-compressed): String: first rows "" 8 / 192,
@@ -37,3 +42,4 @@ reference/inspections/{find_strings,group_by_value}.
    one row, 278 / 13,344, average 678, `>= 159,728`. `java.util.ArrayList -field size`:
    8 groups, 14 objects / 336 (`0` 5 / 120, `1` 3 / 72).
 9. **Better:** null and the empty string are told apart; no silent row limit.
+10. **Seen in answers:** MAT writes a float that is whole without its point (`1`); Mnemosyne `1.0`.
