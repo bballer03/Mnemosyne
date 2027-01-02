@@ -1,5 +1,5 @@
 """diff.py's comparison of the collection queries with MAT's queries of the
-same names (P4-06 to P4-10).
+same names (P4-06 to P4-11).
 
 It takes diff.py's module as `d`.
 """
@@ -82,6 +82,32 @@ def diff_arrays_by_size(d, dump):
         faults += found
         if wanted == ".*":
             faults += selections(d, dump, name, mine, 2)
+    return faults
+
+
+MAP_SETS = [
+    ".*",
+    "java.util.HashMap",
+    "java.util.TreeMap",
+    "java.util.AbstractMap -include_subclasses",
+    "java.util.AbstractCollection -include_subclasses",
+    "java.util.Dictionary -include_subclasses",
+]
+
+
+def diff_collision_ratio(d, dump):
+    name, faults = "map_collision_ratio", []
+    cases = [("", wanted) for wanted in MAP_SETS]
+    cases += [("-segments=10", ".*")] + own_cases(d, dump, OWN_FILL)
+    for options, wanted in cases:
+        command = f"{name} {options.replace('=', ' ')} {wanted}"
+        theirs = [(f"<= {float(row[0]):.2f}", row[1], row[2], row[3])
+                  for row in d.csv_rows(d.mat_query(dump, command))]
+        found, mine = compare(d, dump, name, options, wanted, theirs,
+                              lambda row: float(row[0].split()[1]))
+        faults += found
+        if not options and wanted == ".*":
+            faults += selections(d, dump, name, mine, 1)
     return faults
 
 

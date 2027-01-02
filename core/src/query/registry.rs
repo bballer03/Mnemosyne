@@ -372,6 +372,7 @@ const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
 const FILL_RATIO: &str = "collection_fill_ratio";
 const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
+const COLLISION_RATIO: &str = "map_collision_ratio";
 
 const SEGMENTS: &str = "segments";
 const CUSTOM_CLASS: &str = "collection";
@@ -407,6 +408,23 @@ const SEGMENTS_FLAG: FlagSpec = FlagSpec {
     value: FlagValue::Number,
 };
 
+const COLLISION_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    SEGMENTS_FLAG,
+    custom(
+        CUSTOM_CLASS,
+        "a map class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        SIZE_ATTRIBUTE,
+        "the field of -collection that holds its size; dots follow references",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+];
+
 const ARRAY_FILL_FLAGS: &[FlagSpec] = &[INCLUDE_SUBCLASSES_FLAG, SEGMENTS_FLAG];
 
 const FILL_FLAGS: &[FlagSpec] = &[
@@ -424,6 +442,13 @@ const FILL_FLAGS: &[FlagSpec] = &[
 /// so the groups' do not add up.
 const BY_SIZE_COLUMNS: &[Column] = &[
     column("length", ColumnKind::Count, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const COLLISION_COLUMNS: &[Column] = &[
+    column("collision_ratio", ColumnKind::Text, false),
     column("objects", ColumnKind::Count, true),
     column("shallow_size", ColumnKind::Bytes, true),
     column("min_retained_size", ColumnKind::Bytes, false),
@@ -577,6 +602,16 @@ pub const QUERIES: &[QuerySpec] = &[
         flags: ARRAY_FILL_FLAGS,
         objects: Objects::Optional,
         columns: FILL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: COLLISION_RATIO,
+        category: "Collections",
+        help: "Group maps and hash sets by how badly their keys collide",
+        flags: COLLISION_FLAGS,
+        objects: Objects::Optional,
+        columns: COLLISION_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
     },
@@ -2520,6 +2555,18 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )),
+        COLLISION_RATIO => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) = collections::collision_ratio(
+                snapshot,
+                dominator,
+                input.as_ref(),
+                threshold.unwrap_or(5),
+                custom,
+            )?;
+            note = left_out;
+            Body::Made(rows)
+        }
         COLLECTIONS_BY_SIZE | FILL_RATIO | ARRAY_FILL_RATIO => {
             let custom = custom_collection(query.name, &own)?;
             let (rows, left_out) = if query.name == COLLECTIONS_BY_SIZE {
@@ -2531,14 +2578,7 @@ pub fn run_query_on(
                     collections::ARRAY_TOP
                 };
                 let segments = threshold.unwrap_or(5);
-                collections::fill_ratio(
-                    snapshot,
-                    dominator,
-                    input.as_ref(),
-                    top,
-                    segments,
-                    custom,
-                )?
+                collections::fill_ratio(snapshot, dominator, input.as_ref(), top, segments, custom)?
             };
             note = left_out;
             Body::Made(rows)
@@ -2710,11 +2750,12 @@ fn custom_collection<'a>(
     }
     let named = |name: &str| given.get(name).copied().filter(|value| !value.is_empty());
     let array = named(ARRAY_ATTRIBUTE);
+    let wants_array = matches!(query, FILL_RATIO | COLLISION_RATIO);
     match (named(CUSTOM_CLASS), named(SIZE_ATTRIBUTE)) {
-        (Some(class), Some(size)) if query != FILL_RATIO || array.is_some() => {
+        (Some(class), Some(size)) if !wants_array || array.is_some() => {
             Ok(Some(collections::Custom { class, size, array }))
         }
-        _ if query == FILL_RATIO => Err(format!(
+        _ if wants_array => Err(format!(
             "give -{CUSTOM_CLASS}, -{SIZE_ATTRIBUTE} and -{ARRAY_ATTRIBUTE} together, or none"
         )),
         _ => Err(format!(

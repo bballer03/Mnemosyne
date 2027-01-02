@@ -1,9 +1,11 @@
 //! Collections and arrays by how many elements they hold and by how full they
 //! are: `collections_grouped_by_size`, `arrays_grouped_by_size`,
-//! `collection_fill_ratio` and `array_fill_ratio`. The table of the collection
-//! classes that can be read is here too.
+//! `collection_fill_ratio` and `array_fill_ratio`. Maps by how badly their keys
+//! collide: `map_collision_ratio`. The table of the collection classes that can
+//! be read is here too.
 //! See docs/parity/specs/P4-06-known-collections.md and
-//! docs/parity/specs/P4-07-10-collection-distributions.md.
+//! docs/parity/specs/P4-07-10-collection-distributions.md and
+//! docs/parity/specs/P4-11-12-maps.md.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -59,6 +61,41 @@ enum Layout {
     View(&'static str),
     /// A collection whose layout is not known.
     Unknown,
+}
+
+/// The sets and maps that have no slot two keys could share: no table, or one
+/// that MAT does not look at.
+fn never_collides(class: &str) -> bool {
+    matches!(
+        class.strip_prefix("java.util."),
+        Some(
+            "Collections$EmptySet"
+                | "Collections$EmptyMap"
+                | "Collections$SingletonSet"
+                | "Collections$SingletonMap"
+                | "ImmutableCollections$Set0"
+                | "ImmutableCollections$Set1"
+                | "ImmutableCollections$Set12"
+                | "ImmutableCollections$Set2"
+                | "ImmutableCollections$SetN"
+        )
+    )
+}
+
+/// The views that are neither a map nor a set: the values of a map, and a
+/// wrapper of a collection. A wrapper of a set extends the latter.
+fn neither_map_nor_set(class: &str) -> bool {
+    class == "java.lang.ProcessEnvironment$StringValues"
+        || (class.starts_with("java.util.")
+            && ["Values", "ValueCollection", "ValuesView"]
+                .iter()
+                .any(|end| class.ends_with(end)))
+        || matches!(
+            class,
+            "java.util.Collections$UnmodifiableCollection"
+                | "java.util.Collections$SynchronizedCollection"
+                | "java.util.Collections$CheckedCollection"
+        )
 }
 
 const HASH_MAP: Layout = Layout::Sized("size", Some("table"));
@@ -329,6 +366,24 @@ impl<S: Snapshot> Reader<'_, S> {
         })
     }
 
+    /// The name of the class that gave `number` its layout, or of a wrapper
+    /// of a set on the way to it.
+    fn known_as(&self, number: u32) -> Option<&str> {
+        let mut next = self.snapshot.class(self.snapshot.class_of(number));
+        for _ in 0..1000 {
+            let at = next?;
+            if let Some(name) = at.name.as_deref() {
+                let set_wrapper =
+                    name.starts_with("java.util.Collections$") && name.ends_with("Set");
+                if set_wrapper || layout(name).is_some() {
+                    return Some(name);
+                }
+            }
+            next = self.snapshot.class(at.super_class_id);
+        }
+        None
+    }
+
     /// `None` if the object is no collection, `Some(None)` if it is one that
     /// cannot be read.
     fn read(&mut self, number: u32) -> Option<Option<Reading>> {
@@ -481,6 +536,119 @@ impl<S: Snapshot> Reader<'_, S> {
         })
     }
 
+    /// The share of a map's entries that are not the first in their slot.
+    /// `None` if the object is no map, `Some(None)` if it cannot be read.
+    fn collision(&mut self, number: u32) -> Option<Option<f64>> {
+        if self.array_length(number).is_some() {
+            return None;
+        }
+        if let Some((classes, custom)) = &self.custom {
+            if classes.contains(&self.snapshot.class_of(number)) {
+                let (size, array) = (custom.size, custom.array?);
+                return Some(self.hashed(number, size, array));
+            }
+        }
+        let layout = self.layout_of(number)?;
+        self.collision_as(number, layout, 0)
+    }
+
+    fn collision_as(&mut self, number: u32, layout: Layout, views: usize) -> Option<Option<f64>> {
+        let name = self.known_as(number)?;
+        if never_collides(name) {
+            return Some(Some(0.0));
+        }
+        if neither_map_nor_set(name) {
+            return None;
+        }
+        match layout {
+            Layout::Sized(size, Some(array)) if array.ends_with("table") => {
+                Some(self.hashed(number, size, array))
+            }
+            Layout::Pairs(_, array) => Some(self.probed(number, array)),
+            Layout::Properties => {
+                let held = matches!(self.reference(number, "map"), Some(Some(_)));
+                Some(if held {
+                    self.hashed(number, "map.baseCount", "map.table")
+                } else {
+                    self.hashed(number, "count", "table")
+                })
+            }
+            Layout::Concurrent if self.has(number, "segments") => {
+                Some(self.segment_collisions(number))
+            }
+            Layout::Concurrent => Some(self.hashed(number, "baseCount", "table")),
+            // Trees and enum maps have no slot two keys could share.
+            Layout::Tree(_) | Layout::SkipList | Layout::Bits => Some(Some(0.0)),
+            Layout::Sized("size", Some("vals")) => Some(Some(0.0)),
+            Layout::View(field) => {
+                let under = self.reference(number, field)??;
+                let layout = self.layout_of(under)?;
+                if views == VIEWS {
+                    return Some(None);
+                }
+                self.collision_as(under, layout, views + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// The slots of the table at `path` that are set; 0 for no table.
+    fn used(&self, number: u32, path: &str) -> Option<u64> {
+        match self.reference(number, path)? {
+            None => Some(0),
+            Some(array) => {
+                self.array_length(array)?;
+                Some(self.set_elements(array))
+            }
+        }
+    }
+
+    fn hashed(&self, number: u32, size: &str, table: &str) -> Option<f64> {
+        let size = self.count(number, size)?;
+        Some(crowded(size, self.used(number, table)?))
+    }
+
+    /// The old `ConcurrentHashMap`, whose segments each have a table.
+    fn segment_collisions(&self, number: u32) -> Option<f64> {
+        let segments = self.reference(number, "segments")??;
+        self.array_length(segments)?;
+        let (mut size, mut used) = (0, 0);
+        for id in self.snapshot.elements(segments).flatten() {
+            let segment = self.snapshot.number_of(id)?;
+            size += self.count(segment, "count")?;
+            used += self.used(segment, "table")?;
+        }
+        Some(crowded(size, used))
+    }
+
+    /// A table of keys and values in turn, where a key whose slot is taken goes
+    /// to the next free pair: how often one pair in use follows another, the
+    /// first following the last. The weights are MAT's.
+    fn probed(&self, number: u32, path: &str) -> Option<f64> {
+        let Some(array) = self.reference(number, path)? else {
+            return Some(0.0);
+        };
+        self.array_length(array)?;
+        let slots: Vec<bool> = self
+            .snapshot
+            .elements(array)
+            .map(|id| id.is_some())
+            .collect();
+        let taken: Vec<bool> = slots.chunks_exact(2).map(|pair| pair[0]).collect();
+        let (mut held, mut following) = (0u32, 0u32);
+        for at in 0..taken.len() {
+            if taken[at] {
+                held += 1;
+                following += u32::from(taken[(at + taken.len() - 1) % taken.len()]);
+            }
+        }
+        if held == 0 {
+            return Some(0.0);
+        }
+        let share = f64::from(following) / f64::from(held);
+        Some(0.29 * share + 0.21 * share * share)
+    }
+
     /// `ImmutableCollections.EMPTY`, which stands for no second element.
     fn no_element(&self, number: u32) -> Option<u32> {
         let mut next = self.snapshot.class(self.snapshot.class_of(number));
@@ -526,13 +694,33 @@ impl<S: Snapshot> Reader<'_, S> {
     }
 }
 
+/// Of `size` entries in `used` slots, the share that are not alone or first.
+fn crowded(size: u64, used: u64) -> f64 {
+    if size == 0 {
+        0.0
+    } else {
+        (size as f64 - used as f64) / size as f64
+    }
+}
+
 /// The objects asked about, read. Returns how many are collections that could
 /// not be read.
 fn read_all<S: Snapshot>(
     snapshot: &S,
     set: Option<&ObjectSet>,
     custom: Option<Custom<'_>>,
-    mut each: impl FnMut(u32, Reading),
+    each: impl FnMut(u32, Reading),
+) -> Result<usize, String> {
+    walk_all(snapshot, set, custom, Reader::read, each)
+}
+
+/// What `read` says of the objects asked about, as `read_all`.
+fn walk_all<'a, S: Snapshot, T>(
+    snapshot: &'a S,
+    set: Option<&ObjectSet>,
+    custom: Option<Custom<'a>>,
+    mut read: impl FnMut(&mut Reader<'a, S>, u32) -> Option<Option<T>>,
+    mut each: impl FnMut(u32, T),
 ) -> Result<usize, String> {
     // A collection says its size and array in fields.
     if !snapshot.values_available() {
@@ -554,7 +742,7 @@ fn read_all<S: Snapshot>(
     let mut unread = 0;
     for at in walk(OperationPhase::Analyzing, "objects", 0..count) {
         let number = set.map_or(at, |set| set.numbers()[at as usize]);
-        match reader.read(number) {
+        match read(&mut reader, number) {
             Some(Some(reading)) => each(number, reading),
             Some(None) => unread += 1,
             None => {}
@@ -697,6 +885,41 @@ pub(super) fn arrays_by_size(
         .collect()
 }
 
+/// Maps and hash sets by how badly their keys collide, best first.
+pub(super) fn collision_ratio(
+    snapshot: &impl Snapshot,
+    dominator: &DominatorTree,
+    set: Option<&ObjectSet>,
+    segments: u32,
+    custom: Option<Custom<'_>>,
+) -> Result<(Vec<Row>, Option<String>), String> {
+    let mut groups: BTreeMap<u64, Group> = BTreeMap::new();
+    let unread = walk_all(snapshot, set, custom, Reader::collision, |number, ratio| {
+        groups
+            .entry(bound(ratio, ARRAY_TOP, segments).to_bits())
+            .or_default()
+            .add(snapshot, number);
+    })?;
+    let all: Vec<&Group> = groups.values().collect();
+    let sizes = retained(snapshot, dominator, &all);
+    let rows = groups
+        .into_iter()
+        .zip(sizes)
+        .map(|((bits, group), retained)| {
+            let name = range_name(f64::from_bits(bits), ARRAY_TOP);
+            let cells = vec![
+                CellValue::Str(name.clone()),
+                int(group.numbers.len() as u64),
+                int(group.shallow),
+                int(retained),
+            ];
+            let what = format!("maps with a collision ratio {name}");
+            row(cells, what, group.numbers)
+        })
+        .collect();
+    Ok((rows, left_out(unread)))
+}
+
 /// Where the ranges of fill ratios end. A hash table can hold more entries than
 /// it has slots; an array cannot, but a collection asked as one can.
 pub(super) const COLLECTION_TOP: f64 = 5.0;
@@ -722,6 +945,15 @@ fn bound(ratio: f64, top: f64, segments: u32) -> f64 {
         bound = next;
     }
     bound
+}
+
+/// A range by its upper bound, which is not finite for the one above `top`.
+fn range_name(bound: f64, top: f64) -> String {
+    if bound.is_finite() {
+        format!("<= {bound:.2}")
+    } else {
+        format!("> {top:.2}")
+    }
 }
 
 /// Collections and object arrays by their fill ratio, emptiest first. The
@@ -760,12 +992,7 @@ pub(super) fn fill_ratio(
         .into_iter()
         .zip(sizes)
         .map(|((bits, group), retained)| {
-            let bound = f64::from_bits(bits);
-            let name = if bound.is_finite() {
-                format!("<= {bound:.2}")
-            } else {
-                format!("> {top:.2}")
-            };
+            let name = range_name(f64::from_bits(bits), top);
             let cells = vec![
                 CellValue::Str(name.clone()),
                 int(group.numbers.len() as u64),
