@@ -115,7 +115,7 @@ fn entries(snapshot: &impl Snapshot, map: ObjectId) -> Option<Vec<Entry>> {
         .or_else(|| reference(snapshot, map, "table"))?;
     let table = snapshot.number_of(table)?;
     let mut found = Vec::new();
-    chains(snapshot, table, None, &mut found);
+    chains(snapshot, table, None, |_, entry| found.push(entry));
     Some(found)
 }
 

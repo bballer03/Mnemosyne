@@ -374,6 +374,20 @@ const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
 const COLLISION_RATIO: &str = "map_collision_ratio";
 const HASH_ENTRIES: &str = "hash_entries";
+const LIST_VALUES: &str = "extract_list_values";
+const SET_VALUES: &str = "hash_set_values";
+
+const SET_VALUES_FLAGS: &[FlagSpec] = &[
+    custom(
+        CUSTOM_CLASS,
+        "a set class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+    custom(KEY_ATTRIBUTE, "the field of an entry that holds its value"),
+];
 
 const SEGMENTS: &str = "segments";
 const KEY_ATTRIBUTE: &str = "key_attribute";
@@ -649,6 +663,26 @@ pub const QUERIES: &[QuerySpec] = &[
         objects: Objects::Optional,
         columns: ENTRIES_COLUMNS,
         tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: LIST_VALUES,
+        category: "Collections",
+        help: "List the values of one list, queue or set, in its order",
+        flags: &[],
+        objects: Objects::One,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SET_VALUES,
+        category: "Collections",
+        help: "List the values of one set",
+        flags: SET_VALUES_FLAGS,
+        objects: Objects::One,
+        columns: LIST_COLUMNS,
+        tree: true,
         rows: made_by_the_caller,
     },
     QuerySpec {
@@ -2604,6 +2638,19 @@ pub fn run_query_on(
             note = left_out;
             Body::Made(rows)
         }
+        LIST_VALUES | SET_VALUES => {
+            let custom = custom_collection(query.name, &own)?;
+            let wanted = if query.name == LIST_VALUES {
+                collections::values::Wanted::List
+            } else {
+                collections::values::Wanted::Set
+            };
+            // These take one object, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            let set = input.as_ref().unwrap_or(&none);
+            let values = collections::values::values(snapshot, set, wanted, custom)?;
+            Body::Objects(values)
+        }
         HASH_ENTRIES => {
             let custom = custom_collection(query.name, &own)?;
             let (rows, left_out) =
@@ -2709,7 +2756,7 @@ pub fn run_query_on(
     table.paths = found;
     table.note = note;
     table.referrers_of = found.map(|_| None);
-    if query.name == LIST_OBJECTS {
+    if matches!(query.name, LIST_OBJECTS | LIST_VALUES | SET_VALUES) {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
             parent: None,
@@ -2811,6 +2858,19 @@ fn custom_collection<'a>(
             _ => Err(format!(
                 "give -{CUSTOM_CLASS}, -{ARRAY_ATTRIBUTE}, -{KEY_ATTRIBUTE} and \
                  -{VALUE_ATTRIBUTE} together, or none"
+            )),
+        };
+    }
+    if query == SET_VALUES {
+        return match (named(CUSTOM_CLASS), array, named(KEY_ATTRIBUTE)) {
+            (Some(class), Some(array), Some(key)) => Ok(Some(collections::Custom {
+                class,
+                size: "",
+                array: Some(array),
+                entry: Some(collections::entries::Names { key, value: key }),
+            })),
+            _ => Err(format!(
+                "give -{CUSTOM_CLASS}, -{ARRAY_ATTRIBUTE} and -{KEY_ATTRIBUTE} together, or none"
             )),
         };
     }

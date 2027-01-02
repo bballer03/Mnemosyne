@@ -266,3 +266,96 @@ def fill_ratios(d, dump, name, top, cases):
         if not options and wanted == ".*":
             faults += selections(d, dump, name, mine, 1)
     return faults
+
+
+# The lists, queues and sets of the JDK whose values are asked for.
+LISTS = """ArrayList Vector Stack PriorityQueue Arrays$ArrayList ArrayList$SubList
+ArrayDeque LinkedList concurrent.CopyOnWriteArrayList concurrent.ArrayBlockingQueue
+concurrent.LinkedBlockingQueue concurrent.LinkedBlockingDeque concurrent.ConcurrentLinkedQueue
+concurrent.ConcurrentLinkedDeque concurrent.LinkedTransferQueue concurrent.SynchronousQueue
+concurrent.PriorityBlockingQueue concurrent.DelayQueue ImmutableCollections$ListN
+ImmutableCollections$List12 Collections$EmptyList Collections$SingletonList
+Collections$CopiesList Collections$UnmodifiableRandomAccessList
+Collections$UnmodifiableCollection Collections$SynchronizedRandomAccessList
+HashMap$Values LinkedHashMap$LinkedValues Hashtable$ValueCollection TreeMap$Values
+WeakHashMap$Values IdentityHashMap$Values EnumMap$Values
+concurrent.ConcurrentHashMap$ValuesView concurrent.ConcurrentSkipListMap$Values""".split()
+SETS_OF_ONE = """HashSet LinkedHashSet TreeSet RegularEnumSet concurrent.CopyOnWriteArraySet
+concurrent.ConcurrentSkipListSet concurrent.ConcurrentHashMap$KeySetView HashMap$KeySet
+LinkedHashMap$LinkedKeySet TreeMap$KeySet ImmutableCollections$SetN ImmutableCollections$Set12
+Collections$EmptySet Collections$SingletonSet Collections$UnmodifiableSet
+Collections$SynchronizedSet Collections$SetFromMap
+HashMap$EntrySet LinkedHashMap$LinkedEntrySet Hashtable$EntrySet TreeMap$EntrySet
+WeakHashMap$EntrySet IdentityHashMap$EntrySet EnumMap$EntrySet
+concurrent.ConcurrentHashMap$EntrySetView concurrent.ConcurrentSkipListMap$EntrySet""".split()
+MAT_REFUSES = {("hash_set_values", "concurrent.CopyOnWriteArraySet"): "extract_list_values"}
+OWN_SET = "-collection java.util.HashSet -array_attribute map.table -key_attribute key"
+# Objects of each class that are asked about.
+EACH = 40
+
+
+def diff_values(d, dump):
+    """`extract_list_values` of lists and sets and `hash_set_values` of sets."""
+    names = {c["name"].replace("/", ".") for c in d.mat_classes(dump)}
+    cases = []
+    for short in LISTS + SETS_OF_ONE + ["[]"]:
+        name = "java.lang.Object[]" if short == "[]" else "java.util." + short
+        if name not in names:
+            continue
+        pattern = name.replace("[]", r"\[\]")
+        found = d.our_rows(dump, ["list_objects", pattern], limit=EACH)
+        for line in found:
+            if line.startswith("Not shown"):
+                continue
+            at = line.split(" | ")[0]
+            # MAT has no order of its own for a list, and takes the array's.
+            cases.append(("extract_list_values", at, short))
+            if short in SETS_OF_ONE:
+                cases.append(("hash_set_values", at, short))
+    if not cases:
+        return []
+    # A set read by the fields the user names.
+    own = [at for name, at, short in cases
+           if name == "hash_set_values" and short == "HashSet"]
+    cases += [("hash_set_values", at, OWN_SET) for at in own[:SELECTED]]
+    # MAT's `hash_set_values` refuses this set, so ours is held against its
+    # `extract_list_values`.
+    asked = [(MAT_REFUSES.get((name, short), name), at) for name, at, short in cases]
+    # MAT fails on an array that names an object the dump does not hold, where
+    # ours lists what is held; such a case is not asked.
+    commands = [f"{name} {at.lower()}" for name, at in asked]
+    commands = [command + " " + OWN_SET if case[2] == OWN_SET else command
+                for command, case in zip(commands, cases)]
+    kept = list(range(len(cases)))
+    while True:
+        try:
+            pages = d.mat_reports(dump, [commands[i] for i in kept])
+            break
+        except d.ToolError:
+            log = (dump.parent / "mat/mat.log").read_text()
+            lost = {int(n) for n in re.findall(
+                r"Ignoring result of 'c(\d+)_' due to Object 0x[0-9a-f]+ not found", log)}
+            if not lost or len(kept) < len(cases) - 20:
+                raise
+            kept = [i for at, i in enumerate(kept) if at not in lost]
+    cases = [cases[i] for i in kept]
+    faults = []
+    # MAT lists the constants of an enum set by all or none of them, as in
+    # `hash_entries`, so those are checked against the bits.
+    sizes, views = enum_set_sizes(d, dump)
+    for (name, at, short), page in zip(cases, pages):
+        theirs = [(int(row[0].split(" @ ")[1].split()[0], 16), row[1], row[2])
+                  for row in d.csv_rows(page) if " @ 0x" in row[0]]
+        try:
+            mine = [(int(c[0], 16), c[2], c[3]) for c in
+                    (line.split(" | ") for line in d.our_rows(
+                        dump, [name, at, *(short.split() if short == OWN_SET else [])]))]
+        except d.ToolError as e:
+            faults.append((name, short, at, len(theirs), str(e)[:200]))
+            continue
+        if int(at, 16) in sizes:
+            if len(mine) != sizes[int(at, 16)]:
+                faults.append((name, short, at, "bits", sizes[int(at, 16)], len(mine)))
+        elif int(at, 16) not in views and theirs != mine:
+            faults.append((name, short, at, len(theirs), len(mine), theirs[:3], mine[:3]))
+    return faults

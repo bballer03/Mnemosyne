@@ -21,6 +21,7 @@ use super::registry::{Row, RowOf, Section};
 use super::{CellValue, ObjectSet};
 
 pub(crate) mod entries;
+pub(crate) mod values;
 
 /// How the size and the backing array of a collection class are read. A path
 /// names a field, or a field of the object a field holds.

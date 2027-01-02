@@ -38,7 +38,7 @@ pub(crate) fn chains(
     snapshot: &impl Snapshot,
     table: u32,
     names: Option<&Names<'_>>,
-    found: &mut Vec<Entry>,
+    mut each: impl FnMut(ObjectId, Entry),
 ) {
     // A damaged chain may go round.
     let mut seen = HashSet::new();
@@ -51,22 +51,22 @@ pub(crate) fn chains(
             };
             let read = |name| snapshot.field(at, name);
             if let Some(names) = names {
-                found.extend(
-                    read(names.key).map(|key| (object(Some(key)), object(read(names.value)))),
-                );
+                if let Some(key) = read(names.key) {
+                    each(id, (object(Some(key)), object(read(names.value))));
+                }
             } else if let Some(key) = read("key") {
                 let key = object(Some(key));
                 // A `ConcurrentHashMap` calls the value `val` and holds no
                 // null, so its nodes without a key are no entries.
                 match read("val") {
-                    Some(value) if key.is_some() => found.push((key, object(Some(value)))),
+                    Some(value) if key.is_some() => each(id, (key, object(Some(value)))),
                     Some(_) => {}
-                    None => found.push((key, object(read("value")))),
+                    None => each(id, (key, object(read("value")))),
                 }
             } else if let Some(value) = read("value") {
                 // A weak or thread local map's entry is a reference to its key.
                 if let Some(key) = read("referent") {
-                    found.push((object(Some(key)), object(Some(value))));
+                    each(id, (object(Some(key)), object(Some(value))));
                 }
             }
             entry = object(read("next")).or_else(|| object(read("first")));
@@ -92,7 +92,7 @@ impl<S: Snapshot> Reader<'_, S> {
         self.entries_as(number, layout, 0)
     }
 
-    fn entries_as(
+    pub(super) fn entries_as(
         &mut self,
         number: u32,
         layout: Layout,
@@ -150,12 +150,29 @@ impl<S: Snapshot> Reader<'_, S> {
         self.entries_as(under, layout, views + 1)
     }
 
-    fn id(&self, number: u32) -> ObjectId {
+    pub(super) fn id(&self, number: u32) -> ObjectId {
         self.snapshot.object_ids().0[number as usize]
     }
 
-    /// A `TreeMap`'s nodes, in key order.
+    /// The key and value that a map's node holds.
+    fn node_entry(&self, node: u32) -> Entry {
+        let read = |name| field(self.snapshot, self.id(node), name);
+        let value = object(read("val").or_else(|| read("value")));
+        (object(read("key")), value)
+    }
+
     fn tree(&self, number: u32) -> Option<Vec<Entry>> {
+        let nodes = self.tree_nodes(number)?;
+        Some(
+            nodes
+                .into_iter()
+                .map(|node| self.node_entry(node))
+                .collect(),
+        )
+    }
+
+    /// A `TreeMap`'s nodes, in key order.
+    fn tree_nodes(&self, number: u32) -> Option<Vec<u32>> {
         let mut next = self.reference(number, "root")?;
         let mut above = Vec::new();
         // A damaged tree may go round.
@@ -169,15 +186,24 @@ impl<S: Snapshot> Reader<'_, S> {
             let Some(node) = above.pop() else {
                 return Some(found);
             };
-            let read = |name| object(field(self.snapshot, self.id(node), name));
-            found.push((read("key"), read("value")));
+            found.push(node);
             next = self.reference(node, "right")?;
         }
     }
 
+    fn skip_list(&self, number: u32) -> Option<Vec<Entry>> {
+        let nodes = self.skip_list_nodes(number)?;
+        Some(
+            nodes
+                .into_iter()
+                .map(|node| self.node_entry(node))
+                .collect(),
+        )
+    }
+
     /// A skip list map's nodes after the first, which holds no entry; a node
     /// without a value is a deleted one or marks one.
-    fn skip_list(&self, number: u32) -> Option<Vec<Entry>> {
+    fn skip_list_nodes(&self, number: u32) -> Option<Vec<u32>> {
         let mut found = Vec::new();
         let Some(head) = self.reference(number, "head")? else {
             return Some(found);
@@ -186,11 +212,9 @@ impl<S: Snapshot> Reader<'_, S> {
         let mut next = self.reference(first, "next")?;
         let mut seen = HashSet::new();
         while let Some(node) = next.filter(|&node| seen.insert(node)) {
-            let read = |name| field(self.snapshot, self.id(node), name);
-            let value = object(read("val").or_else(|| read("value")));
-            let key = object(read("key"));
+            let (key, value) = self.node_entry(node);
             if key.is_some() && value.is_some() {
-                found.push((key, value));
+                found.push(node);
             }
             next = self.reference(node, "next")?;
         }
@@ -257,7 +281,44 @@ impl<S: Snapshot> Reader<'_, S> {
         let mut found = Vec::new();
         if let Some(table) = self.reference(number, path)? {
             self.array_length(table)?;
-            chains(self.snapshot, table, names, &mut found);
+            chains(self.snapshot, table, names, |_, entry| found.push(entry));
+        }
+        Some(found)
+    }
+
+    /// The node objects of the map with this layout, as its entry set holds
+    /// them. `None` if the map keeps none or cannot be read.
+    pub(super) fn nodes(&self, number: u32, layout: Layout) -> Option<Vec<ObjectId>> {
+        let tables = match layout {
+            Layout::Tree("size") => {
+                let nodes = self.tree_nodes(number)?;
+                return Some(nodes.into_iter().map(|node| self.id(node)).collect());
+            }
+            Layout::SkipList => {
+                let nodes = self.skip_list_nodes(number)?;
+                return Some(nodes.into_iter().map(|node| self.id(node)).collect());
+            }
+            Layout::Sized(_, Some(array)) if array.ends_with("table") => vec![(number, array)],
+            Layout::Properties => {
+                let held = matches!(self.reference(number, "map"), Some(Some(_)));
+                vec![(number, if held { "map.table" } else { "table" })]
+            }
+            Layout::Concurrent if self.has(number, "segments") => {
+                let segments = self.reference(number, "segments")??;
+                self.array_length(segments)?;
+                let ids = self.snapshot.elements(segments).flatten();
+                ids.map(|id| Some((self.snapshot.number_of(id)?, "table")))
+                    .collect::<Option<_>>()?
+            }
+            Layout::Concurrent => vec![(number, "table")],
+            _ => return None,
+        };
+        let mut found = Vec::new();
+        for (at, path) in tables {
+            if let Some(table) = self.reference(at, path)? {
+                self.array_length(table)?;
+                chains(self.snapshot, table, None, |node, _| found.push(node));
+            }
         }
         Some(found)
     }
@@ -291,7 +352,7 @@ impl<S: Snapshot> Reader<'_, S> {
 }
 
 /// `class @ address`, an array with its length.
-fn labelled(snapshot: &impl Snapshot, number: u32) -> String {
+pub(super) fn labelled(snapshot: &impl Snapshot, number: u32) -> String {
     let id = snapshot.object_ids().0[number as usize];
     let name = match snapshot.class(id) {
         Some(class) => format!("class {}", class.name.as_deref().unwrap_or("<unknown>")),

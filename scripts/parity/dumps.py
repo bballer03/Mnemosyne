@@ -13,7 +13,7 @@ shapes, for `diff.py --keep-unreachable` (which object of each becomes a root).
 two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 leaky.hprof has a known leak. component.hprof has small components with known
 waste, for the component report. duplicates.hprof has a duplicated class that
-is a GC root.
+is a GC root. lists.hprof has each kind of list, queue and set.
 """
 
 import gzip
@@ -57,7 +57,16 @@ def generate():
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
             leaky(classes), component(classes),
-            duplicates(classes)]
+            duplicates(classes), lists(classes)]
+
+
+def lists(classes):
+    path = OUT / "lists.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Lists.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "Lists", str(path)],
+                       check=True, stdout=sys.stderr)
+    return path
 
 
 def two_heaps(classes):
