@@ -837,7 +837,7 @@ FROM [INSTANCEOF] class, ... | (SELECT ...) | OBJECTS x, ... | function(x) [alia
 [UNION (SELECT ...)] ...
 ```
 
-- A class is a plain name (`java.util.HashMap$Node`, `char[]`) or a quoted one, in which `*` stands for any text.
+- A class is a plain name (`java.util.HashMap$Node`, `char[]`) or a quoted one, which is a regular expression for the whole name (`"java\.util\.(Array|Linked)List"`). In it `[]` stands for itself, and so does a `$` that is not at the end. A quoted name that is no regular expression but holds `*`, such as `"*List"`, takes `*` as any text.
 - With an alias (`FROM java.lang.String s`), `s` is the current object. A bare name is one of its fields.
 - Values: `s.field.field`, `x[i]`, `x[a:b]` (both ends included, negative ones counted from the end), `+ - * /` (`/` gives a fraction), the functions below, and numbers, `'c'`, `"text"`, `0x...`, `true`, `false`, `null`.
 - Attributes: `@objectId`, `@objectAddress`, `@className`, `@name` (of a class), `@length`, `@usedHeapSize` (`@shallowSize`), `@retainedHeapSize` (`@retainedSize`), `@toString`, `@gcRootPath`, `@clazz` (the class object), `@technicalName` (`X @ 0x...`), `@classSpecificName`, `@displayName`, `@outboundReferences` (each with `@name`, `@objectAddress`, `@object`), `@valueArray` (of a primitive array), `@referenceArray` (the addresses of an object array), `@classLoaderId` (the loader's address) and `@definedClasses`. An attribute the object does not have is `null`.

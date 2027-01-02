@@ -810,10 +810,14 @@ STARS = ["java.lang.*", "*.String", "*String*", "java.*Map*", "*a*util*Entry*", 
 
 def diff_star_patterns(dump, mat):
     """[(pattern, MAT, ours)] where a query does not find as many objects as MAT's
-    histogram has in the classes the pattern fits."""
+    histogram has in the classes the pattern fits. MAT reads a pattern as a
+    regular expression; one it refuses takes `*` as any text."""
     rows = []
     for pattern in STARS:
-        fits = re.compile(".*".join(map(re.escape, pattern.split("*"))), re.S)
+        try:
+            fits = re.compile(pattern, re.S)
+        except re.error:
+            fits = re.compile(".*".join(map(re.escape, pattern.split("*"))), re.S)
         expected = sum(count for name, (count, _) in mat.items() if fits.fullmatch(name))
         out = subprocess.run(
             [str(BIN), "query", str(dump), f'SELECT @objectId FROM "{pattern}"', *KEEP_OURS],

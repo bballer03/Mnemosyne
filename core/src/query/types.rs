@@ -59,8 +59,12 @@ pub enum Source {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClassPattern {
+    /// A name as it is, without quotes.
     Exact(String),
-    /// Each `*` stands for any text.
+    /// A quoted name, as MAT reads it: a regular expression for the whole name.
+    Regex(Pattern),
+    /// A quoted name that is no regular expression, in which each `*` stands
+    /// for any text.
     Glob(String),
 }
 
@@ -118,6 +122,8 @@ impl PartialEq for Pattern {
         self.0.as_str() == other.0.as_str()
     }
 }
+
+impl Eq for Pattern {}
 
 /// The sorts of object `implements` can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

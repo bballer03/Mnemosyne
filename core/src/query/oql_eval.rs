@@ -566,6 +566,7 @@ pub(super) fn matches_class_pattern(
     for _ in 0..1000 {
         let named = graph.class_name(current).is_some_and(|name| match pattern {
             ClassPattern::Exact(expected) => name == expected,
+            ClassPattern::Regex(pattern) => pattern.0.is_match(name),
             ClassPattern::Glob(glob) => glob_match(glob, name),
         });
         if named {

@@ -1,6 +1,6 @@
 use mnemosyne_core::query::{
-    parse_query, parse_query_statement, ClassPattern, Expr, QueryStatement, SelectKind, Source,
-    MAX_MULTI_CLASS_FROM_LIST_SIZE,
+    parse_query, parse_query_statement, ClassPattern, Expr, Pattern, QueryStatement, SelectKind,
+    Source, MAX_MULTI_CLASS_FROM_LIST_SIZE,
 };
 
 fn classes(text: &str) -> Vec<ClassPattern> {
@@ -26,18 +26,26 @@ fn refused(text: &str, why: &str) {
 #[test]
 fn class_names_are_quoted_patterns_or_plain_names() {
     let exact = |name: &str| ClassPattern::Exact(name.into());
+    let regex = |text: &str| ClassPattern::Regex(Pattern(regex::Regex::new(text).unwrap()));
+    // In a quoted name `[]` is itself, and so is a `$` that is not at the end.
     assert_eq!(
-        classes(r#"SELECT * FROM "java.util.HashMap$Node""#),
-        [exact("java.util.HashMap$Node")]
+        classes(r#"SELECT * FROM "java.util.HashMap$Node[]""#),
+        [regex(r"^(?:java.util.HashMap\$Node\[\])$")]
+    );
+    assert_eq!(
+        classes(r#"SELECT * FROM "a\$B|[cd]$""#),
+        [regex(r"^(?:a\$B|[cd]$)$")]
     );
     assert_eq!(
         classes("SELECT * FROM java.util.HashMap$Node[][] n"),
         [exact("java.util.HashMap$Node[][]")]
     );
+    // MAT refuses `*B`, which here stands for any name ending in B.
     assert_eq!(
-        classes(r#"SELECT * FROM "a.B", "a.*""#),
-        [exact("a.B"), ClassPattern::Glob("a.*".into())]
+        classes(r#"SELECT * FROM "a.*", "*B""#),
+        [regex("^(?:a.*)$"), ClassPattern::Glob("*B".into())]
     );
+    refused(r#"SELECT * FROM "(a""#, "invalid regex");
     refused(r#"SELECT * FROM "a.B","#, "expected identifier");
     refused(r#"SELECT * FROM """#, "expected a class name");
     let many = [r#""a.B""#; MAX_MULTI_CLASS_FROM_LIST_SIZE + 1].join(", ");

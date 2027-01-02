@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB17 (2027-01-02) P5-503: quoted class names are regular expressions
+Changed to MAT's meaning: `FROM "a.b.C"` is a regular expression (`.` is any
+character, `(A|B)`, `.*`), so more classes can match than before. Kept from
+before: `"*List"`, which MAT refuses, still takes `*` as any text. Choices: as
+above, or refuse it as MAT does. Chosen: keep. Reason: it only adds answers.
+Answer:
+
 ## QB16 (2027-01-02) P5-02: functions and attributes of OQL
 Changed to MAT's meaning: `dominators(x)` gives what x immediately dominates
 (it gave the chain above x). Not copied: (a) MAT writes a list as a Java array

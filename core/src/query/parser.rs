@@ -216,28 +216,28 @@ impl<'a> Parser<'a> {
     /// A quoted pattern, or a class name as it is, with any `[]`.
     fn class_pattern(&mut self) -> Result<ClassPattern, QueryParseError> {
         self.skip_ws();
-        let name = if matches!(self.peek_char(), Some('"' | '\'')) {
-            self.quoted()?
-        } else {
-            let mut name = self.identifier()?;
-            while self.consume_char('.') {
-                name.push('.');
-                name.push_str(&self.identifier()?);
+        if matches!(self.peek_char(), Some('"' | '\'')) {
+            let name = self.quoted()?;
+            if name.is_empty() {
+                return Err(self.error("expected a class name"));
             }
-            while self.consume_char('[') {
-                self.expect_char(']')?;
-                name.push_str("[]");
-            }
-            name
-        };
-        if name.is_empty() {
-            return Err(self.error("expected a class name"));
+            return match self.pattern(&name, &class_regex(&name)) {
+                Ok(pattern) => Ok(ClassPattern::Regex(pattern)),
+                // `*List`, which MAT refuses.
+                Err(_) if name.contains('*') => Ok(ClassPattern::Glob(name)),
+                Err(error) => Err(error),
+            };
         }
-        Ok(if name.contains('*') {
-            ClassPattern::Glob(name)
-        } else {
-            ClassPattern::Exact(name)
-        })
+        let mut name = self.identifier()?;
+        while self.consume_char('.') {
+            name.push('.');
+            name.push_str(&self.identifier()?);
+        }
+        while self.consume_char('[') {
+            self.expect_char(']')?;
+            name.push_str("[]");
+        }
+        Ok(ClassPattern::Exact(name))
     }
 
     fn alias(&mut self) -> Option<String> {
@@ -719,6 +719,27 @@ impl<'a> Parser<'a> {
     fn error(&self, message: impl Into<String>) -> QueryParseError {
         QueryParseError::new(format!("{} at byte {}", message.into(), self.pos))
     }
+}
+
+/// A quoted class name as a regular expression for a whole name. As MAT reads
+/// it, `[]` stands for itself, and so does a `$` that is not at the end: both
+/// are parts of class names.
+fn class_regex(name: &str) -> String {
+    let mut regex = String::from("^(?:");
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                regex.push(c);
+                regex.extend(chars.next());
+            }
+            '$' if chars.peek().is_some() => regex.push_str("\\$"),
+            '[' if chars.next_if_eq(&']').is_some() => regex.push_str("\\[\\]"),
+            _ => regex.push(c),
+        }
+    }
+    regex.push_str(")$");
+    regex
 }
 
 fn in_word(c: char) -> bool {

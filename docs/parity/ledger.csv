@@ -118,7 +118,7 @@ P5-02,5,oql,OQL built-in functions and attributes,reference/propertyaccessors.di
 P5-03,5,oql,OQL editor: completion + error position + history + results as object sets,OQLPane,partial,todo,,The old console's example uses LIKE 'cache%'; LIKE takes a regular expression since P5-500.
 P5-04,5,compare,Compare histograms of two dumps,delta_histogram,partial,todo,,Spec: docs/parity/specs/P5-04-compare-histograms.md
 P5-05,5,compare,Compare basket: any tables or trees with difference and percentage modes,CompareTablesQuery + CompareBasketView,missing,todo,,Spec: docs/parity/specs/P5-05-compare-tables.md
-P5-503,5,oql,"OQL FROM a quoted class-name regular expression, as MAT reads it",reference/bnfofoql.dita,partial,todo,,"Found in P5-501: MAT reads ""java\.util\.(Array|Linked)List"" as a regular expression; ours takes only * in a quoted name."
+P5-503,5,oql,"OQL FROM a quoted class-name regular expression, as MAT reads it",reference/bnfofoql.dita,done,verified,scripts/parity/oql.py and the star patterns section of diff.py equal on 28 dumps; full diff.py run 2027-01-02,A quoted name is a regular expression for the whole name; [] and a $ before the end are literal (observed in MAT). A name MAT refuses but that holds * still takes * as any text (QB17). The star patterns check now reads patterns as MAT does. select_from escapes the names it quotes.
 P5-502,5,ui,"Compare screen: pick a baseline, histogram and table differences, basket",CompareBasketView,missing,todo,,The engine side is P5-04 to P5-06
 P5-06,5,compare,Leak report between two snapshots,leakhunter2 + find_leaks2,partial,todo,,Spec: docs/parity/specs/P5-06-comparison-leak-report.md
 P5-07,5,compare,Snapshot comparison overview report,comparison_report,partial,todo,,

@@ -2655,10 +2655,22 @@ fn all_elements(snapshot: &impl Snapshot, number: u32, length: usize) -> Vec<Row
 }
 
 /// `SELECT * FROM` a class by its exact name; `None` if the name cannot be
-/// quoted or would be read as a pattern.
+/// quoted or holds a `*`.
 fn select_from(name: &str) -> Option<String> {
     let quote = ['"', '\''].into_iter().find(|&q| !name.contains(q))?;
-    (!name.contains('*')).then(|| format!("SELECT * FROM {quote}{name}{quote}"))
+    if name.contains('*') {
+        return None;
+    }
+    // A quoted name is a regular expression: what stands for something else in
+    // one is escaped. A `.` is left, as it also stands for itself.
+    let mut pattern = String::with_capacity(name.len());
+    for (at, c) in name.char_indices() {
+        if "+?(){}|^".contains(c) || (c == '$' && at + 1 == name.len()) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    Some(format!("SELECT * FROM {quote}{pattern}{quote}"))
 }
 
 /// `list_objects` of a set already at hand, such as the one a row stands for.
@@ -4240,6 +4252,27 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_from_names_one_class_though_a_quoted_name_is_a_pattern() {
+        for name in [
+            "a.Foo$",
+            "a.Foo$Bar[]",
+            "a.B$$Lambda+0x1.run(x)",
+            "a.{B}|^C?",
+        ] {
+            let text = select_from(name).expect("it can be quoted");
+            let query = crate::query::parse_query(&text).expect("the query should parse");
+            let crate::query::Source::Classes(classes) = query.from.source else {
+                panic!("{text}");
+            };
+            let [crate::query::ClassPattern::Regex(pattern)] = classes.as_slice() else {
+                panic!("{text}");
+            };
+            assert!(pattern.0.is_match(name), "{text}");
+            assert!(!pattern.0.is_match(&name[..name.len() - 1]), "{text}");
+        }
+    }
 
     #[test]
     fn every_query_has_help_and_a_result_type() {

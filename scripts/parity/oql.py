@@ -38,6 +38,21 @@ OBJECTS = [
     "SELECT OBJECTS outbounds(t) FROM INSTANCEOF java.lang.Thread t",
     "SELECT OBJECTS s.@definedClasses FROM INSTANCEOF java.lang.ClassLoader s",
     "SELECT OBJECTS eval(s) FROM java.util.ArrayList s",
+    # P5-503: a quoted class name is a regular expression, but for `[]` and a
+    # `$` before the end.
+    'SELECT * FROM "java\\.util\\.(Array|Linked)List"',
+    'SELECT * FROM INSTANCEOF "java.util.*List"',
+    'SELECT * FROM "java.util.HashMap$"',
+    'SELECT * FROM "java.util.HashMap.*"',
+    'SELECT * FROM "java.util.HashMap.Node"',
+    'SELECT * FROM "java\\.util\\.HashMap\\$Node"',
+    'SELECT * FROM "java.util.HashMap$Node[]"',
+    'SELECT * FROM ".*$(Node|Entry)"',
+    'SELECT * FROM ".*List$|.*Set$"',
+    'SELECT * FROM ".*\\[\\]"',
+    'SELECT * FROM "int[]|char[]"',
+    'SELECT * FROM "byte\\[\\]"',
+    'SELECT * FROM INSTANCEOF "java.util.Abstrac.Map"',
 ]
 
 # What gives a table.
