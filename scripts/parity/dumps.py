@@ -13,7 +13,8 @@ shapes, for `diff.py --keep-unreachable` (which object of each becomes a root).
 two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 leaky.hprof has a known leak. component.hprof has small components with known
 waste, for the component report. duplicates.hprof has a duplicated class that
-is a GC root. lists.hprof has each kind of list, queue and set.
+is a GC root. lists.hprof has each kind of list, queue and set. finalizers.hprof has
+a finalizer thread that is stuck, with objects waiting for it.
 """
 
 import gzip
@@ -24,6 +25,8 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+
+import shared_chars
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -57,7 +60,24 @@ def generate():
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), names(classes), garbage_cycles(),
             leaky(classes), component(classes),
-            duplicates(classes), lists(classes)]
+            duplicates(classes), lists(classes), shared_chars_dump(),
+            finalizers(classes)]
+
+
+def shared_chars_dump():
+    path = OUT / "shared-chars.hprof"
+    if not path.exists():
+        shared_chars.write(path)
+    return path
+
+
+def finalizers(classes):
+    path = OUT / "finalizers.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Finalizers.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "Finalizers", str(path)],
+                       check=True, stdout=sys.stderr)
+    return path
 
 
 def lists(classes):

@@ -26,6 +26,7 @@ use crate::snapshot::Snapshot;
 use super::basics;
 use super::collections;
 use super::component_report::{self, Report};
+use super::finalizers;
 use super::inspect;
 use super::links::{self, About};
 use super::loaders::{self, Explorer};
@@ -33,7 +34,9 @@ use super::merged_paths::{self, Merge, Place};
 use super::overview;
 use super::paths::{self, Exclude, Grouping, KeptPaths, PathTree};
 use super::reference_leak::{self, Merged};
+use super::reference_statistics;
 use super::roots;
+use super::selection;
 use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -312,6 +315,33 @@ pub struct Retained {
 
 const LIST_OBJECTS: &str = "list_objects";
 
+const SAMPLE_OBJECTS: &str = "sample_objects";
+const SELECT_BY_FIELD: &str = "select_objects_by_field";
+const SAMPLE: &str = "sample";
+const NUMBER: &str = "number";
+
+const SAMPLE_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    custom(
+        SAMPLE,
+        "FIRST, LAST, RANDOM (if left out), LARGEST_RETAINED, LARGEST_SHALLOW, \
+         SMALLEST_RETAINED or SMALLEST_SHALLOW",
+    ),
+    custom(NUMBER, "how many objects to take (default 10000)"),
+];
+
+const SELECT_BY_FIELD_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    custom(
+        FIELD,
+        "the field to read, or a path such as a.b.c; required",
+    ),
+];
+
 const UNREACHABLE_OBJECTS: &str = "unreachable_objects";
 
 const UNREACHABLE_COLUMNS: &[Column] = &[
@@ -328,6 +358,7 @@ const SYSTEM_PROPERTY_COLUMNS: &[Column] = &[
     column("value", ColumnKind::Text, false),
 ];
 
+const FINALIZER_OVERVIEW: &str = "finalizer_overview";
 const THREAD_OVERVIEW: &str = "thread_overview";
 const THREAD_DETAILS: &str = "thread_details";
 const THREAD_STACK: &str = "thread_stack";
@@ -386,8 +417,32 @@ const PATTERN: &str = "pattern";
 const FIELD: &str = "field";
 const COLLISION_RATIO: &str = "map_collision_ratio";
 const CONSTANT_ARRAYS: &str = "primitive_arrays_with_a_constant_value";
+const CHAR_WASTE: &str = "waste_in_char_arrays";
+const MINIMUM_WASTE: &str = "minimumWaste";
 const HASH_ENTRIES: &str = "hash_entries";
 const LIST_VALUES: &str = "extract_list_values";
+const REFERENCES_STATISTICS: &str = "references_statistics";
+/// Each query for one strength of reference, with the class it takes.
+const STRENGTHS: [(&str, &str); 4] = [
+    ("soft_references_statistics", "java.lang.ref.SoftReference"),
+    ("weak_references_statistics", "java.lang.ref.WeakReference"),
+    (
+        "phantom_references_statistics",
+        "java.lang.ref.PhantomReference",
+    ),
+    ("finalizer_references_statistics", "java.lang.ref.Finalizer"),
+];
+const REFERENT_ATTRIBUTE: &str = "referent_attribute";
+const REFERENT_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    RETAINED_FLAG,
+    custom(
+        REFERENT_ATTRIBUTE,
+        "the field that holds the referent; referent if left out",
+    ),
+];
 const SET_VALUES: &str = "hash_set_values";
 
 const SET_VALUES_FLAGS: &[FlagSpec] = &[
@@ -711,6 +766,26 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: list_objects,
     },
     QuerySpec {
+        name: SAMPLE_OBJECTS,
+        category: "Objects",
+        help: "Take a few objects of a big set: the first, the largest, or at random",
+        flags: SAMPLE_FLAGS,
+        objects: Objects::Required,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SELECT_BY_FIELD,
+        category: "Objects",
+        help: "List the objects that a set's objects hold in one field",
+        flags: SELECT_BY_FIELD_FLAGS,
+        objects: Objects::Required,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
         name: COLLECTIONS_BY_SIZE,
         category: "Collections",
         help: "Group collections and object arrays by how many elements they hold",
@@ -748,6 +823,19 @@ pub const QUERIES: &[QuerySpec] = &[
         objects: Objects::Optional,
         columns: CONSTANT_ARRAY_COLUMNS,
         tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: CHAR_WASTE,
+        category: "Strings",
+        help: "Find the char[] much longer than the strings that use them (Java 8 and older)",
+        flags: &[custom(
+            MINIMUM_WASTE,
+            "how many characters no string may use before an array is listed (default 50)",
+        )],
+        objects: Objects::None,
+        columns: LIST_COLUMNS,
+        tree: true,
         rows: made_by_the_caller,
     },
     QuerySpec {
@@ -974,6 +1062,56 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: reference_leaks,
     },
     QuerySpec {
+        name: REFERENCES_STATISTICS,
+        category: "References",
+        help: "Say what the referents of these references are and what only they keep alive",
+        flags: REFERENT_FLAGS,
+        objects: Objects::Required,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[0].0,
+        category: "References",
+        help: "Say what the soft references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[1].0,
+        category: "References",
+        help: "Say what the weak references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[2].0,
+        category: "References",
+        help: "Say what the phantom references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: STRENGTHS[3].0,
+        category: "References",
+        help: "Say what the finalizer references keep alive",
+        flags: &[],
+        objects: Objects::None,
+        columns: reference_statistics::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
         name: "component_report",
         category: "Leaks",
         help: "Say what a set of objects keeps alive and whether it wastes it",
@@ -1002,6 +1140,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: DROP_COLUMNS,
         tree: true,
         rows: big_drops,
+    },
+    QuerySpec {
+        name: FINALIZER_OVERVIEW,
+        category: "Threads",
+        help: "Say whether finalization is stuck: what runs, what waits and the finalizer thread",
+        flags: &[],
+        objects: Objects::None,
+        columns: finalizers::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: THREAD_OVERVIEW,
@@ -2405,7 +2553,7 @@ impl QueryTable {
             level.paths = self.paths;
             return Ok(level);
         }
-        let rows = match &row.of {
+        let mut rows = match &row.of {
             RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
             RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
@@ -2440,6 +2588,11 @@ impl QueryTable {
             RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
+        if self.columns == finalizers::COLUMNS {
+            // Rows that `threads` made have fewer cells.
+            rows.iter_mut()
+                .for_each(|row| row.cells.resize(self.columns.len(), CellValue::Null));
+        }
         Ok(QueryTable::new(
             self.query,
             self.columns,
@@ -2911,7 +3064,8 @@ pub fn run_query_on(
                             EXCLUDED => ignored.extend(value.split_whitespace()),
                             GROUP_BY => group_by = Some(value.as_str()),
                             CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
-                            | VALUE_ATTRIBUTE | PATTERN | FIELD => {
+                            | VALUE_ATTRIBUTE | PATTERN | FIELD | MINIMUM_WASTE
+                            | REFERENT_ATTRIBUTE | SAMPLE | NUMBER => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -3019,6 +3173,25 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )?),
+        name if name == REFERENCES_STATISTICS || STRENGTHS.iter().any(|s| s.0 == name) => {
+            let references = match STRENGTHS.iter().find(|s| s.0 == name) {
+                Some(&(_, class)) => reference_statistics::instances(snapshot, dominator, class),
+                None => input.as_ref().map_or_else(Vec::new, |set| set.0.clone()),
+            };
+            let attribute = own.get(REFERENT_ATTRIBUTE).copied().unwrap_or("referent");
+            let (rows, missing) =
+                reference_statistics::table(snapshot, dominator, &references, attribute)?;
+            note = missing;
+            Body::Made(rows)
+        }
+        CHAR_WASTE => {
+            let minimum = own.get(MINIMUM_WASTE).map_or(Ok(50), |given| {
+                given
+                    .parse()
+                    .map_err(|_| format!("-{MINIMUM_WASTE} takes a whole number, not '{given}'"))
+            })?;
+            Body::Objects(collections::char_waste::wasting_arrays(snapshot, minimum)?)
+        }
         FIND_STRINGS => {
             let pattern = own.get(PATTERN).filter(|pattern| !pattern.is_empty());
             let pattern = pattern.ok_or_else(|| format!("{FIND_STRINGS} needs -{PATTERN}"))?;
@@ -3086,6 +3259,27 @@ pub fn run_query_on(
             note = left_out;
             Body::Made(rows)
         }
+        SAMPLE_OBJECTS => {
+            // These take objects, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            Body::Objects(selection::sample(
+                snapshot,
+                dominator,
+                input.as_ref().unwrap_or(&none),
+                own.get(SAMPLE).copied(),
+                own.get(NUMBER).copied(),
+            )?)
+        }
+        SELECT_BY_FIELD => {
+            let field = own.get(FIELD).filter(|field| !field.is_empty());
+            let field = field.ok_or_else(|| format!("{SELECT_BY_FIELD} needs -{FIELD}"))?;
+            let none = ObjectSet::new(Vec::new());
+            let (objects, left_out) =
+                selection::by_field(snapshot, input.as_ref().unwrap_or(&none), field)?;
+            note = left_out;
+            Body::Objects(objects)
+        }
+        FINALIZER_OVERVIEW => Body::Made(finalizers::overview(snapshot, dominator)?),
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
         THREAD_OVERVIEW => Body::Made(threads::thread_overview(
@@ -3195,9 +3389,19 @@ pub fn run_query_on(
     table.referrers_of = found.filter(|found| found.of.is_none()).map(|_| None);
     table.merged_under = merged_under;
     table.note = note;
-    if matches!(query.name, LIST_OBJECTS | LIST_VALUES | SET_VALUES) {
+    if matches!(
+        query.name,
+        LIST_OBJECTS | LIST_VALUES | SET_VALUES | SAMPLE_OBJECTS | SELECT_BY_FIELD
+    ) {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
+            parent: None,
+        });
+    }
+    // Its rows open to the strings that use each array.
+    if query.name == CHAR_WASTE {
+        table.walk = Some(Walk {
+            inbound: true,
             parent: None,
         });
     }

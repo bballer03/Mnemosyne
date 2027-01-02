@@ -48,6 +48,10 @@ import basics
 import collection_queries
 import constant_arrays
 import string_queries
+import reference_statistics
+import finalizers
+import selection
+import char_waste
 import components
 import consumers
 import html_report
@@ -1384,7 +1388,8 @@ LAST = threading.local()
 
 # The flags of `run` whose value is the next argument.
 VALUED = {"-skip", "-f", "-x", "-collection", "-size_attribute", "-array_attribute",
-          "-key_attribute", "-value_attribute", "-pattern", "-field"}
+          "-key_attribute", "-value_attribute", "-pattern", "-field",
+          "-minimumWaste", "-referent_attribute", "-sample", "-number"}
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -2725,6 +2730,11 @@ def compare_dump(source, dump, show):
         ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
         ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
         ("constant primitive arrays", None if no_graph else constant_arrays.diff(sys.modules[__name__], dump)),
+        ("waste in char arrays", None if no_graph else char_waste.diff(sys.modules[__name__], dump)),
+        ("reference statistics", None if no_graph else reference_statistics.diff(sys.modules[__name__], dump)),
+        ("finalizer overview", None if no_graph else finalizers.diff(sys.modules[__name__], dump)),
+        ("sample objects", None if no_graph else selection.diff_sample_objects(sys.modules[__name__], dump)),
+        ("select objects by field", None if no_graph else selection.diff_select_by_field(sys.modules[__name__], dump)),
         ("find strings", None if no_graph else string_queries.diff_find_strings(sys.modules[__name__], dump)),
         ("group by value", None if no_graph else string_queries.diff_group_by_value(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),

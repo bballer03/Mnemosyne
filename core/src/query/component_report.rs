@@ -11,10 +11,11 @@ use super::consumers::{self, Consumers};
 use super::leaks::Heap;
 use super::overview::NOT_AVAILABLE;
 use super::reference_leak;
+use super::reference_statistics::{self, classes_extending, Parts};
 use super::registry::{column, loader_name, Column, ColumnKind, ObjectSet, Row, RowOf, Section};
 use super::CellValue;
 use crate::analysis::string_analysis::{char_array_text, extract_string_value};
-use crate::graph::{retained_by_number, retained_set, DominatorTree};
+use crate::graph::{retained_by_number, DominatorTree};
 use crate::hprof::tags::SUB_ROOT_FINALIZING;
 use crate::hprof::{field_types, ClassId, GcRootType, ObjectKind};
 use crate::operation::{stop_asked, walk, OperationPhase};
@@ -564,31 +565,13 @@ impl<'a, S: Snapshot> Report<'a, S> {
         if references.is_empty() {
             return self.counted(name, references, Vec::new(), "none".to_string());
         }
-        let referents = references.iter().filter_map(|n| self.referents.get(n));
-        let mut referents: Vec<u32> = referents.map(|&(referent, _)| referent).collect();
-        referents.sort_unstable();
-        referents.dedup();
-
-        // What is not reached without following these references.
-        let roots: HashSet<u32> = self
-            .snapshot
-            .root_object_ids()
-            .filter_map(|id| self.snapshot.number_of(id))
-            .collect();
-        let roots: Vec<u32> = roots.into_iter().collect();
-        let mut seen = vec![false; self.snapshot.object_ids().0.len()];
-        let skipped = clearable(&self.referents, &references);
-        self.reach(&roots, &mut seen, &skipped);
-        let only: Vec<u32> = (0..seen.len() as u32)
-            .filter(|&number| !seen[number as usize])
-            .collect();
-        // Referents that the references keep alive in another way.
-        let kept = retained_set(self.snapshot, &references);
-        let strong: Vec<u32> = referents
-            .iter()
-            .copied()
-            .filter(|number| seen[*number as usize] && kept.binary_search(number).is_ok())
-            .collect();
+        let Parts {
+            referents,
+            only,
+            strong,
+        } = reference_statistics::parts(self.snapshot, &references, |number| {
+            self.referents.get(&number).copied()
+        });
 
         let part = |name: &str, numbers: Vec<u32>, retained: bool| {
             let rows = self.by_class(&numbers, retained);
@@ -656,15 +639,6 @@ fn clearable<'a>(
             let &(referent, held) = referents.get(reference)?;
             (!held).then_some((*reference, referent))
         })
-        .collect()
-}
-
-/// The class of this name and those below it.
-fn classes_extending<S: Snapshot>(heap: &Heap<'_, S>, name: &str) -> HashSet<ClassId> {
-    heap.snapshot
-        .classes()
-        .map(|class| class.class_obj_id)
-        .filter(|&class| heap.extends(class, name))
         .collect()
 }
 

@@ -211,10 +211,7 @@ fn about(snapshot: &impl Snapshot, number: u32) -> About {
         Some(FieldValue::ObjectRef(Some(to))) => Some(to),
         _ => None,
     };
-    // Up to Java 6 the name is a `char[]`, not a String.
-    let name = reference("name").and_then(|to| {
-        extract_string_value(snapshot, to).or_else(|| char_array_text(snapshot, to))
-    });
+    let name = thread_name(snapshot, number);
     let status = match setting(snapshot, id, "threadStatus") {
         Some(FieldValue::Int(status)) => Some(status),
         _ => None,
@@ -250,6 +247,30 @@ fn about(snapshot: &impl Snapshot, number: u32) -> About {
     }
 }
 
+/// The name of a thread object.
+pub(super) fn thread_name(snapshot: &impl Snapshot, number: u32) -> Option<String> {
+    let id = snapshot.object_ids().0[number as usize];
+    let to = match setting(snapshot, id, "name")? {
+        FieldValue::ObjectRef(Some(to)) => to,
+        _ => return None,
+    };
+    // Up to Java 6 the name is a `char[]`, not a String.
+    extract_string_value(snapshot, to).or_else(|| char_array_text(snapshot, to))
+}
+
+/// For each of these thread objects, what its frames hold, each once.
+pub(super) fn locals(snapshot: &impl Snapshot, numbers: &[u32]) -> Vec<(u32, Vec<u32>)> {
+    let set = ObjectSet::new(numbers.to_vec());
+    let found = threads(snapshot, Some(&set)).unwrap_or_default();
+    let found = found.into_iter().map(|thread| {
+        let mut seen = HashSet::new();
+        let frames = thread.frames.unwrap_or_default();
+        let held = frames.into_iter().flat_map(|(_, held)| held);
+        (thread.number, held.filter(|&n| seen.insert(n)).collect())
+    });
+    found.collect()
+}
+
 /// A row of the overview's tree with only its first cell.
 fn cells(what: String) -> Vec<CellValue> {
     let mut cells = vec![CellValue::Null; 10];
@@ -258,7 +279,7 @@ fn cells(what: String) -> Vec<CellValue> {
 }
 
 /// The row of an object a frame holds, or of one such an object references.
-fn object_row(
+pub(super) fn object_row(
     snapshot: &impl Snapshot,
     dominator: &DominatorTree,
     number: u32,

@@ -26,4 +26,11 @@ tasks/analyzingfinalizer.
    queue empty. sun_jdk6_18_x64: thread 0xa410438, 168 / 280, the rest empty. jdk11:
    in processing 1 (`System$2` 0xe0c2b138). Every dump here has an empty queue: BUILD
    needs a new dump (a Java program whose `finalize` sleeps, with many dead objects).
-9. **Better:** one screen result; an empty part is said to be empty.
+9. **Built** (`query/finalizers.rs`, check `scripts/parity/finalizers.py`, dump
+   `finalizers.hprof` from `scripts/parity/Finalizers.java`: a stuck `finalize`, 26 waiting).
+   The queue links through `Reference.next`, not the `next` that `Finalizer` declares for its
+   list of all finalizers. HPROF has no "finalizable" root type, so step "add GC roots" of rule 5
+   has nothing to add. MAT lists the waiting objects in no order of its own; we list them next
+   first. The class rows are their own part, "ready for finalizer by class", with
+   `min_retained_size` (MAT's ">="). A part with no thread or no queue says so in its name.
+10. **Better:** one screen result; an empty part is said to be empty.

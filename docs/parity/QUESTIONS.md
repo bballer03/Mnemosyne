@@ -144,6 +144,17 @@ when only the grouping changes); the answers are the same.
 (d) Rows that reach as many objects have no order in MAT; ours list them by
 address, or by class name.
 Reason: the shared tree already selects, copies and gives the row menu.
+## QB12 (2027-01-02) P4-21, P4-22: what the installed MAT cannot say
+(a) This MAT build has no sample_objects command (it is newer than the release).
+Choices: wait for a newer MAT, or prove the sample from MAT's object lists and
+sizes, sorted by the rule in the spec. Chosen: the second; the random sample is
+only checked to be a repeatable subset (spec P4-21).
+(b) MAT's select_objects_by_field stops with an error at a primitive in the middle
+of a path, or a reference the dump does not hold. Choices: the same error, or skip
+those and count them in the note. Chosen: skip and count.
+Reason: nothing is invented, and both can be changed later.
+Answer:
+
 ## QB11 (2027-01-02) P4-16: what the found strings look like
 MAT's find_strings gives an object list, each row named with its text and
 opening to its references. Mnemosyne's object lists have no text column (P4-501).
