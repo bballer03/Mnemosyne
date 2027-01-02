@@ -16,6 +16,7 @@ mod paths;
 mod reference_leak;
 mod reference_statistics;
 mod registry;
+mod selection;
 mod synth;
 mod threads;
 mod types;

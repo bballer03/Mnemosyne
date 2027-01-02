@@ -30,6 +30,7 @@ use super::overview;
 use super::paths::{self, Exclude, PathTree};
 use super::reference_leak::{self, Merged};
 use super::reference_statistics;
+use super::selection;
 use super::threads;
 
 /// One query: what it is called, what it takes and what it gives.
@@ -305,6 +306,33 @@ pub struct Retained {
 }
 
 const LIST_OBJECTS: &str = "list_objects";
+
+const SAMPLE_OBJECTS: &str = "sample_objects";
+const SELECT_BY_FIELD: &str = "select_objects_by_field";
+const SAMPLE: &str = "sample";
+const NUMBER: &str = "number";
+
+const SAMPLE_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    custom(
+        SAMPLE,
+        "FIRST, LAST, RANDOM (if left out), LARGEST_RETAINED, LARGEST_SHALLOW, \
+         SMALLEST_RETAINED or SMALLEST_SHALLOW",
+    ),
+    custom(NUMBER, "how many objects to take (default 10000)"),
+];
+
+const SELECT_BY_FIELD_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+    custom(
+        FIELD,
+        "the field to read, or a path such as a.b.c; required",
+    ),
+];
 
 const UNREACHABLE_OBJECTS: &str = "unreachable_objects";
 
@@ -662,6 +690,26 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: LIST_COLUMNS,
         tree: true,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: SAMPLE_OBJECTS,
+        category: "Objects",
+        help: "Take a few objects of a big set: the first, the largest, or at random",
+        flags: SAMPLE_FLAGS,
+        objects: Objects::Required,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SELECT_BY_FIELD,
+        category: "Objects",
+        help: "List the objects that a set's objects hold in one field",
+        flags: SELECT_BY_FIELD_FLAGS,
+        objects: Objects::Required,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: COLLECTIONS_BY_SIZE,
@@ -2728,7 +2776,7 @@ pub fn run_query_on(
                             EXCLUDES => excludes.push(value.as_str()),
                             CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
                             | VALUE_ATTRIBUTE | PATTERN | FIELD | MINIMUM_WASTE
-                            | REFERENT_ATTRIBUTE => {
+                            | REFERENT_ATTRIBUTE | SAMPLE | NUMBER => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2896,6 +2944,26 @@ pub fn run_query_on(
             note = left_out;
             Body::Made(rows)
         }
+        SAMPLE_OBJECTS => {
+            // These take objects, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            Body::Objects(selection::sample(
+                snapshot,
+                dominator,
+                input.as_ref().unwrap_or(&none),
+                own.get(SAMPLE).copied(),
+                own.get(NUMBER).copied(),
+            )?)
+        }
+        SELECT_BY_FIELD => {
+            let field = own.get(FIELD).filter(|field| !field.is_empty());
+            let field = field.ok_or_else(|| format!("{SELECT_BY_FIELD} needs -{FIELD}"))?;
+            let none = ObjectSet::new(Vec::new());
+            let (objects, left_out) =
+                selection::by_field(snapshot, input.as_ref().unwrap_or(&none), field)?;
+            note = left_out;
+            Body::Objects(objects)
+        }
         FINALIZER_OVERVIEW => Body::Made(finalizers::overview(snapshot, dominator)?),
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
@@ -2979,7 +3047,10 @@ pub fn run_query_on(
     table.paths = found;
     table.note = note;
     table.referrers_of = found.map(|_| None);
-    if matches!(query.name, LIST_OBJECTS | LIST_VALUES | SET_VALUES) {
+    if matches!(
+        query.name,
+        LIST_OBJECTS | LIST_VALUES | SET_VALUES | SAMPLE_OBJECTS | SELECT_BY_FIELD
+    ) {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
             parent: None,

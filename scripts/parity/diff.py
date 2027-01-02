@@ -49,6 +49,7 @@ import constant_arrays
 import string_queries
 import reference_statistics
 import finalizers
+import selection
 import char_waste
 import components
 import consumers
@@ -1128,7 +1129,7 @@ LAST = threading.local()
 # The flags of `run` whose value is the next argument.
 VALUED = {"-skip", "-collection", "-size_attribute", "-array_attribute",
           "-key_attribute", "-value_attribute", "-pattern", "-field",
-          "-minimumWaste", "-referent_attribute"}
+          "-minimumWaste", "-referent_attribute", "-sample", "-number"}
 
 
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
@@ -2388,6 +2389,8 @@ def compare_dump(source, dump, show):
         ("waste in char arrays", None if no_graph else char_waste.diff(sys.modules[__name__], dump)),
         ("reference statistics", None if no_graph else reference_statistics.diff(sys.modules[__name__], dump)),
         ("finalizer overview", None if no_graph else finalizers.diff(sys.modules[__name__], dump)),
+        ("sample objects", None if no_graph else selection.diff_sample_objects(sys.modules[__name__], dump)),
+        ("select objects by field", None if no_graph else selection.diff_select_by_field(sys.modules[__name__], dump)),
         ("find strings", None if no_graph else string_queries.diff_find_strings(sys.modules[__name__], dump)),
         ("group by value", None if no_graph else string_queries.diff_group_by_value(sys.modules[__name__], dump)),
         ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),
