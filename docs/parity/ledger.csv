@@ -100,14 +100,14 @@ P4-09,4,collections,Array fill ratio,array_fill_ratio,missing,verified,"scripts/
 P4-10,4,collections,Arrays grouped by size,arrays_grouped_by_size,missing,verified,"scripts/parity/diff.py ""arrays grouped by size"" (scripts/parity/collection_queries.py): equal on all 24 reference dumps in a full diff.py run","Spec: docs/parity/specs/P4-07-10-collection-distributions.md. New query arrays_grouped_by_size (CLI run, MCP run_arrays_grouped_by_size). 1 GB dump: 3.1 s."
 P4-11,4,collections,Map collision ratio,map_collision_ratio,missing,verified,"scripts/parity/diff.py ""map collision ratio"" (scripts/parity/collection_queries.py): equal on all 24 reference dumps in a full diff.py run","Spec: docs/parity/specs/P4-11-12-maps.md (observed MAT behaviour added). New query map_collision_ratio [-segments=N] (CLI run, MCP run_map_collision_ratio); -collection, -size_attribute and -array_attribute read a map of your own. Which sets and views MAT counts was also compared class by class on 21 dumps. Classes no reference dump holds rest on the spec alone. 1 GB dump: 3.8 s."
 P4-12,4,collections,Hash entries,hash_entries,missing,verified,"scripts/parity/diff.py ""hash entries"" (scripts/parity/collection_queries.py): equal on all 24 reference dumps in a full diff.py run","Spec: docs/parity/specs/P4-11-12-maps.md (observed MAT behaviour added). New query hash_entries (CLI run, MCP run_hash_entries; -collection, -array_attribute, -key_attribute, -value_attribute for a map of your own). No row limit of its own. Differences from MAT (QB7): enum sets are listed by their bits, as MAT lists them wrongly (checked against the bits MAT reports); with several classes the maps come in object order. Names of keys and values: core/src/query/names.rs, which matches MAT's toString on every object of all 24 dumps but for a String that cannot be read. 1 GB dump: 2.7 M rows in about 12 s (1.7 s of it opening the dump), peak 2.3 GB; largest reference dump 0.7 s."
-P4-13,4,collections,Extract list values,extract_list_values,missing,todo,,
-P4-14,4,collections,Extract hash set values,hash_set_values,missing,todo,,
-P4-15,4,collections,Primitive arrays with a constant value,primitive_arrays_with_a_constant_value,missing,todo,,
-P4-16,4,strings,Find strings by regex,find_strings,partial,todo,,
-P4-17,4,strings,Group by value (duplicate strings and more),group_by_value,partial,todo,,
-P4-18,4,strings,Waste in char arrays,waste_in_char_arrays,partial,todo,,Check what it should mean for JDK 9+ compact strings
-P4-19,4,references,Soft / weak / phantom / finalizer reference statistics,references_statistics + soft_ weak_ phantom_ finalizer_references_statistics,missing,todo,,
-P4-20,4,finalizers,Finalizer overview: thread + queue + in processing + thread locals,finalizer_overview,missing,todo,,
+P4-13,4,collections,Extract list values,extract_list_values,missing,todo,,Spec: docs/parity/specs/P4-13-14-extract-values.md
+P4-14,4,collections,Extract hash set values,hash_set_values,missing,todo,,Spec: docs/parity/specs/P4-13-14-extract-values.md
+P4-15,4,collections,Primitive arrays with a constant value,primitive_arrays_with_a_constant_value,missing,todo,,Spec: docs/parity/specs/P4-15-constant-arrays.md
+P4-16,4,strings,Find strings by regex,find_strings,partial,todo,,Spec: docs/parity/specs/P4-16-17-strings.md
+P4-17,4,strings,Group by value (duplicate strings and more),group_by_value,partial,todo,,Spec: docs/parity/specs/P4-16-17-strings.md
+P4-18,4,strings,Waste in char arrays,waste_in_char_arrays,partial,todo,,Check what it should mean for JDK 9+ compact strings Spec: docs/parity/specs/P4-18-char-waste.md
+P4-19,4,references,Soft / weak / phantom / finalizer reference statistics,references_statistics + soft_ weak_ phantom_ finalizer_references_statistics,missing,todo,,Spec: docs/parity/specs/P4-19-reference-statistics.md
+P4-20,4,finalizers,Finalizer overview: thread + queue + in processing + thread locals,finalizer_overview,missing,todo,,Spec: docs/parity/specs/P4-20-finalizers.md
 P4-21,4,basics,Sample objects,sample_objects,missing,todo,,
 P4-22,4,basics,Select objects by field,select_objects_by_field,missing,todo,,
 P4-500,4,ui,Show the note of what a query left out (collections that cannot be read),,missing,todo,,QueryTable.note reaches the CLI and MCP; tauri/session-ops/src/queries.rs does not send it to the UI yet.

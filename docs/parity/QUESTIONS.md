@@ -2,6 +2,22 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB9 (2027-01-02) P4-18: waste in char arrays on JDK 9+ dumps
+Strings of a JDK 9+ dump hold byte[] and do not share it. Choices: look for
+waste in byte[] too, or keep MAT's char[] question and say "not available: the
+Strings of this dump hold byte[]". Chosen: the second (spec P4-18).
+Reason: substring copies there, so a byte[] answer would find nothing real; it
+can be added later.
+Answer:
+
+## QB8 (2027-01-02) P4-15: MAT finds no constant arrays at all
+This MAT build answers primitive_arrays_with_a_constant_value with 0 rows on
+dumps that hold thousands of zero-filled arrays (it compares with an object
+number). Choices: copy that, or list them. Chosen: list them, checked by an
+independent reader of the dump file instead of MAT (spec P4-15).
+Reason: an empty answer would be a made-up result.
+Answer:
+
 ## QB7 (2027-01-02) P4-12: enum sets, and map order in hash_entries
 (a) MAT's hash_entries lists every constant of a RegularEnumSet that holds the first one and
 nothing of one that does not, whatever its bits say (sets with bits 7 and 3 show all three;
