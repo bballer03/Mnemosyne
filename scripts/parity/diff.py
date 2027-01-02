@@ -1263,8 +1263,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         params["filter"] = list(filters)
     objects, words = [], iter(values)
     for v in words:
-        if v == "-skip":  # the one flag with a value
-            params["skip"] = next(words)
+        if v in ("-skip", "-f", "-x"):  # the flags with a value
+            params[v[1:]] = next(words)
         elif v.startswith("-"):
             params[v[1:]] = True
         else:
@@ -1761,6 +1761,55 @@ def diff_column_ops(dump):
 def mat_retained_sets(dump, arguments):
     """[{class: (objects, shallow)}]: MAT's retained set of each argument."""
     return mat_tables(dump, ["show_retained_set " + argument for argument in arguments])
+
+
+def diff_custom_retained_sets(dump, top_level):
+    """[(command, MAT, ours)]: `show_retained_set -f` and
+    `customized_retained_set -x` have MAT's classes, objects and sizes."""
+    addresses = " ".join(hex(a) for a, _ in top_level[:3])
+    first = hex(top_level[0][0]) if top_level else "0x0"
+    maps = "java.util.AbstractMap -include_subclasses"
+    # (query, set, argument, its values)
+    cases = [
+        ("show_retained_set", addresses, "-f", "elementData table"),
+        ("show_retained_set", addresses, "-f", "<class>"),
+        ("show_retained_set", maps, "-f", "table"),
+        ("show_retained_set", "java.lang.Thread -include_subclasses", "-f", "name"),
+        ("show_retained_set", "DumpSet$Node", "-f", "next"),
+        ("customized_retained_set", addresses, "-x", "java.util.ArrayList:elementData"),
+        ("customized_retained_set", addresses, "-x", "java.lang.Object[]"),
+        ("customized_retained_set", addresses, "-x", f"{first}"),
+        ("customized_retained_set", maps, "-x", "java.util.HashMap$Node:key,value"),
+        ("customized_retained_set", maps, "-x",
+         "java.lang.ref.Reference:referent java.lang.Thread"),
+        ("customized_retained_set", "java.lang.String", "-x", "java.lang.String:value"),
+        ("customized_retained_set", "java.lang.ClassLoader -include_subclasses",
+         "-x", "java.lang.Class"),
+    ]
+    asked, ours = [], []
+    for query, wanted, argument, values in cases:
+        command = [query, *wanted.split(), argument, values]
+        try:
+            lines = our_rows(dump, command)
+        except ToolError as error:
+            # A dump without the class: we say so, MAT ignores the exclusion.
+            if "no class matches" in str(error):
+                continue
+            raise
+        table = {}
+        for line in lines:
+            name, objects, shallow = line.split(" | ")
+            before = table.get(java_name(name), (0, 0))
+            table[java_name(name)] = (before[0] + int(objects), before[1] + int(shallow))
+        asked.append(" ".join(command))
+        ours.append(table)
+    rows = []
+    for command, actual, expected in zip(asked, ours, mat_tables(dump, asked)):
+        if expected != actual:
+            rows.append((command,
+                         sorted(set(expected.items()) - set(actual.items()))[:5],
+                         sorted(set(actual.items()) - set(expected.items()))[:5]))
+    return rows
 
 
 def diff_object_sets(dump, top_level):
@@ -2457,6 +2506,8 @@ def compare_dump(source, dump, show):
         ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
         ("immediate dominators", None if no_graph else diff_immediate_dominators(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("custom retained sets",
+         None if no_graph else diff_custom_retained_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),

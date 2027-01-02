@@ -5,9 +5,25 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-20, P2-21, P2-22
+**Next three rows:** P2-30, P2-22, P2-23
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-20, P2-21 done (retained sets)
+- core/src/query/paths.rs `retained_through` (-f), `retained_without` (-x); the
+  second walk never enters what the first reached (observed in MAT).
+- `-xfile` is read by cli/src/main.rs only (Q98). P2-29: offer field names.
+- Checks: target/p2-20/diff.sh, browser.sh (all 27 tests: `.` under heavy.lock),
+  time.py, m.py (ask MAT for a class table).
+- P2-30 (workbench as default) is due: do it next.
+
+## For phases 3 and 4 (found in P2-20's full run, not touched)
+diff.py fails on the gate dumps, which P2-19's runs left out:
+- gate10, gate11, both modes: thread overview and details, non-ASCII thread
+  names: MAT's side shows `\uXXXX`, ours the characters.
+- gate10 with --keep-unreachable: component_report_top `<bootstrap>` by class
+  lacks java.lang.Class (MAT 5 rows, ours 4).
+All other sections of the 26 dumps are equal in both modes.
 
 ## P2-19 done (merged shortest paths)
 - core/src/query/paths.rs `merge` (on leaks.rs `search_without`), rows in

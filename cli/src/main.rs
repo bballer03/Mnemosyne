@@ -1829,6 +1829,7 @@ fn run_help() -> String {
                 FlagValue::Switch => String::new(),
                 FlagValue::Number => "=N".to_string(),
                 FlagValue::Pattern => "=TEXT".to_string(),
+                FlagValue::Text("") => " <value>".to_string(),
                 FlagValue::Text(default) => format!(" <value> (default {default})"),
             };
             help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));
@@ -1837,8 +1838,32 @@ fn run_help() -> String {
     help
 }
 
+/// `-xfile path` of `customized_retained_set` as the `-x` arguments of its
+/// lines. Only the command line reads files: a query never does.
+fn read_exclusion_files(command: &[String]) -> Result<Vec<String>> {
+    let mut words = command.iter();
+    let Some(query) = words.next() else {
+        return Ok(Vec::new());
+    };
+    let mut read = vec![query.clone()];
+    while let Some(word) = words.next() {
+        if query != "customized_retained_set" || word != "-xfile" {
+            read.push(word.clone());
+            continue;
+        }
+        let path = words.next().context("-xfile needs a path")?;
+        let lines =
+            std::fs::read_to_string(path).with_context(|| format!("-xfile: cannot read {path}"))?;
+        for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            read.extend(["-x".to_string(), line.to_string()]);
+        }
+    }
+    Ok(read)
+}
+
 fn handle_run(args: RunArgs) -> Result<()> {
     validate_heap_file(&args.heap)?;
+    let command = read_exclusion_files(&args.command)?;
 
     let pb = start_spinner("Running query...");
     let (graph, dominator) = match resolve_object_graph(
@@ -1859,8 +1884,7 @@ fn handle_run(args: RunArgs) -> Result<()> {
                 .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
         }
     };
-    let mut table =
-        run_query(&args.command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
+    let mut table = run_query(&command, &graph, &dominator).map_err(|err| anyhow::anyhow!(err))?;
     let arrange = Arrange {
         sort: args.sort,
         filters: args.filter,

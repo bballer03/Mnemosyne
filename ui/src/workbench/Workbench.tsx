@@ -624,12 +624,14 @@ export function Workbench() {
             } else if (typeof of === "string") void open([query, of, ...flags]);
             else void open([query, ...flags], of);
           }}
-          onCustom={(dominated) => {
+          onCustom={(name, dominated) => {
             const { address } = rowMenu;
-            const query = queries.find((other) => other.name === "path2gc")!;
+            const query = queries.find((other) => other.name === name)!;
             const selection = address === undefined ? selectedRows(tab)! : undefined;
             if (selection && dominated) selection.from = { ...selection.from, dominated };
-            setAsked({ query, from: selection?.from, named: selection?.named ?? address, objects: 1 });
+            const totals = selection && selectionTotals(tab);
+            const objects = (dominated ? totals?.dominated : totals?.objects) ?? 1;
+            setAsked({ query, from: selection?.from, named: selection?.named ?? address, objects });
           }}
           onClose={() => setRowMenu(undefined)}
         />

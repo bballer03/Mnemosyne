@@ -10,7 +10,7 @@ Labels: **observed**, **derived** (`RetainedSetQuery`, `CustomizedRetainedSetQue
 4. **Rules** (derived):
    - plain: the union of what the set dominates together: all that is reachable only through it, not the sum of single retained sets
    - `-f`: walk from all roots; at a set object skip a reference only if all its names are in the list; the result is what was not reached
-   - `-x`: (a) walk from the roots, ignoring the excluded references, and stop at set objects; (b) walk from the set objects over all references; the result is what (b) reaches and (a) did not
+   - `-x`: (a) walk from the roots, ignoring the excluded references, and stop at set objects; (b) walk from the set objects over all references, never entering what (a) reached; the result is what (b) reaches (**observed**: 717 and 726 objects for the two cases below; walking through (a)'s objects gives thousands, by way of classes only an excluded reference keeps)
    - the class in a spec means every instance of every class of that name and its subclasses, wherever it is in the heap, not only in the set
    - with neither `-x` nor `-xfile` it is the plain set
 5. **Next:** each row stands for its objects.

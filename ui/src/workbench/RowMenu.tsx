@@ -15,7 +15,8 @@ type Props = {
   busy: boolean;
   onRun: (query: string, flags: string[], dominated: boolean) => void;
   /** Ask for the fields that paths to GC roots are not to follow. */
-  onCustom: (dominated: boolean) => void;
+  /** Asks for the arguments of `query` first. */
+  onCustom: (query: string, dominated: boolean) => void;
   onClose: () => void;
 };
 
@@ -31,7 +32,7 @@ export function RowMenu({ at, groups, busy, onRun, onCustom, onClose }: Props) {
             queries={set.queries}
             busy={busy}
             onRun={(query, flags) => onRun(query, flags, set.dominated)}
-            onCustom={() => onCustom(set.dominated)}
+            onCustom={(query) => onCustom(query, set.dominated)}
             onClose={onClose}
           />
         </div>
@@ -43,7 +44,7 @@ export function RowMenu({ at, groups, busy, onRun, onCustom, onClose }: Props) {
 type QueriesProps = Pick<Props, "busy" | "onClose"> & {
   queries: QueryInfo[];
   onRun: (query: string, flags: string[]) => void;
-  onCustom: () => void;
+  onCustom: (query: string) => void;
 };
 
 type PathsMenuProps = {
@@ -159,7 +160,7 @@ function Queries({ queries, busy, onRun, onCustom, onClose }: QueriesProps) {
                   }}
                   onCustom={() => {
                     onClose();
-                    onCustom();
+                    onCustom(query.name);
                   }}
                 />
               ) : (
@@ -171,10 +172,12 @@ function Queries({ queries, busy, onRun, onCustom, onClose }: QueriesProps) {
                 title={query.help}
                 onClick={() => {
                   onClose();
-                  onRun(query.name, flags);
+                  // Without exclusions it is the plain retained set, so they are asked for.
+                  if (query.name === "customized_retained_set") onCustom(query.name);
+                  else onRun(query.name, flags);
                 }}
               >
-                {label}
+                {query.name === "customized_retained_set" ? `${label}…` : label}
               </button>
               ),
             )}

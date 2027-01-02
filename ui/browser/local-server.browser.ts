@@ -931,7 +931,9 @@ test("the row menu runs the registry's queries on the selected rows", async () =
       .flatMap((query) => {
         const name = query.name.replace(/_/g, " ");
         const either = query.flags.some((flag) => flag.name === "inbound");
-        return either ? [`${name}: outgoing references`, `${name}: incoming references`] : [name];
+        if (either) return [`${name}: outgoing references`, `${name}: incoming references`];
+        // It asks for its exclusions first.
+        return [query.name === "customized_retained_set" ? `${name}…` : name];
       });
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
@@ -2666,6 +2668,75 @@ test("the shortest paths of a set are merged, shown three ways, and give the obj
     });
     expect(await tabs.count()).toBe(count);
     await shot("-none");
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
+
+test("the retained set of selected objects, plain and with references left out", async () => {
+  const { MNEMOSYNE_CLI, RETAINED_SET_SCREENSHOT } = process.env;
+  if (!DUMP || !OBJECTS || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) {
+    throw new Error("set DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  }
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await page.getByRole("link", { name: "New workbench" }).click();
+    const status = page.getByRole("contentinfo");
+    const data = page.locator("tbody tr[aria-selected]:visible");
+    const rowsOf = (count: number) => `${count.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} rows`;
+    const ran = async (args: string[]) => {
+      const expected = cliRows(["--limit", "100000", ...args]);
+      await status.getByText(rowsOf(expected.length)).waitFor({ timeout: 30_000 });
+      return expected;
+    };
+    const shot = async (name: string) => {
+      if (RETAINED_SET_SCREENSHOT) await page.screenshot({ path: RETAINED_SET_SCREENSHOT.replace(".png", `${name}.png`) });
+    };
+    await status.waitFor({ timeout: 30_000 });
+
+    // One list of the heap: the row menu asks for the exclusions first.
+    const list = "0xF0823250";
+    await runQuery(page, `list_objects ${list}`);
+    await status.getByText(rowsOf(1)).waitFor({ timeout: 30_000 });
+    await data.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Customized retained set…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Customized retained set" });
+    await dialog.getByText("1 objects, from your selection").or(dialog.getByText("1 object, from your selection")).waitFor();
+    const excluded = dialog.getByRole("textbox", { name: "X", exact: true });
+
+    // A class that is not there is said, not ignored.
+    await excluded.fill("no.Such:field");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    await dialog.getByRole("alert").getByText("no class matches 'no.Such:field'").waitFor();
+
+    await excluded.fill("java.util.ArrayList:elementData");
+    await dialog.getByRole("button", { name: "Run" }).click();
+    const custom = await ran(["customized_retained_set", list, "-x", "java.util.ArrayList:elementData"]);
+    const bytes = custom.find((row) => row.startsWith("byte[] |"))!.split(" | ")[1]!;
+    expect(bytes).toBe("220");
+    await data.filter({ hasText: "byte[]" }).first().getByText(bytes, { exact: true }).waitFor();
+    await page.getByRole("tab", { name: /^Customized retained set .*excluding.*ArrayList:elementData/ }).waitFor();
+    await shot("-excluded");
+
+    // Only what hangs from one field of each node.
+    await runQuery(page, "show_retained_set DumpSet$Node -f next");
+    await ran(["show_retained_set", "DumpSet$Node", "-f", "next"]);
+    await data.filter({ hasText: "DumpSet$Node" }).getByText("19,999", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: /^Show retained set .*only through next/ }).waitFor();
+    await shot("-through");
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

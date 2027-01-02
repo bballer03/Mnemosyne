@@ -95,7 +95,7 @@ The current server supports these methods:
 - `detect_leaks`
 - `analyze_heap`
 - `query_heap`
-- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
+- `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_customized_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
 - `html_report`
 - `map_to_code`
 - `find_gc_path`
@@ -562,7 +562,7 @@ writes every row.
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`
 - for the full targeted-expansion semantics and explicit non-scope, see [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md)
 
-## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
+## `run_heap_dump_overview`, `run_biggest_objects`, `run_histogram`, `run_list_objects`, `run_show_retained_set`, `run_customized_retained_set`, `run_dominator_tree`, `run_top_consumers`, `run_find_leaks`, `run_reference_leak`, `run_component_report`, `run_component_report_top`, `run_big_drops_in_dominator_tree`
 
 One tool per named query, the same ones as `mnemosyne run`. `list_tools` gives
 each tool's category, columns and parameters.
@@ -575,8 +575,11 @@ each tool's category, columns and parameters.
 Params: `heap_path`; `objects` (class name patterns, addresses `0x…`, OQL
 selects ending in `;`; not for `run_dominator_tree`, `run_heap_dump_overview`,
 `run_biggest_objects`, `run_find_leaks`, `run_component_report_top` or `run_big_drops_in_dominator_tree`, required for
-`run_list_objects`, `run_reference_leak`, `run_component_report` and `run_show_retained_set`); the query's flags as booleans
-(`retained` takes the objects' retained set; `min_retained_size` adds that
+`run_list_objects`, `run_reference_leak`, `run_component_report`, `run_show_retained_set` and `run_customized_retained_set`); the query's flags as booleans
+(`retained` takes the objects' retained set; `f` of
+`run_show_retained_set`, a string or list of field names, counts only what hangs
+from those fields; `x` of `run_customized_retained_set`, a string or list of
+`class:field,field` or `0xaddress:field`, names references that do not count; `min_retained_size` adds that
 column to a histogram: the size each row retains at least; `run_top_consumers`
 takes one of `by_class`, `by_class_loader` and `by_package`, and `threshold`, a
 whole percent, default 1); `row` (list the objects that

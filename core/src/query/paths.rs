@@ -380,8 +380,20 @@ fn skipped_of(
     };
     match excluded.get(&class) {
         None => Some(HashSet::new()),
-        Some(None) => None,
-        Some(Some(fields)) => {
+        Some(fields) => skipped_by(snapshot, from, fields, locals),
+    }
+}
+
+/// [`skipped_of`] for an object whose left out `fields` are known.
+fn skipped_by(
+    snapshot: &impl Snapshot,
+    from: u32,
+    fields: &Option<HashSet<&str>>,
+    locals: &links::ThreadLocals,
+) -> Option<HashSet<u64>> {
+    match fields {
+        None => None,
+        Some(fields) => {
             let (mut named, mut other) = (HashSet::new(), HashSet::new());
             links::each_reference(
                 snapshot,
@@ -400,4 +412,107 @@ fn skipped_of(
             Some(named)
         }
     }
+}
+
+/// The fields left out of one object; `None` leaves out all.
+type Fields<'a> = Option<HashSet<&'a str>>;
+
+/// Which objects the walk from `start` enters, never entering those of
+/// `stops`. `left_out` says which references of an object are not followed.
+fn reached<'a>(
+    snapshot: &impl Snapshot,
+    start: impl Iterator<Item = u32>,
+    stops: &[bool],
+    left_out: impl Fn(u32) -> Option<&'a Fields<'a>>,
+) -> Vec<bool> {
+    let locals = links::thread_locals(snapshot);
+    let ids = snapshot.object_ids().0;
+    let mut reached = vec![false; ids.len()];
+    let mut stack = Vec::new();
+    let mut visit = |number: u32, stack: &mut Vec<u32>| {
+        let at = number as usize;
+        if !stops.get(at).copied().unwrap_or(false) && !reached[at] {
+            reached[at] = true;
+            stack.push(number);
+        }
+    };
+    for number in start {
+        visit(number, &mut stack);
+    }
+    while let Some(number) = stack.pop() {
+        if stop_asked() {
+            break;
+        }
+        let skipped = match left_out(number) {
+            None => HashSet::new(),
+            Some(fields) => match skipped_by(snapshot, number, fields, &locals) {
+                Some(skipped) => skipped,
+                None => continue,
+            },
+        };
+        for next in snapshot.outgoing_numbers(number) {
+            if skipped.is_empty() || !skipped.contains(&ids[next as usize]) {
+                visit(next, &mut stack);
+            }
+        }
+    }
+    reached
+}
+
+fn roots<S: Snapshot>(snapshot: &S) -> impl Iterator<Item = u32> + '_ {
+    let roots = snapshot.root_object_ids();
+    roots.filter_map(|id| snapshot.number_of(id))
+}
+
+fn marked(count: usize, members: &[u32]) -> Vec<bool> {
+    let mut marked = vec![false; count];
+    for &number in members {
+        marked[number as usize] = true;
+    }
+    marked
+}
+
+/// What would go if `members` stayed but their `fields` were cleared.
+pub(super) fn retained_through<S: Snapshot>(
+    snapshot: &S,
+    members: &[u32],
+    fields: HashSet<&str>,
+) -> Vec<u32> {
+    let count = snapshot.object_ids().0.len();
+    let member = marked(count, members);
+    let fields = Some(fields);
+    let kept = reached(snapshot, roots(snapshot), &[], |number| {
+        member[number as usize].then_some(&fields)
+    });
+    (0..count as u32)
+        .filter(|&number| !kept[number as usize])
+        .collect()
+}
+
+/// What `members` reach that no root reaches without passing them, when the
+/// references of `classes` instances and of `objects` that are named do not
+/// count on the way from the roots.
+pub(super) fn retained_without<S: Snapshot>(
+    snapshot: &S,
+    members: &[u32],
+    classes: &HashMap<u64, Fields>,
+    objects: &HashMap<u32, Fields>,
+) -> Vec<u32> {
+    let count = snapshot.object_ids().0.len();
+    let kept = reached(
+        snapshot,
+        roots(snapshot),
+        &marked(count, members),
+        |number| {
+            objects
+                .get(&number)
+                .or_else(|| classes.get(&snapshot.class_of(number)))
+        },
+    );
+    // This walk does not go through what the roots keep: a class kept only
+    // through an excluded reference is not entered by way of another.
+    let held = reached(snapshot, members.iter().copied(), &kept, |_| None);
+    (0..count as u32)
+        .filter(|&number| held[number as usize])
+        .collect()
 }

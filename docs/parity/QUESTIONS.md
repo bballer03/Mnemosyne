@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q98 (2027-01-02) P2-20, P2-21: retained sets — choices
+Choices: (a) `-xfile path` is read by the command line only. The UI, the local
+server and MCP have no argument that reads a file, so none of them can be made
+to show a file's lines in an error.
+(b) An exclusion that names no class, or an address with no object, is an error
+(MAT ignores it). A field name no object has is ignored, as MAT does.
+(c) Field names are typed, not offered from the set's classes: that is the new
+row P2-29.
+Reason: the narrowest surface; each can be widened later.
+Answer:
+
 ## Q97 (2027-01-02) P2-19: merged paths — how much MAT can confirm, and the look
 Choices: (a) MAT's batch pages (text, HTML) show only the top rows of a merged
 tree, in all three groupings. diff.py compares those exactly, and the length of

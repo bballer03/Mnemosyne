@@ -382,6 +382,30 @@ const INFO_COLUMNS: &[Column] = &[
 
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
+const CUSTOMIZED_RETAINED_SET: &str = "customized_retained_set";
+
+const THROUGH: &str = "f";
+const EXCLUDED: &str = "x";
+const THROUGH_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: THROUGH,
+        help: "keep the objects: count only what hangs from these fields of them",
+        value: FlagValue::Text(""),
+    },
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+];
+const EXCLUDED_FLAGS: &[FlagSpec] = &[
+    FlagSpec {
+        name: EXCLUDED,
+        help: "references that do not count, as class:field,field or 0xaddress:field; no field means all",
+        value: FlagValue::Text(""),
+    },
+    INCLUDE_SUBCLASSES_FLAG,
+    INCLUDE_CLASS_INSTANCE_FLAG,
+    INCLUDE_LOADED_INSTANCES_FLAG,
+];
 
 const OVERVIEW_COLUMNS: &[Column] = &[
     column("used_heap", ColumnKind::Bytes, false),
@@ -488,7 +512,17 @@ pub const QUERIES: &[QuerySpec] = &[
         name: SHOW_RETAINED_SET,
         category: "Dominators",
         help: "Count by class what would be freed if a set of objects went away",
-        flags: SET_FLAGS,
+        flags: THROUGH_FLAGS,
+        objects: Objects::Required,
+        columns: HISTOGRAM_COLUMNS,
+        tree: false,
+        rows: histogram,
+    },
+    QuerySpec {
+        name: CUSTOMIZED_RETAINED_SET,
+        category: "Dominators",
+        help: "Count by class what a set of objects alone keeps if some references did not count",
+        flags: EXCLUDED_FLAGS,
         objects: Objects::Required,
         columns: HISTOGRAM_COLUMNS,
         tree: false,
@@ -2373,6 +2407,8 @@ pub fn run_query_on(
     let mut values = Vec::new();
     let mut skipped = SKIPPED_BY_DEFAULT;
     let mut excludes = Vec::new();
+    let mut through = HashSet::new();
+    let mut ignored = Vec::new();
     let mut wanted = None;
     let mut group_by = None;
     let mut threshold = None;
@@ -2417,6 +2453,9 @@ pub fn run_query_on(
                         match spec.name {
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
+                            THROUGH => through
+                                .extend(value.split([',', ' ']).filter(|field| !field.is_empty())),
+                            EXCLUDED => ignored.extend(value.split_whitespace()),
                             GROUP_BY => group_by = Some(value.as_str()),
                             _ => wanted = Some(value.as_str()),
                         }
@@ -2451,7 +2490,10 @@ pub fn run_query_on(
             "-{MIN_RETAINED_SIZE} is not available for grouped rows"
         ));
     }
-    if query.name == SHOW_RETAINED_SET {
+    // With fields or exclusions the set is made from the objects themselves.
+    if (query.name == SHOW_RETAINED_SET && through.is_empty())
+        || (query.name == CUSTOMIZED_RETAINED_SET && ignored.is_empty())
+    {
         flags.insert(RETAINED);
     }
     let input = if no_objects {
@@ -2459,6 +2501,15 @@ pub fn run_query_on(
     } else {
         let given = given.map_or_else(Vec::new, |set| set.0);
         Some(object_set(given, &values, &flags, snapshot, dominator)?)
+    };
+    let input = match input {
+        Some(set) if !through.is_empty() => Some(ObjectSet(paths::retained_through(
+            snapshot, &set.0, through,
+        ))),
+        Some(set) if !ignored.is_empty() => {
+            Some(ObjectSet(retained_ignoring(snapshot, &set.0, &ignored)?))
+        }
+        input => input,
     };
     if query.objects == Objects::One && input.as_ref().is_some_and(|set| set.0.len() != 1) {
         return Err(format!("query '{name}' needs exactly one object"));
@@ -2620,16 +2671,7 @@ fn path_options(excludes: &[&str], wanted: Option<&str>) -> Result<(Vec<Exclude>
     let excludes = given
         .iter()
         .flat_map(|value| value.split_whitespace())
-        .map(|entry| {
-            let (class, fields) = match entry.split_once(':') {
-                Some((class, fields)) => (class, Some(fields)),
-                None => (entry, None),
-            };
-            Ok(Exclude {
-                class: class_name_regex(class)?,
-                fields: fields.map(|fields| fields.split(',').map(str::to_string).collect()),
-            })
-        })
+        .map(exclusion)
         .collect::<Result<_, String>>()?;
     let wanted = wanted.unwrap_or("30");
     let wanted = wanted
@@ -2638,6 +2680,56 @@ fn path_options(excludes: &[&str], wanted: Option<&str>) -> Result<(Vec<Exclude>
         .filter(|&paths| paths > 0)
         .ok_or_else(|| format!("-{NUMBER_OF_PATHS} needs a number from 1, not '{wanted}'"))?;
     Ok((excludes, wanted))
+}
+
+/// One `class[:field,field]`.
+fn exclusion(entry: &str) -> Result<Exclude, String> {
+    let (class, fields) = match entry.split_once(':') {
+        Some((class, fields)) => (class, Some(fields)),
+        None => (entry, None),
+    };
+    Ok(Exclude {
+        class: class_name_regex(class)?,
+        fields: fields.map(|fields| fields.split(',').map(str::to_string).collect()),
+    })
+}
+
+/// The customized retained set of `members`: `entries` name classes or
+/// addresses whose references do not count. Each must name something.
+fn retained_ignoring(
+    snapshot: &impl Snapshot,
+    members: &[u32],
+    entries: &[&str],
+) -> Result<Vec<u32>, String> {
+    let mut classes = Vec::new();
+    let mut objects: HashMap<u32, Option<HashSet<&str>>> = HashMap::new();
+    for &entry in entries {
+        if let Some(hex) = entry.strip_prefix("0x") {
+            let (address, fields) = match hex.split_once(':') {
+                Some((address, fields)) => (address, Some(fields.split(',').collect())),
+                None => (hex, None),
+            };
+            let number = u64::from_str_radix(address, 16)
+                .ok()
+                .and_then(|address| snapshot.number_of(address))
+                .ok_or_else(|| format!("-{EXCLUDED}: no object at 0x{address}"))?;
+            objects.insert(number, fields);
+        } else {
+            let class = exclusion(entry)?;
+            let named = |info: &ClassInfo| {
+                let name = info.name.as_deref();
+                name.is_some_and(|name| class.class.is_match(name))
+            };
+            if !snapshot.classes().any(named) {
+                return Err(format!("-{EXCLUDED}: no class matches '{entry}'"));
+            }
+            classes.push(class);
+        }
+    }
+    let classes = excluded_classes(snapshot, &classes);
+    Ok(paths::retained_without(
+        snapshot, members, &classes, &objects,
+    ))
 }
 
 /// The fields left out for each class an entry names, or one of its

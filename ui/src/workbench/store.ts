@@ -177,6 +177,8 @@ function titleOf([query, ...args]: string[], from?: From): string {
   const words = own.map((word) => {
     if (word === "-inbound") return "incoming";
     if (word === "-skip") return "skip";
+    if (word === "-x") return "excluding";
+    if (word === "-f") return "only through";
     if (word === "") return "nothing";
     if (word.startsWith("(")) return word;
     const grouping = groupingOf(word);
@@ -184,8 +186,9 @@ function titleOf([query, ...args]: string[], from?: From): string {
     return /^[\w$.\[\]]+$/.test(word) ? word.slice(word.lastIndexOf(".") + 1) : word;
   });
   const title = [sentenceCase(query!), ...on, ...words].join(" ");
-  // Paths say which references they leave out, at the end.
-  const room = paths ? TITLE_CHARS + 24 : TITLE_CHARS;
+  // Paths and retained sets say which references they leave out, at the end.
+  const leftOut = paths || args.includes("-x") || args.includes("-f");
+  const room = leftOut ? TITLE_CHARS + 48 : TITLE_CHARS;
   return title.length > room ? `${title.slice(0, room)}…` : title;
 }
 
