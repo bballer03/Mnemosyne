@@ -5,9 +5,19 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-23, P2-29, P2-24
+**Next three rows:** P2-29, P2-24, P2-27
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-23 done (copy and save value)
+- ui/src/workbench/copy.ts and `CopyMenu` in RowMenu.tsx (`Submenu` is shared
+  with paths). The view showing rows sets `selectionCopier`.
+- core: query `object_values`, and `select_oql` (any set as OQL, used by
+  `get_query_selection`). The menu groups by category, not registry order.
+- OQL here: `WHERE @toString = "main"`; `toString(s) = ...` does not parse.
+- Checks: target/p2-23/values.py (against MAT), browser.sh (all 28 tests: `.`
+  under heavy.lock). Rust, session-ops and UI suites pass. No full diff.py: no
+  existing query's rows changed.
 
 ## P2-22 done (GC roots by type)
 - core/src/query/roots.rs: type rows are `RowOf::Section`, class rows

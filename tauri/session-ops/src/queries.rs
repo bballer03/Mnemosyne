@@ -13,8 +13,8 @@ use std::{
 
 use mnemosyne_core::hprof::ObjectGraph;
 use mnemosyne_core::query::{
-    run_query_on, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects, PathsFound,
-    QueryTable, Retained, Row, QUERIES,
+    run_query_on, select_oql, About, Arrange, CellValue, Column, FlagValue, ObjectSet, Objects,
+    PathsFound, QueryTable, Retained, Row, QUERIES,
 };
 use mnemosyne_core::snapshot::Snapshot;
 use mnemosyne_core::DominatorTree;
@@ -589,20 +589,24 @@ impl QueryResult {
         if let [path] = paths {
             self.open_all(paths, graph, dominator)?;
             let above = &path[..path.len() - 1];
-            let one = self
-                .level(above)
-                .selection(graph, dominator, path[above.len()] + 1, false)?;
+            let one =
+                self.level(above)
+                    .selection(graph, dominator, path[above.len()] + 1, false)?;
+            let oql = match one.oql {
+                Some(oql) => Some(oql),
+                None => select_oql(graph, &self.objects(paths, false, graph, dominator)?),
+            };
             return Ok(QuerySelection {
                 objects: one.objects,
                 description: one.description,
-                oql: one.oql,
+                oql,
             });
         }
         let objects = self.objects(paths, false, graph, dominator)?;
         Ok(QuerySelection {
             objects: objects.numbers().len(),
             description: format!("{} selected rows", paths.len()),
-            oql: None,
+            oql: select_oql(graph, &objects),
         })
     }
 }
@@ -813,7 +817,9 @@ mod tests {
             json!({ "input": { "resultId": histogram["resultId"], "rows": [[0]] } }),
         )
         .unwrap();
-        let selection = histogram_table.selection(&graph, &dominator, 1, false).unwrap();
+        let selection = histogram_table
+            .selection(&graph, &dominator, 1, false)
+            .unwrap();
         assert_eq!(one["objects"], selection.objects);
         assert_eq!(one["description"], selection.description);
 

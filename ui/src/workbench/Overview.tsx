@@ -1,7 +1,8 @@
-import type { KeyboardEvent } from "react";
+import { useEffect, type KeyboardEvent } from "react";
 
 import { useArtifactStore } from "../features/artifact-loader/use-artifact-store";
 import { columnLabel, cellText, count, NOT_AVAILABLE, sharePercent, size } from "./format";
+import { selectionCopier } from "./copy";
 import type { At } from "./Menu";
 import type { QueryRow } from "./query-client";
 import { LETTERS } from "./ResultTable";
@@ -50,6 +51,13 @@ function Bars({ tab, onMenu, onQuery }: Pick<Props, "tab" | "onMenu" | "onQuery"
     ];
     void navigator.clipboard.writeText(text.map((cells) => cells.join("\t")).join("\n"));
   }
+
+  useEffect(() => {
+    selectionCopier.run = copy;
+    return () => {
+      selectionCopier.run = undefined;
+    };
+  });
 
   function onKey(event: KeyboardEvent<HTMLTableRowElement>, row: QueryRow) {
     const key = event.key.toLowerCase();

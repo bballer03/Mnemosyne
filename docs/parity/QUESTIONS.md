@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q101 (2027-01-02) P2-23: copy and save value — choices
+Choices: (a) the values come from a new query, `object_values` (address, value,
+bytes_hex), so `run` and MCP have it too, as new features go through the
+registry. (b) "Value" is the text of strings and `char[]`, the number of a boxed
+number, else `class @ address`. MAT also shows names for threads, class loaders
+and some others; those are not done. (c) "OQL query" for several rows names
+their classes; if that takes more than the set, their addresses, up to 1,000
+objects and 8 classes, else the entry is off. (d) Values of up to 100,000
+objects at once. (e) Saving is a browser download, as the other exports are. The
+desktop (Tauri) window was not tried; if it ignores downloads, a native save
+dialog is needed.
+Reason: the smallest surface that meets the spec; each can be widened later.
+Answer:
+
 ## Q100 (2027-01-02) P2-22: an object with two records of one type of GC root
 MAT counts it twice: on sun_jdk6_18_x64.hprof its System Class total is 1143
 and its JNI Global total 30, for 1076 and 24 objects. Mnemosyne counts each

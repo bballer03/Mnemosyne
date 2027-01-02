@@ -13,7 +13,10 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::consumers::{self, Consumers};
-use super::{execute_query_statement, leaks, parse_query_statement, CellValue};
+use super::{
+    execute_query_statement, leaks, parse_query_statement, CellValue,
+    MAX_MULTI_CLASS_FROM_LIST_SIZE,
+};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo, ObjectId};
 use crate::operation::{stop_asked, walk, OperationPhase, Progress};
@@ -485,6 +488,14 @@ const INFO_COLUMNS: &[Column] = &[
     column("address", ColumnKind::Address, false),
 ];
 
+const OBJECT_VALUES: &str = "object_values";
+
+const VALUE_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("value", ColumnKind::Text, false),
+    column("bytes_hex", ColumnKind::Text, false),
+];
+
 /// `histogram -retained` under its own name.
 const SHOW_RETAINED_SET: &str = "show_retained_set";
 const CUSTOMIZED_RETAINED_SET: &str = "customized_retained_set";
@@ -681,6 +692,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: INFO_COLUMNS,
         tree: true,
         rows: object_info,
+    },
+    QuerySpec {
+        name: OBJECT_VALUES,
+        category: "Objects",
+        help: "Give each object's whole value as text, and one primitive array's bytes",
+        flags: &[],
+        objects: Objects::Required,
+        columns: VALUE_COLUMNS,
+        tree: false,
+        rows: object_values,
     },
     QuerySpec {
         name: SHOW_RETAINED_SET,
@@ -2501,6 +2522,49 @@ fn all_elements(snapshot: &impl Snapshot, number: u32, length: usize) -> Vec<Row
         .collect()
 }
 
+/// The most objects [`select_oql`] names one by one.
+const OQL_MOST_OBJECTS: usize = 1_000;
+
+/// An OQL select of exactly the objects of `set`, ending in `;`: by class name
+/// where the set is every instance of its classes, else object by object.
+/// `None` for an empty set, or one the language cannot name: more classes than
+/// `FROM` takes, a name it cannot quote, or too many objects to write out.
+pub fn select_oql(snapshot: &impl Snapshot, set: &ObjectSet) -> Option<String> {
+    let mut names = Vec::new();
+    for &number in set.numbers() {
+        let name = snapshot.class_name(snapshot.class_of(number))?;
+        if !names.contains(&name) {
+            if names.len() == MAX_MULTI_CLASS_FROM_LIST_SIZE {
+                return None;
+            }
+            names.push(name);
+        }
+    }
+    let mut select = select_from(names.first()?)?;
+    for name in &names[1..] {
+        let quoted = select_from(name)?;
+        select = format!("{select}, {}", quoted.strip_prefix("SELECT * FROM ")?);
+    }
+    let all = (0..snapshot.object_ids().0.len() as u32)
+        .filter(|&number| {
+            let name = snapshot.class_name(snapshot.class_of(number));
+            name.is_some_and(|name| names.contains(&name))
+        })
+        .count();
+    if all == set.numbers().len() {
+        return Some(format!("{select};"));
+    }
+    if set.numbers().len() > OQL_MOST_OBJECTS {
+        return None;
+    }
+    let wanted: Vec<String> = set
+        .numbers()
+        .iter()
+        .map(|&number| format!("@objectId = {}", snapshot.object_ids().0[number as usize]))
+        .collect();
+    Some(format!("{select} WHERE {};", wanted.join(" OR ")))
+}
+
 /// `SELECT * FROM` a class by its exact name; `None` if the name cannot be
 /// quoted or would be read as a pattern.
 fn select_from(name: &str) -> Option<String> {
@@ -3169,6 +3233,7 @@ trait Rows {
     fn heap_dump_overview(&self) -> Vec<Row>;
     fn biggest_objects(&self) -> Vec<Row>;
     fn object_info(&self, input: Option<&ObjectSet>) -> Body;
+    fn object_values(&self, input: &ObjectSet) -> Vec<Row>;
 }
 
 struct Source<'a, S> {
@@ -3192,6 +3257,10 @@ fn list_objects(source: &dyn Rows, input: Option<&ObjectSet>) -> Body {
 
 fn object_info(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
     rows.object_info(set)
+}
+
+fn object_values(rows: &dyn Rows, set: Option<&ObjectSet>) -> Body {
+    Body::Made(set.map_or_else(Vec::new, |set| rows.object_values(set)))
 }
 
 /// The rows are made by [`run_query_on`], which can say why there are none.
@@ -3946,6 +4015,10 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             Some(&[number]) => inspect::object_info(self.snapshot, self.dominator, number),
             _ => Vec::new(),
         })
+    }
+
+    fn object_values(&self, set: &ObjectSet) -> Vec<Row> {
+        inspect::object_values(self.snapshot, set)
     }
 
     fn list_objects(&self, set: &ObjectSet) -> Body {

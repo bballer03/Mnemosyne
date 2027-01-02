@@ -89,6 +89,10 @@ export type QueryBridge = {
   /** `precise`: measure each retained set, else a quick lower bound. */
   calculateRetained: (resultId: string, rows: number[][], precise: boolean) => Promise<RetainedRow[]>;
   closeQueryResult: (resultId: string) => Promise<void>;
+  /** What the selected rows stand for, with an OQL select of it if there is one. */
+  getSelection: (from: SelectedRows) => Promise<{ objects: number; oql: string | null }>;
+  /** `object_values` of the selected rows' objects, beside any running query. */
+  objectValues: (from: SelectedRows, limit: number) => Promise<QueryPage>;
 };
 
 declare global {

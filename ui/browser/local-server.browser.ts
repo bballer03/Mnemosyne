@@ -41,11 +41,14 @@
  * The one of the inspector takes DUMP (generated-compressed.hprof), OBJECTS,
  * MNEMOSYNE_WEB and MNEMOSYNE_CLI; INSPECTOR_SCREENSHOT keeps pictures.
  *
+ * The one of copying takes DUMP (generated-compressed.hprof), MNEMOSYNE_WEB and
+ * MNEMOSYNE_CLI; COPY_SCREENSHOT keeps a picture.
+ *
  * HOME_SCREENSHOT keeps a picture of Home after the first test went back to it.
  */
 import { expect, test } from "bun:test";
 import { networkInterfaces } from "node:os";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connect } from "node:net";
 import { request } from "node:http";
@@ -895,10 +898,13 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // Every query that takes objects, and no other.
     const registry = await page.evaluate(() =>
-      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; objects: string; flags: { name: string }[] }[]> } })
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; category: string; objects: string; flags: { name: string }[] }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
-    const takers = registry
+    // The menu keeps each category together, in the order the registry first names them.
+    const categories = [...new Set(registry.map((query) => query.category))];
+    const takers = [...registry]
+      .sort((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category))
       // The row stands for many objects, so a query of exactly one is not offered.
       .filter((query) => query.objects !== "none" && query.objects !== "one")
       // A query that follows references either way has an entry for each.
@@ -911,7 +917,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
       });
     await row("java.lang.String").click({ button: "right" });
     await menu.waitFor();
-    expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase())).toEqual(takers);
+    expect((await menu.getByRole("menuitem").allInnerTexts()).map((text) => text.toLowerCase().replace(/\s*›$/, ""))).toEqual([...takers, "copy"]);
     await status.getByText(/^1 selected · 8,238 objects/).waitFor();
     await shot("");
     await page.emulateMedia({ colorScheme: "light" });
@@ -2758,3 +2764,110 @@ test("the GC roots open from a type to its classes, their objects and what they 
     server.kill();
   }
 }, 120_000);
+
+test("the selected rows are copied by address, class, value, query and as shown, and a value is saved", async () => {
+  const { MNEMOSYNE_CLI, COPY_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const url = new URL(new TextDecoder().decode(first.value).trim());
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: "dark",
+      permissions: ["clipboard-read", "clipboard-write"],
+      acceptDownloads: true,
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(url.href);
+    await inWorkbench(page);
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
+    const menu = page.getByRole("menu", { name: "Queries for the selected rows" });
+    const choices = page.getByRole("menu", { name: "Copy" });
+    const item = (name: string) => choices.getByRole("menuitem", { name: new RegExp(`^${name}`) });
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    const open = async (target: ReturnType<typeof row>) => {
+      await target.click({ button: "right" });
+      await menu.getByRole("menuitem", { name: "Copy" }).click();
+      await choices.waitFor();
+    };
+    const copy = async (target: ReturnType<typeof row>, name: string) => {
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await open(target);
+      await item(name).click();
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()) !== "");
+      return clipboard();
+    };
+    const save = async (target: ReturnType<typeof row>) => {
+      await open(target);
+      const [download] = await Promise.all([page.waitForEvent("download"), item("Save value to file").click()]);
+      return { name: download.suggestedFilename(), bytes: readFileSync(await download.path()) };
+    };
+
+    // A class row: its name, its class object's address, a query of its instances.
+    const strings = row("java.lang.String");
+    expect(await copy(strings, "Class name")).toBe("java.lang.String");
+    expect(await copy(strings, "Address")).toMatch(/^0x[0-9A-F]{8}$/);
+    expect(await copy(strings, "OQL query")).toBe('SELECT * FROM "java.lang.String";');
+    const shown = (await copy(strings, "Selection")).split("\n");
+    expect(shown.length).toBe(2);
+    expect(shown[1]!.split("\t")[0]).toBe("java.lang.String");
+    // Two classes are one query, which selects the objects of both.
+    await strings.click();
+    await row("java.lang.Integer").click({ modifiers: ["Control"] });
+    const both = await copy(strings, "OQL query");
+    expect(both).toContain('"java.lang.Integer"');
+    expect(cliRows(["list_objects", both]).length).toBe(8238 + 1306);
+    expect(await copy(strings, "Class name")).toBe("java.lang.String\njava.lang.Integer");
+
+    // P2-23 acceptance: the value of the strings that read "main".
+    const select = 'SELECT * FROM "java.lang.String" WHERE @toString = "main";';
+    const mains = cliRows(["object_values", select]).map((line) => line.split(" | ")[0]!);
+    expect(mains.length).toBe(3);
+    await runQuery(page, `list_objects ${select}`);
+    await status.getByText("3 of 3 rows").waitFor({ timeout: 30_000 });
+    expect(await copy(data.first(), "Value")).toBe("main");
+    const address = await copy(data.first(), "Address");
+    expect(mains).toContain(address);
+    expect(await copy(data.first(), "OQL query")).toContain("@objectId = ");
+    await data.first().click();
+    await data.last().click({ modifiers: ["Shift"] });
+    expect(await copy(data.first(), "Value")).toBe("main\nmain\nmain");
+    await open(data.first());
+    if (COPY_SCREENSHOT) await page.screenshot({ path: resolve(COPY_SCREENSHOT) });
+    await page.keyboard.press("Escape");
+    await data.first().click();
+    const text = await save(data.first());
+    expect([text.name, text.bytes.toString("utf8")]).toEqual(["value.txt", "main"]);
+
+    // A string's array is saved as its bytes, as long as the array.
+    await data.first().getByRole("button", { name: "Open row" }).click();
+    const array = data.filter({ has: page.getByTitle("byte[]", { exact: true }) });
+    await array.click();
+    const binary = await save(array);
+    expect([binary.name, binary.bytes.toString("latin1")]).toEqual(["value.bin", "main"]);
+
+    // Entries that cannot work say why.
+    await runQuery(page, "histogram -by_package");
+    await data.filter({ hasText: "java" }).first().waitFor({ timeout: 30_000 });
+    await open(data.filter({ hasText: "java" }).first());
+    expect(await item("Address").isDisabled()).toBe(true);
+    expect(await item("Address").getAttribute("title")).toBe("A selected row stands for no one object");
+    expect(await item("Class name").isDisabled()).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 180_000);

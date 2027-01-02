@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::links::root_name;
-use super::registry::{Heading, Row, RowOf};
+use super::registry::{Heading, ObjectSet, Row, RowOf};
 use super::synth::synth_to_string;
 use super::CellValue;
-use crate::analysis::string_analysis::TEXT_CLASSES;
+use crate::analysis::string_analysis::{char_array_text, extract_string_value, TEXT_CLASSES};
 use crate::graph::DominatorTree;
 use crate::hprof::{
     field_value_size, read_field_value, ClassId, ClassInfo, FieldValue, ObjectId, ObjectKind,
@@ -104,6 +104,82 @@ fn own_text(snapshot: &impl Snapshot, id: ObjectId) -> Option<String> {
     match synth_to_string(snapshot, id) {
         CellValue::Str(value) => Some(value),
         _ => None,
+    }
+}
+
+/// The classes whose value is the field `value`.
+const BOXED: [&str; 8] = [
+    "java.lang.Boolean",
+    "java.lang.Byte",
+    "java.lang.Character",
+    "java.lang.Short",
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Float",
+    "java.lang.Double",
+];
+
+/// One row for each object of `set`, for copying and saving (P2-23): its
+/// address, its whole text, and, where the set is one primitive array that is
+/// no `char[]`, that array's elements as the dump holds them, in hexadecimal.
+pub(super) fn object_values(snapshot: &impl Snapshot, set: &ObjectSet) -> Vec<Row> {
+    let alone = set.numbers().len() == 1;
+    set.numbers()
+        .iter()
+        .map(|&number| {
+            let id = snapshot.object_ids().0[number as usize];
+            let (value, bytes) = value_of(snapshot, id, alone);
+            let cells = vec![
+                CellValue::Id(id),
+                text(value),
+                bytes.map_or(CellValue::Null, CellValue::Str),
+            ];
+            Row::new(cells, RowOf::Object(number))
+        })
+        .collect()
+}
+
+/// The text of the object at `id`, and its bytes if `binary` and it has them.
+fn value_of(snapshot: &impl Snapshot, id: ObjectId, binary: bool) -> (String, Option<String>) {
+    let missing = || (NOT_AVAILABLE.to_string(), None);
+    if let Some(class) = snapshot.class(id) {
+        let name = class_name(snapshot, class.class_obj_id);
+        return (format!("class {name} @ 0x{id:08X}"), None);
+    }
+    let Some(object) = snapshot.object(id) else {
+        return missing();
+    };
+    let name = class_name(snapshot, object.class_id());
+    if TEXT_CLASSES.contains(&name) || name == "char[]" {
+        let value = extract_string_value(snapshot, id).or_else(|| char_array_text(snapshot, id));
+        return value.map_or_else(missing, |value| (value, None));
+    }
+    if BOXED.contains(&name) {
+        let value = snapshot.field(object, "value");
+        return value.map_or_else(missing, |value| (plain(&value), None));
+    }
+    let labelled = format!("{name} @ 0x{id:08X}");
+    let ObjectKind::PrimitiveArray { length, .. } = object.kind() else {
+        return (labelled, None);
+    };
+    let data = object.field_data();
+    let bytes = (binary && (length == 0 || !data.is_empty()))
+        .then(|| data.iter().map(|byte| format!("{byte:02x}")).collect());
+    (labelled, bytes)
+}
+
+/// A primitive value as Java writes it.
+fn plain(value: &FieldValue) -> String {
+    match *value {
+        FieldValue::Boolean(v) => v.to_string(),
+        FieldValue::Byte(v) => v.to_string(),
+        FieldValue::Char(v) => String::from_utf16_lossy(&[v]),
+        FieldValue::Short(v) => v.to_string(),
+        FieldValue::Int(v) => v.to_string(),
+        FieldValue::Long(v) => v.to_string(),
+        FieldValue::Float(v) => decimal(v),
+        FieldValue::Double(v) => decimal(v),
+        FieldValue::ObjectRef(to) => to.map_or("null".to_string(), |id| format!("0x{id:08X}")),
     }
 }
 

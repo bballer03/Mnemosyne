@@ -92,6 +92,8 @@ function fakeHost() {
     // No row of these tables names an object.
     inspect: () => new Promise(() => {}),
     calculateRetained: async () => [],
+    getSelection: () => new Promise(() => {}),
+    objectValues: () => new Promise(() => {}),
     closeQueryResult: async (resultId) => void closed.push(resultId),
   };
   window.__MNEMOSYNE_QUERY_BRIDGE__ = bridge;
@@ -237,6 +239,7 @@ describe("Workbench", () => {
       "Histogram",
       "List objects",
       "New query",
+      "Copy›",
     ]);
     expect(row.getAttribute("aria-selected")).toBe("true");
 

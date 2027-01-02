@@ -375,6 +375,11 @@ export function Workbench() {
   // One opened in the inspector is on the object at `address`, not on the rows.
   const [rowMenu, setRowMenu] = useState<At & { id: string; address?: string }>();
   const openRowMenu = (at: At) => setRowMenu({ ...at, id: useWorkbenchStore.getState().activeId });
+  // Why something asked of the row menu was not done; the next menu clears it.
+  const [said, setSaid] = useState<string>();
+  useEffect(() => {
+    if (rowMenu) setSaid(undefined);
+  }, [rowMenu]);
   const busy = useWorkbenchStore(isBusy);
   const histogram = isHistogram(recent.find((run) => run.id === activeId));
   const dominators = isDominators(recent.find((run) => run.id === activeId));
@@ -584,6 +589,7 @@ export function Workbench() {
         ) : null}
         {tab?.table && tab.selected.length > 0 ? <span className="wb-strong">{selectionSummary(tab)}</span> : null}
         {table?.note ? <span>{table.note}</span> : null}
+        {said ? <span role="alert">{said}</span> : null}
         <RunningStatus />
       </footer>
       {rowMenu && tab && rowMenu.id === tab.id && (rowMenu.address || (tab.table && tab.selected.length > 0)) ? (
@@ -636,6 +642,17 @@ export function Workbench() {
             const objects = (dominated ? totals?.dominated : totals?.objects) ?? 1;
             setAsked({ query, from: selection?.from, named: selection?.named ?? address, objects });
           }}
+          copy={
+            rowMenu.address
+              ? undefined
+              : {
+                  table: tab.table!,
+                  rows: tab.selected,
+                  command: recent.find((run) => run.id === tab.id)?.command ?? [],
+                  objects: selectionTotals(tab).objects,
+                  said: setSaid,
+                }
+          }
           onClose={() => setRowMenu(undefined)}
         />
       ) : null}

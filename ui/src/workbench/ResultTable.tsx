@@ -9,6 +9,7 @@ import {
 
 import { cellText, columnLabel, count, NOT_AVAILABLE, sizeCell, sharePercent } from "./format";
 import { queryBridge, type About, type QueryCell, type QueryColumn, type QueryRow } from "./query-client";
+import { selectionCopier } from "./copy";
 import type { At } from "./Menu";
 import { isBusy, useWorkbenchStore, type Tab } from "./store";
 import {
@@ -426,6 +427,14 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       setRangeError(`Copy failed: ${message(error)}`);
     }
   }
+
+  // The row menu's "Copy selection" is this table's.
+  useEffect(() => {
+    selectionCopier.run = () => void copy();
+    return () => {
+      selectionCopier.run = undefined;
+    };
+  });
 
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;

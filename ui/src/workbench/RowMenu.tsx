@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { sentenceCase } from "./format";
+import { addresses, classNames, copyText, copyValues, MOST_VALUES, saveValues, selectionCopier } from "./copy";
+import { count, sentenceCase } from "./format";
 import { Menu, type At } from "./Menu";
 import { PATHS, presetArguments, PRESETS } from "./paths";
-import type { QueryInfo } from "./query-client";
+import { queryBridge, type QueryInfo } from "./query-client";
+import { message, type Selected, type Table } from "./table";
 
 /** The queries that take one set of the selected rows, in the registry's order. */
 type Group = { label?: string; queries: QueryInfo[]; dominated: boolean };
@@ -18,10 +20,12 @@ type Props = {
   /** Asks for the arguments of `query` first. */
   onCustom: (query: string, dominated: boolean) => void;
   onClose: () => void;
+  /** Absent where the menu is not of the rows. */
+  copy?: CopySource;
 };
 
 /** What can be run on the selected rows, grouped by set and category. */
-export function RowMenu({ at, groups, busy, onRun, onCustom, onClose }: Props) {
+export function RowMenu({ at, groups, busy, onRun, onCustom, onClose, copy }: Props) {
   return (
     <Menu at={at} label="Queries for the selected rows" onClose={onClose}>
       {groups.map((set, place) => (
@@ -37,6 +41,12 @@ export function RowMenu({ at, groups, busy, onRun, onCustom, onClose }: Props) {
           />
         </div>
       ))}
+      {copy ? (
+        <>
+          <div role="separator" />
+          <CopyMenu {...copy} onClose={onClose} />
+        </>
+      ) : null}
     </Menu>
   );
 }
@@ -72,20 +82,23 @@ export function PathChoices({ busy, onPick, onCustom }: PathsMenuProps) {
   );
 }
 
+type SubmenuProps = { label: string; disabled?: boolean; children: ReactNode; onOpen?: () => void };
+
 /** An entry that opens the choices beside it, on a click or the right arrow. */
-function PathsSubmenu({ busy, onPick, onCustom }: PathsMenuProps) {
+function Submenu({ label, disabled, children, onOpen }: SubmenuProps) {
   const [at, setAt] = useState<At>();
   // Opened by the keyboard, the choices take the focus.
   const keyed = useRef(false);
   const choices = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (at && keyed.current) choices.current?.querySelector("button")?.focus();
+    if (at && keyed.current) choices.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
   }, [at]);
   const open = (entry: HTMLElement) => {
     const { right, left, top } = entry.getBoundingClientRect();
     // Beside the menu, on the side that has the room.
     const width = 290;
     setAt({ x: right + width > window.innerWidth ? left - width : right, y: Math.min(top, window.innerHeight - 320) });
+    onOpen?.();
   };
   return (
     <div style={{ display: "contents" }}>
@@ -94,7 +107,7 @@ function PathsSubmenu({ busy, onPick, onCustom }: PathsMenuProps) {
         role="menuitem"
         aria-haspopup="menu"
         aria-expanded={at !== undefined}
-        disabled={busy}
+        disabled={disabled}
         onClick={(event) => {
           // Enter and Space click without a pointer.
           keyed.current = event.detail === 0;
@@ -107,14 +120,14 @@ function PathsSubmenu({ busy, onPick, onCustom }: PathsMenuProps) {
           open(event.currentTarget);
         }}
       >
-        Paths to GC roots<span aria-hidden="true">›</span>
+        {label}<span aria-hidden="true">›</span>
       </button>
       {at ? (
         <div
           ref={choices}
           className="wb-menu wb-submenu"
           role="menu"
-          aria-label="Paths to GC roots"
+          aria-label={label}
           style={{ left: at.x, top: at.y }}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft") return;
@@ -123,10 +136,76 @@ function PathsSubmenu({ busy, onPick, onCustom }: PathsMenuProps) {
             entry.focus();
           }}
         >
-          <PathChoices busy={busy} onPick={onPick} onCustom={onCustom} />
+          {children}
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** The copy entries of the selected rows of a result. */
+export type CopySource = {
+  table: Table;
+  rows: Selected[];
+  command: string[];
+  /** How many objects the rows stand for. */
+  objects: number;
+  /** Says why something could not be done. */
+  said: (message: string) => void;
+};
+
+function CopyMenu({ table, rows, command, objects, said, onClose }: CopySource & { onClose: () => void }) {
+  const from = { resultId: table.resultId, rows: rows.map((row) => row.path) };
+  // Asked for when the entries are shown: a null is a set the language cannot name.
+  const [oql, setOql] = useState<{ text: string | null } | { error: string }>();
+  function ask() {
+    queryBridge()!
+      .getSelection(from)
+      .then(
+        (selection) => setOql({ text: selection.oql }),
+        (error: unknown) => setOql({ error: message(error) }),
+      );
+  }
+  const address = addresses(table, rows);
+  const named = classNames(table, rows, command);
+  const tooMany = objects > MOST_VALUES ? `More than ${count(MOST_VALUES)} objects are selected` : undefined;
+  const none = objects === 0 ? "The rows stand for no object" : tooMany;
+  const noOql = !oql
+    ? "Looking for a query…"
+    : "error" in oql
+      ? oql.error
+      : oql.text === null
+        ? "The query language cannot name this set, or it is too large to write out"
+        : undefined;
+  const entry = (label: string, reason: string | undefined, run: () => void, key?: string) => (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={reason !== undefined}
+      title={reason}
+      onClick={() => {
+        onClose();
+        run();
+      }}
+    >
+      {label}
+      {key ? <span className="wb-mono wb-muted">{key}</span> : null}
+    </button>
+  );
+  return (
+    <Submenu label="Copy" onOpen={ask}>
+      {entry("Address", address === undefined ? "A selected row stands for no one object" : undefined, () =>
+        void copyText(address!, said),
+      )}
+      {entry("Class name", named === undefined ? "A selected row has no class name" : undefined, () =>
+        void copyText(named!, said),
+      )}
+      {entry("Value", none, () => void copyValues(from, said))}
+      {entry("OQL query", noOql, () => void copyText((oql as { text: string }).text, said))}
+      {entry("Selection", selectionCopier.run ? undefined : "These rows cannot be copied as shown", () => selectionCopier.run!(), "Ctrl C")}
+      <div role="separator" />
+      {entry("Save value to file…", none, () => void saveValues(from, said))}
+    </Submenu>
   );
 }
 
@@ -151,18 +230,19 @@ function Queries({ queries, busy, onRun, onCustom, onClose }: QueriesProps) {
             )
             .map(({ query, label, flags }) =>
               query.name === PATHS ? (
-                <PathsSubmenu
-                  key={label}
-                  busy={busy}
-                  onPick={(chosen) => {
-                    onClose();
-                    onRun(query.name, chosen);
-                  }}
-                  onCustom={() => {
-                    onClose();
-                    onCustom(query.name);
-                  }}
-                />
+                <Submenu key={label} label="Paths to GC roots" disabled={busy}>
+                  <PathChoices
+                    busy={busy}
+                    onPick={(chosen) => {
+                      onClose();
+                      onRun(query.name, chosen);
+                    }}
+                    onCustom={() => {
+                      onClose();
+                      onCustom(query.name);
+                    }}
+                  />
+                </Submenu>
               ) : (
               <button
                 key={label}

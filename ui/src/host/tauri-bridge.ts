@@ -286,6 +286,8 @@ export async function injectHostBridges(): Promise<boolean> {
         call("calculate_retained", { input: { resultId, rows, precise, context } }),
       ),
     closeQueryResult: (resultId) => call("close_query_result", { resultId }),
+    getSelection: (from) => call("get_query_selection", { input: from }),
+    objectValues: (from, limit) => beside("run_query", { command: ["object_values"], from, limit }),
   };
 
   hostWindow.__MNEMOSYNE_COMPARISON_BRIDGE__ = {
