@@ -22,6 +22,7 @@ use crate::snapshot::Snapshot;
 use super::basics;
 use super::collections;
 use super::component_report::{self, Report};
+use super::finalizers;
 use super::inspect;
 use super::links::{self, About};
 use super::loaders::{self, Explorer};
@@ -321,6 +322,7 @@ const SYSTEM_PROPERTY_COLUMNS: &[Column] = &[
     column("value", ColumnKind::Text, false),
 ];
 
+const FINALIZER_OVERVIEW: &str = "finalizer_overview";
 const THREAD_OVERVIEW: &str = "thread_overview";
 const THREAD_DETAILS: &str = "thread_details";
 const THREAD_STACK: &str = "thread_stack";
@@ -976,6 +978,16 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: DROP_COLUMNS,
         tree: true,
         rows: big_drops,
+    },
+    QuerySpec {
+        name: FINALIZER_OVERVIEW,
+        category: "Threads",
+        help: "Say whether finalization is stuck: what runs, what waits and the finalizer thread",
+        flags: &[],
+        objects: Objects::None,
+        columns: finalizers::COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: THREAD_OVERVIEW,
@@ -2282,7 +2294,7 @@ impl QueryTable {
             level.paths = self.paths;
             return Ok(level);
         }
-        let rows = match &row.of {
+        let mut rows = match &row.of {
             RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
             RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
@@ -2316,6 +2328,11 @@ impl QueryTable {
             RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
+        if self.columns == finalizers::COLUMNS {
+            // Rows that `threads` made have fewer cells.
+            rows.iter_mut()
+                .for_each(|row| row.cells.resize(self.columns.len(), CellValue::Null));
+        }
         Ok(QueryTable::new(
             self.query,
             self.columns,
@@ -2879,6 +2896,7 @@ pub fn run_query_on(
             note = left_out;
             Body::Made(rows)
         }
+        FINALIZER_OVERVIEW => Body::Made(finalizers::overview(snapshot, dominator)?),
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
         THREAD_OVERVIEW => Body::Made(threads::thread_overview(

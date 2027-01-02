@@ -3,6 +3,7 @@ mod collections;
 mod component_report;
 mod consumers;
 mod executor;
+mod finalizers;
 mod html_report;
 mod inspect;
 mod leaks;
