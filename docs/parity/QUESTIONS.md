@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB14 (2027-01-02) P4-502: two things MAT leaves out of a name
+MAT names an unresolved InetSocketAddress ":65535" although the dump holds its
+host name, and shows no scope id of an IPv6 address. Choices: the same as MAT,
+or show them. Chosen: the same as MAT (the fields are still in the object's
+field list). Reason: parity is proven by equal names, and both can be added.
+Answer:
+
 ## QB13 (2027-01-02) P4-501: how tables and OQL show names
 Choices: (a) object tables (lists, trees, paths) get a `name` column, last, so
 the columns before it keep their places in CLI and MCP; or put it beside

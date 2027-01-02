@@ -619,6 +619,10 @@ def diff_names(dump):
     for address, value in ours.items():
         if mat.get(address) and value and all(c < "\u0100" for c in value):
             mat[address] = re.sub("[\uff80-\uffff]", lambda m: chr(ord(m[0]) & 0xff), mat[address])
+    # We show the first 1024 characters of a longer name, and say so with "...".
+    for address, value in ours.items():
+        if len(value) == 1027 and value.endswith("...") and len(mat.get(address, "")) > 1024:
+            mat[address] = mat[address][:1024] + "..."
     both = (mat.keys() & ours.keys()) - classes
     if not both:
         raise ToolError("no object to compare names of")

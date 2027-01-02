@@ -7,26 +7,27 @@ use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
 use crate::snapshot::Snapshot;
 
 use super::inspect::decimal;
+use super::names_jdk;
 use super::synth::truncate_string;
 
 /// MAT reads no more of an array's start than this.
 const SHOWN: usize = 1024;
 
 /// The fields of the object at `id`, its own class's first.
-struct Fields<'a, S> {
-    snapshot: &'a S,
+pub(super) struct Fields<'a, S> {
+    pub(super) snapshot: &'a S,
     all: Vec<(String, FieldValue)>,
 }
 
 impl<S: Snapshot> Fields<'_, S> {
     /// The field as its topmost declaring class has it: a subclass may name a
     /// field of its own the same.
-    fn get(&self, name: &str) -> Option<&FieldValue> {
+    pub(super) fn get(&self, name: &str) -> Option<&FieldValue> {
         let (_, value) = self.all.iter().rev().find(|(field, _)| field == name)?;
         Some(value)
     }
 
-    fn reference(&self, name: &str) -> Option<ObjectId> {
+    pub(super) fn reference(&self, name: &str) -> Option<ObjectId> {
         match self.get(name)? {
             FieldValue::ObjectRef(to) => *to,
             _ => None,
@@ -34,12 +35,12 @@ impl<S: Snapshot> Fields<'_, S> {
     }
 
     /// The text of the string or `char[]` in a field.
-    fn text(&self, name: &str) -> Option<String> {
+    pub(super) fn text(&self, name: &str) -> Option<String> {
         let id = self.reference(name)?;
         extract_string_value(self.snapshot, id).or_else(|| char_array_text(self.snapshot, id))
     }
 
-    fn long(&self, name: &str) -> Option<i64> {
+    pub(super) fn long(&self, name: &str) -> Option<i64> {
         match *self.get(name)? {
             FieldValue::Int(value) => Some(i64::from(value)),
             FieldValue::Long(value) => Some(value),
@@ -48,7 +49,7 @@ impl<S: Snapshot> Fields<'_, S> {
     }
 }
 
-fn fields<S: Snapshot>(snapshot: &S, id: ObjectId) -> Option<Fields<'_, S>> {
+pub(super) fn fields<S: Snapshot>(snapshot: &S, id: ObjectId) -> Option<Fields<'_, S>> {
     let all = snapshot.fields(snapshot.object(id)?);
     Some(Fields { snapshot, all })
 }
@@ -65,10 +66,10 @@ pub(super) fn object_name(snapshot: &impl Snapshot, id: ObjectId) -> Option<Stri
         return None;
     }
     let object = snapshot.object(id)?;
-    let mut class = snapshot.class(object.class_id());
+    let mut class_id = object.class_id();
     // A damaged dump can name a class as its own ancestor.
     for _ in 0..1000 {
-        let at = class?;
+        let at = snapshot.class(class_id)?;
         let name = at.name.as_deref()?;
         match name {
             "char[]" => return char_array_text(snapshot, id),
@@ -77,10 +78,12 @@ pub(super) fn object_name(snapshot: &impl Snapshot, id: ObjectId) -> Option<Stri
             name if TEXT_CLASSES.contains(&name) => return extract_string_value(snapshot, id),
             _ => {}
         }
-        if let Some(found) = by_fields(snapshot, id, name) {
+        let found = by_fields(snapshot, id, name)
+            .or_else(|| names_jdk::by_class(snapshot, id, class_id, name));
+        if let Some(found) = found {
             return found;
         }
-        class = snapshot.class(at.super_class_id);
+        class_id = at.super_class_id;
     }
     None
 }

@@ -10,6 +10,7 @@ mod leaks;
 mod links;
 mod loaders;
 mod names;
+mod names_jdk;
 mod overview;
 mod parser;
 mod paths;

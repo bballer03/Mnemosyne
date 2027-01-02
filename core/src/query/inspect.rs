@@ -51,10 +51,57 @@ fn class_name(snapshot: &impl Snapshot, class: ClassId) -> &str {
     snapshot.class_name(class).unwrap_or("<unknown>")
 }
 
-/// As Java writes a `float` or `double`, but for the exponent's `e`.
-pub(super) fn decimal(value: impl std::fmt::Debug) -> String {
-    let text = format!("{value:?}");
-    text.replace("inf", "Infinity")
+/// A `float` or `double` as Java writes it: from a thousandth to ten million in
+/// full, otherwise with an exponent, and always with a digit after the point.
+pub(super) fn decimal<T>(value: T) -> String
+where
+    T: std::fmt::LowerExp + Into<f64> + std::str::FromStr + PartialEq + Copy,
+{
+    let wide: f64 = value.into();
+    if wide.is_nan() {
+        return "NaN".to_string();
+    }
+    if wide.is_infinite() {
+        let minus = if wide < 0.0 { "-" } else { "" };
+        return format!("{minus}Infinity");
+    }
+    let mut text = format!("{value:e}");
+    // Where one digit is enough, Java writes the nearest two if they are too.
+    if !text.contains('.') {
+        let two = format!("{value:.1e}");
+        if two.parse::<T>().is_ok_and(|read| read == value) {
+            text = two;
+        }
+    }
+    let (minus, text) = match text.strip_prefix('-') {
+        Some(text) => ("-", text),
+        None => ("", text.as_str()),
+    };
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return format!("{minus}{text}");
+    };
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // A zero that `.1e` padded counts for nothing.
+    let digits = match digits.trim_end_matches('0') {
+        "" => "0",
+        digits => digits,
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let pointed = |digits: &str, before: usize| {
+        let (whole, part) = digits.split_at(before);
+        let part = if part.is_empty() { "0" } else { part };
+        format!("{whole}.{part}")
+    };
+    let places = exponent.unsigned_abs() as usize;
+    let body = match exponent {
+        0..=6 => pointed(
+            &format!("{digits:0<width$}", width = places + 1),
+            places + 1,
+        ),
+        -3..=-1 => format!("0.{}{digits}", "0".repeat(places - 1)),
+        _ => format!("{}E{exponent}", pointed(digits, 1)),
+    };
+    format!("{minus}{body}")
 }
 
 /// A field or element: a value, or the object it references.
@@ -350,4 +397,25 @@ pub(super) fn object_info(
         rows.push(row("name", "", text(name), None));
     }
     rows
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::decimal;
+
+    #[test]
+    fn as_java() {
+        assert_eq!(decimal(0.0_f64), "0.0");
+        assert_eq!(decimal(-0.0_f64), "-0.0");
+        assert_eq!(decimal(1e-3_f64), "0.001");
+        assert_eq!(decimal(9.99e-4_f64), "9.99E-4");
+        assert_eq!(decimal(9999999.0_f64), "9999999.0");
+        assert_eq!(decimal(1e7_f64), "1.0E7");
+        assert_eq!(decimal(-1.25e-7_f64), "-1.25E-7");
+        assert_eq!(decimal(f64::from_bits(1)), "4.9E-324");
+        assert_eq!(decimal(f32::from_bits(1)), "1.4E-45");
+        assert_eq!(decimal(0.1_f32), "0.1");
+        assert_eq!(decimal(f64::MAX), "1.7976931348623157E308");
+        assert_eq!(decimal(f64::NEG_INFINITY), "-Infinity");
+    }
 }

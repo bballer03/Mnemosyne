@@ -14,7 +14,8 @@ two-heaps.hprof holds two heaps; `diff.py --heap 2` compares the second.
 leaky.hprof has a known leak. component.hprof has small components with known
 waste, for the component report. duplicates.hprof has a duplicated class that
 is a GC root. lists.hprof has each kind of list, queue and set. finalizers.hprof has
-a finalizer thread that is stuck, with objects waiting for it.
+a finalizer thread that is stuck, with objects waiting for it. names.hprof has one of
+each object MAT names by what it holds.
 """
 
 import gzip
@@ -60,7 +61,7 @@ def generate():
         paths.append(path)
     return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
             leaky(classes), component(classes),
-            duplicates(classes), lists(classes), shared_chars_dump(),
+            duplicates(classes), lists(classes), names(classes), shared_chars_dump(),
             finalizers(classes)]
 
 
@@ -85,6 +86,16 @@ def lists(classes):
     if not path.exists():
         subprocess.run(["javac", "-d", str(classes), str(HERE / "Lists.java")], check=True)
         subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "Lists", str(path)],
+                       check=True, stdout=sys.stderr)
+    return path
+
+
+def names(classes):
+    """One of each object MAT names by what it holds, beyond boxes and texts."""
+    path = OUT / "names.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Names.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "Names", str(path)],
                        check=True, stdout=sys.stderr)
     return path
 

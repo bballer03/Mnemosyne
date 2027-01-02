@@ -14,7 +14,7 @@ from leaks import address, class_of_label, mat_pages, number, table_rows
 
 # Patterns tried on every dump; those of the generated dumps where they match.
 EVERYWHERE = (r"java\..*", "java.lang.String", "java.lang.ref.Finalizer")
-GENERATED = (r"DumpSet.*", r"Leaky.*", r"TextValues.*")
+GENERATED = (r"DumpSet.*", r"Leaky.*", r"TextValues.*", r"Names.*")
 HOLDERS = ("Texts", "WideTexts", "Builders", "RawBytes", "ZeroBytes", "Chars", "FewAmongMany",
            "Softs", "Weaks", "Finalizables")
 

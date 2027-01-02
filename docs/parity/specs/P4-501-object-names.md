@@ -13,24 +13,27 @@ Labels as in P3-01. Source: `CommonNameResolver.java` and the resolvers beside i
 6. **Proof:** `diff.py` compares name as well as address in the list, path and tree sections.
 7. **Headless:** `-command="list_objects java.net.URL"` and the like.
 
-**P4-502, resolvers `names.rs` lacks** (field names are JDK's):
-- `StackTraceElement`: `Class.method() (File:line)`; class, method, file are the names of
-  `declaringClass`, `methodName`, `fileName`; without a file no bracket (`...() line`); line
-  -2 means compiled, -3 native, -1 and 0 none (no number is shown for any of them). Null
-  without class or method.
-- `InetAddress`: the name of `holder`; `Inet6Address`: of `holder6`.
-  `InetAddress$InetAddressHolder`: `host/1.2.3.4` from `hostName` and int `address`
-  (big-endian), the address alone without a host name. `Inet6Address$Inet6AddressHolder`: the
-  same from byte[] `ipaddress`, with `%scope_id` when `scope_id_set`; text form as Java's.
-- `InetSocketAddress`: name of `holder`. Holder: address name (`host/addr`; an IPv6 part in
-  `[]`), else `host/addr` from `host` and the address, then `:port`.
-- `sun.nio.ch.SocketChannelImpl`: state word (from the class's `ST_*` statics: uninitialized,
-  unconnected, pending, connected, kill pending, killed), then `local=X remoteAddress=Y`.
-- `BigInteger`: decimal from `signum` and int[] `mag`. `BigDecimal`: `intVal` name, else
-  `intCompact`; apply `scale` and `precision`, plain (not exponent) form.
+**P4-502, resolvers added** (`names_jdk.rs`; field names are the JDK's; observed on
+names.hprof):
+- `StackTraceElement`: `Class.method() (File:line)`; without a line (0, -1, -2 compiled, -3
+  native) `(File)`; without a file ` line` after `()`, or nothing.
+- `InetAddress`: by `holder`; `Inet6Address`: by `holder6`. `InetAddressHolder`:
+  `host/1.2.3.4` from `hostName` and int `address`; the address alone without a host name
+  (an empty name gives `/1.2.3.4`). `Inet6AddressHolder`: eight hex groups from `ipaddress`,
+  no `::`. MAT shows no scope id (QB14).
+- `InetSocketAddress` and its holder: the address's name (an IPv6 one in `[]`), `:port`. MAT
+  shows only `:port` for an unresolved address, not its host name (QB14).
+- `sun.nio.ch.SocketChannelImpl`: `[state ]local=X remoteAddress=Y`. The word comes from the
+  class's `ST_*` statics, and only for the older JDKs' names (uninitialized, unconnected,
+  pending, connected, kill pending, killed): JDK 17's pending and closed states have none.
+- `BigInteger`: decimal from `signum` and int[] `mag`. `BigDecimal`: `intVal`, else
+  `intCompact`, with `scale`, in plain form.
 - `DoubleAdder`: `base` plus the cells, as doubles from their bits.
-- `AccessibleObject` and subclasses not covered: modifiers words and the name of `clazz`.
-- Class loaders of Eclipse/OSGi, Jetty, Jasper, JBoss, and SWT `RGB`, OSGi `Version`: no
-  reference dump has them. Not in this row; add when a dump does.
-**Acceptance:** a new dump (a Java program that holds one of each) equal to MAT's
-`list_objects` names. BigInteger and InetAddress maths is written by us (no Java calls).
+- `float` and `double`, here and as field values: Java's form (`1.0E7`, `9.99E-4`).
+- Our limits: no name for a `BigInteger` over 4096 words or a `BigDecimal` scale beyond
+  10,000 either way (MAT has no such limit); a name over 1024 characters is cut.
+- `AccessibleObject` itself, without `clazz` and `modifiers`: no name. Class loaders of
+  Eclipse/OSGi, Jetty, Jasper, JBoss, SWT `RGB`, OSGi `Version`: no reference dump has them.
+
+**Acceptance:** names.hprof (scripts/parity/Names.java) equal to MAT's `toString` of every
+object (`diff_names` in diff.py).
