@@ -1829,6 +1829,7 @@ fn run_help() -> String {
                 FlagValue::Switch => String::new(),
                 FlagValue::Number => "=N".to_string(),
                 FlagValue::Pattern => "=TEXT".to_string(),
+                FlagValue::Text("") => " <value>".to_string(),
                 FlagValue::Text(default) => format!(" <value> (default {default})"),
             };
             help.push_str(&format!("\n      -{}{value}: {}", flag.name, flag.help));

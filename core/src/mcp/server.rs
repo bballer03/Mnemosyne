@@ -2002,6 +2002,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
                 FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
                 FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
                 FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text("") => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
                 FlagValue::Text(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
             }
         }));
