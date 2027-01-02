@@ -591,6 +591,44 @@ def mat_path_rows(text):
     return rows
 
 
+def diff_names(dump):
+    """[(address, MAT, ours)]: `list_objects` names every object as MAT's
+    `toString` does, by what it holds, and gives none where MAT gives none. A class
+    object has its class name in the `class` column."""
+    lines = lambda v: v.replace("\r\n", "\n").replace("\r", "\n")
+    select = 'oql "SELECT s.@objectAddress{} FROM INSTANCEOF java.lang.Object s{}"'
+    # MAT leaves a lone carriage return unquoted, and reading its file makes
+    # one a line feed, so records are split where the next one starts.
+    text = mat_query(dump, select.format(", toString(s)", ""))
+    parts = re.split(r"(?m)^(\d+),", text.partition("\n")[2])
+    mat = {}
+    for address, value in zip(parts[1::2], parts[2::2]):
+        value = value.removesuffix("\n").removesuffix(",")
+        if len(value) > 1 and value[0] == value[-1] == '"':
+            value = value[1:-1].replace('""', '"')
+        mat[int(address)] = lines(java_text(value))
+    our_rows(dump, ["list_objects", "java.lang.Object", "-include_subclasses",
+                    "-include_class_instance"])
+    ours, classes = {}, set()
+    for address, cls, _, _, name in LAST.rows:
+        if cls["Str"].startswith("class "):
+            classes.add(address["Id"])
+        # MAT's cell is empty for an empty name and for none, as a label is.
+        ours[address["Id"]] = "" if name == "Null" else lines(java_text(name["Str"]))
+    # MAT sign-extends a Latin-1 byte (see `diff_strings`).
+    for address, value in ours.items():
+        if mat.get(address) and value and all(c < "\u0100" for c in value):
+            mat[address] = re.sub("[\uff80-\uffff]", lambda m: chr(ord(m[0]) & 0xff), mat[address])
+    both = (mat.keys() & ours.keys()) - classes
+    if not both:
+        raise ToolError("no object to compare names of")
+    def short(v, other):  # from where the two part
+        at = next((i for i, (x, y) in enumerate(zip(v, other)) if x != y), min(len(v), len(other)))
+        return f"{len(v)} chars, from {at}: {v[at:at + 40]!r}"
+    return [(hex(a), short(mat[a], ours[a]), short(ours[a], mat[a])) for a in sorted(both) if mat[a] != ours[a]] \
+        + [(hex(a), "listed by one tool only", None) for a in sorted((mat.keys() ^ ours.keys()) - classes)]
+
+
 def our_path_rows(dump, target, options):
     """The same of `run path2gc`: the object, and the rows under every row of
     the first path. `None` if that path is too long to open."""
@@ -600,7 +638,11 @@ def our_path_rows(dump, target, options):
         run([str(BIN), "run", str(dump), *KEEP_OURS, *opened, "path2gc", f"{target:#x}", *options],
             out)
         rows = []
-        for line in out.read_text().partition("Matched:")[2].splitlines()[1:]:
+        body = out.read_text().partition("Matched:")[2].partition("\n")[2]
+        body = re.split(r"(?m)^(?:Total|Not shown):", body)[0]
+        # A name can hold line breaks, so rows are split where the next one starts.
+        for line in re.split(r"(?m)^(?=0x[0-9A-F]{8,16} \| )", body):
+            line = line.removesuffix("\n")
             if line.startswith("0x"):
                 cells = [cell.strip() for cell in line.split("|")]
                 kinds = {ROOT_SUFFIXES[k] for k in cells[-1].split(", ") if k}
@@ -1238,6 +1280,12 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
     shown_rows = len(tool) - 1
     if (complete and result["total_rows"] != shown_rows) or "\n".join(tool).splitlines() != lines:
         raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row} {expand}")
+    # The name, the last cell of a row of objects, is checked for every object
+    # by `diff_names` and is left out of the lines; `LAST.rows` has it.
+    if len(result["columns"]) > 1 and result["columns"][-1]["name"] == "name":
+        for at, cells in enumerate(result["rows"]):
+            kept = zip(result["columns"][:-1], cells)
+            tool[at] = " | ".join("null" if c == "Null" else shown(*next(iter(c.items()))) for _, c in kept)
     return "\n".join(tool[:-1]).splitlines()
 
 
@@ -2365,6 +2413,7 @@ def compare_dump(source, dump, show):
         ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
         ("immediate dominators", None if no_graph else diff_immediate_dominators(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("object names", None if no_graph else diff_names(dump)),
         ("class references", None if no_graph else diff_class_references(dump)),
         ("grouped histograms", None if no_graph else diff_grouped(dump)),
         ("minimum retained sizes", None if no_graph else diff_min_retained(dump)),

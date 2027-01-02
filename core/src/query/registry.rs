@@ -13,6 +13,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::consumers::{self, Consumers};
+use super::names;
 use super::{execute_query_statement, leaks, parse_query_statement, CellValue};
 use crate::graph::{retained_set, DominatorTree, VIRTUAL_ROOT_ID};
 use crate::hprof::{ClassId, ClassInfo, ObjectId};
@@ -1148,6 +1149,7 @@ const PATH_COLUMNS: &[Column] = &[
     column("class", ColumnKind::Text, false),
     column("shallow_size", ColumnKind::Bytes, false),
     column("retained_size", ColumnKind::Bytes, false),
+    NAME_COLUMN,
 ];
 
 const IMMEDIATE_COLUMNS: &[Column] = &[
@@ -1184,6 +1186,7 @@ const GROUPED_TREE_COLUMNS: &[Column] = &[
     column("shallow_size", ColumnKind::Bytes, true),
     column("retained_size", ColumnKind::Bytes, true),
     column("retained_share", ColumnKind::Share, false),
+    NAME_COLUMN,
 ];
 
 /// The `class` cell of the row of a class object.
@@ -1191,12 +1194,17 @@ fn class_object_name(class: &ClassInfo) -> String {
     format!("class {}", class.name.as_deref().unwrap_or(UNKNOWN))
 }
 
+/// What the object is called by what it holds; the last column of every table
+/// of objects.
+const NAME_COLUMN: Column = column("name", ColumnKind::Text, false);
+
 /// The retained sizes of any set of objects overlap, so they have no total.
 const LIST_COLUMNS: &[Column] = &[
     column("address", ColumnKind::Address, false),
     column("class", ColumnKind::Text, false),
     column("shallow_size", ColumnKind::Bytes, true),
     column("retained_size", ColumnKind::Bytes, false),
+    NAME_COLUMN,
 ];
 
 /// The rows of one level of the tree retain different objects. `retained_share`
@@ -1207,6 +1215,7 @@ const TREE_COLUMNS: &[Column] = &[
     column("shallow_size", ColumnKind::Bytes, true),
     column("retained_size", ColumnKind::Bytes, true),
     column("retained_share", ColumnKind::Share, false),
+    NAME_COLUMN,
 ];
 
 /// Objects by their number in the snapshot, ascending and without repeats.
@@ -1729,7 +1738,7 @@ impl Ordered {
     fn object_filter<'a, S: Snapshot>(
         &'a self,
         columns: &'static [Column],
-        source: &Source<'a, S>,
+        source: &'a Source<'a, S>,
     ) -> impl Fn(u32) -> bool + 'a {
         let snapshot = source.snapshot;
         // Class names are few: each is matched once.
@@ -1756,6 +1765,7 @@ impl Ordered {
                         .as_ref()
                         .is_some_and(|(names, kept)| kept[names.of(snapshot, number)]),
                     "objects" => filter.keeps(&CellValue::Int(1)),
+                    "name" => filter.keeps(&source.name_cell(number)),
                     "shallow_size" => filter.keeps(&whole(snapshot.shallow_size(number))),
                     "retained_share" => {
                         filter.keeps(&CellValue::Share(retained[number as usize], heap))
@@ -1805,6 +1815,21 @@ impl Ordered {
                     ranks[*at] = rank;
                 }
                 sort_by_key(items, |item| ranks[names.of(snapshot, number(item))]);
+            }
+            "name" => {
+                // Every name is read; [`text`] is what `sort` compares.
+                let mut named: Vec<(String, u32)> = items
+                    .iter()
+                    .take_while(|_| !stop_asked())
+                    .map(|&item| {
+                        let name = text(&source.name_cell(number(item)));
+                        (name.to_lowercase(), item)
+                    })
+                    .collect();
+                named.sort_by(|a, b| a.0.cmp(&b.0));
+                for (item, (_, sorted)) in items.iter_mut().zip(named) {
+                    *item = sorted;
+                }
             }
             "shallow_size" => sort_by_key(items, |item| down(snapshot.shallow_size(number(item)))),
             _ => {
@@ -1910,9 +1935,19 @@ impl QueryTable {
         query: &'static str,
         columns: &'static [Column],
         tree: bool,
-        body: Body,
+        mut body: Body,
         input: Option<ObjectSet>,
     ) -> Self {
+        // A row that stands for no one object, or that another query's code
+        // made, has no cell for the last columns.
+        if let Body::Made(rows) = &mut body {
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.cells.len() < columns.len())
+            {
+                row.cells.resize(columns.len(), CellValue::Null);
+            }
+        }
         Self {
             query,
             columns,
@@ -2342,7 +2377,7 @@ impl QueryTable {
             level.paths = self.paths;
             return Ok(level);
         }
-        let mut rows = match &row.of {
+        let rows = match &row.of {
             RowOf::Heading(Heading::Rows(rows)) => rows.to_vec(),
             RowOf::Heading(Heading::Elements(..)) | RowOf::Value(_) => Vec::new(),
             &RowOf::Object(parent) => {
@@ -2376,11 +2411,6 @@ impl QueryTable {
             RowOf::Loader(explorer, at) => explorer.rows_under(explorer, *at),
             &RowOf::Local(number) => threads::referenced_rows(snapshot, dominator, number),
         };
-        if self.columns == finalizers::COLUMNS {
-            // Rows that `threads` made have fewer cells.
-            rows.iter_mut()
-                .for_each(|row| row.cells.resize(self.columns.len(), CellValue::Null));
-        }
         Ok(QueryTable::new(
             self.query,
             self.columns,
@@ -3830,7 +3860,14 @@ impl<S: Snapshot> Source<'_, S> {
         if columns == GROUPED_TREE_COLUMNS {
             row.cells.insert(2, CellValue::Int(1));
         }
+        row.cells.push(self.name_cell(number));
         row
+    }
+
+    /// The `name` cell of the object with this number.
+    fn name_cell(&self, number: u32) -> CellValue {
+        let id = self.snapshot.object_ids().0[number as usize];
+        names::shown_name(self.snapshot, id).map_or(CellValue::Null, CellValue::Str)
     }
 
     /// The numbers of the objects no other object dominates, largest retained
@@ -4129,6 +4166,7 @@ impl<S: Snapshot> Rows for Source<'_, S> {
                         let mut row = self.object_row(number, ids[number as usize]);
                         let retained = found.retained(number);
                         row.cells.push(CellValue::Share(retained, found.total));
+                        row.cells.push(self.name_cell(number));
                         row
                     })
                     .collect()
@@ -4180,6 +4218,7 @@ impl<S: Snapshot> Rows for Source<'_, S> {
             .filter_map(|(id, retained)| {
                 let mut row = self.object_row(self.snapshot.number_of(id)?, id);
                 row.cells.push(CellValue::Share(retained, heap));
+                row.cells.push(self.name_cell(self.snapshot.number_of(id)?));
                 left -= retained;
                 Some(row)
             })

@@ -7,6 +7,7 @@ use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
 use crate::snapshot::Snapshot;
 
 use super::inspect::decimal;
+use super::synth::truncate_string;
 
 /// MAT reads no more of an array's start than this.
 const SHOWN: usize = 1024;
@@ -50,6 +51,11 @@ impl<S: Snapshot> Fields<'_, S> {
 fn fields<S: Snapshot>(snapshot: &S, id: ObjectId) -> Option<Fields<'_, S>> {
     let all = snapshot.fields(snapshot.object(id)?);
     Some(Fields { snapshot, all })
+}
+
+/// [`object_name`] as every table shows it: a long one is cut.
+pub(super) fn shown_name(snapshot: &impl Snapshot, id: ObjectId) -> Option<String> {
+    object_name(snapshot, id).map(truncate_string)
 }
 
 /// The name of the object at `id`, if its class is one that has names.

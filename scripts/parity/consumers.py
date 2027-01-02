@@ -72,7 +72,7 @@ def ask(d, requests):
                     for at, params in enumerate(requests))
     reply = d.subprocess.run([str(d.BIN), "serve"], capture_output=True, text=True,
                              check=True, input=lines)
-    answers = {a["id"]: a for a in map(json.loads, reply.stdout.splitlines()) if "id" in a}
+    answers = {a["id"]: a for a in map(json.loads, filter(None, reply.stdout.split("\n"))) if "id" in a}
     for at in range(len(requests)):
         if not answers.get(at, {}).get("success"):
             raise d.ToolError(f"run_top_consumers {requests[at]}: {answers.get(at)}")

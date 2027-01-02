@@ -1,30 +1,16 @@
+use super::names::shown_name;
 use super::types::CellValue;
-use crate::analysis::string_analysis::{char_array_text, extract_string_value, TEXT_CLASSES};
 use crate::snapshot::Snapshot;
 
 /// MAT's limit, in UTF-16 units, so OQL gives the same text as in MAT.
 const MAX_SYNTH_TO_STRING_UNITS: usize = 1024;
 
+/// OQL `toString`: the object's name, null if it has none.
 pub(crate) fn synth_to_string(graph: &impl Snapshot, object_id: u64) -> CellValue {
-    let Some(object) = graph.object(object_id) else {
-        return CellValue::Null;
-    };
-    let Some(class_name) = graph.class_name(object.class_id()) else {
-        return CellValue::Null;
-    };
-
-    if class_name == "char[]" || TEXT_CLASSES.contains(&class_name) {
-        return extract_string_value(graph, object_id)
-            .or_else(|| char_array_text(graph, object_id))
-            .map(truncate_string)
-            .map(CellValue::Str)
-            .unwrap_or(CellValue::Null);
-    }
-
-    CellValue::Str(format!("{class_name}@{object_id}"))
+    shown_name(graph, object_id).map_or(CellValue::Null, CellValue::Str)
 }
 
-fn truncate_string(value: String) -> String {
+pub(super) fn truncate_string(value: String) -> String {
     if value
         .encode_utf16()
         .nth(MAX_SYNTH_TO_STRING_UNITS)
@@ -183,13 +169,10 @@ mod tests {
     }
 
     #[test]
-    fn synth_to_string_for_other_class_returns_class_at_id_format() {
+    fn synth_to_string_for_a_class_without_names_returns_null() {
         let graph = make_graph();
 
-        assert_eq!(
-            synth_to_string(&graph, 20),
-            CellValue::Str("com.example.Cache@20".into())
-        );
+        assert_eq!(synth_to_string(&graph, 20), CellValue::Null);
     }
 
     #[test]

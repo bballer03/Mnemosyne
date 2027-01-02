@@ -833,7 +833,7 @@ Pseudo-attributes:
 | Field | Semantics | Example |
 |---|---|---|
 | `@retainedSize` | Real retained bytes for each matched object. | `SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1048576` |
-| `@toString` | Synthetic string rendering: real `java.lang.String` contents when available, otherwise a stable class-and-id form. | `SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE 'hello%'` |
+| `@toString` | The object's name: the text of a string, the value of a boxed number, the name of a thread or enum constant, and so on; null if its class has no names. Long names are cut. | `SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE 'hello%'` |
 | `@gcRootPath` | Shortest GC-root path rendered as `GcRoot/... -> ... -> target`, or `null` for unreachable objects. | `SELECT @gcRootPath FROM "com.example.Target" WHERE @gcRootPath CONTAINS 'ThreadLocal'` |
 
 Operators:

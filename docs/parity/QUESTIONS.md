@@ -2,6 +2,19 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB13 (2027-01-02) P4-501: how tables and OQL show names
+Choices: (a) object tables (lists, trees, paths) get a `name` column, last, so
+the columns before it keep their places in CLI and MCP; or put it beside
+`class`. Chosen: last. (b) OQL `@toString` of an object without a name was
+`class@id`; now null, as the spec says. Lists also cannot tell an empty name
+from none when compared with MAT (its cell is empty for both). (c) Field values
+in `object_info` still show a referenced object by class or text; only the
+object itself has a `name` row (last). (d) Three browser tests read CLI rows and
+workbench cells by place and fail with the new column; loop B leaves ui/ alone,
+so row P4-503 asks loop A to update them. Reason: nothing else moves, and all
+can change.
+Answer:
+
 ## QB12 (2027-01-02) P4-21, P4-22: what the installed MAT cannot say
 (a) This MAT build has no sample_objects command (it is newer than the release).
 Choices: wait for a newer MAT, or prove the sample from MAT's object lists and

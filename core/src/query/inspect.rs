@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::links::root_name;
+use super::names::shown_name;
 use super::registry::{Heading, Row, RowOf};
 use super::synth::synth_to_string;
 use super::CellValue;
@@ -344,5 +345,9 @@ pub(super) fn object_info(
         }
     };
     rows.push(row("value", "", value, None));
+    // Last, so that the rows before it keep their places.
+    if let Some(name) = shown_name(snapshot, id) {
+        rows.push(row("name", "", text(name), None));
+    }
     rows
 }
