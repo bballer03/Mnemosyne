@@ -68,7 +68,7 @@ export function DesktopOpenHeapMenuHandler({
 
         applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
         setMessage(`Opened ${result.displayName}.`);
-        navigate("/dashboard");
+        navigate("/workbench");
       } finally {
         inFlight.current = false;
       }

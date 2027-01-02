@@ -496,6 +496,9 @@ export function Workbench() {
         <Link to="/assistant" className="wb-button">
           Ask AI
         </Link>
+        <Link to="/" className="wb-muted">
+          Open or close
+        </Link>
         <Link to="/dashboard" className="wb-muted">
           Old views
         </Link>

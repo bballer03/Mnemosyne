@@ -58,8 +58,8 @@ function panelStyle() {
 // M14 Slice 14.D landing-page-restructure decision (design doc §5's "Files
 // owned" note leaves this to implementation): this page keeps ALL of its
 // existing markup, copy, and post-load behavior completely unchanged --
-// including the auto-navigate-to-`/dashboard` effect below
-// (`NavigateToDashboardOnSuccess`), which several regression tests in
+// including the auto-navigate effect below
+// (`NavigateOnSuccess`), which several regression tests in
 // `ArtifactLoaderPage.test.tsx` assert on directly (e.g. the "mnemosyne
 // triage dashboard" heading appearing after upload). Rather than replacing
 // this page's content with the guided landing (design doc §5's diagram
@@ -87,7 +87,7 @@ function panelStyle() {
 // satisfies this slice's concrete requirement -- every power route
 // reachable from the landing page without any workflow step first -- while
 // touching zero other routes. Guarded by `isInRouterContext` exactly like
-// `NavigateToDashboardOnSuccess` below, since `<NavLink>` requires a
+// `NavigateOnSuccess` below, since `<NavLink>` requires a
 // `<Router>` ancestor and this page is rendered without one in several of
 // its own existing tests.
 export function ArtifactLoaderPage() {
@@ -112,7 +112,8 @@ export function ArtifactLoaderPage() {
     "[00:00:01] waiting for analysis json selection",
   ]);
   const latestRequestId = useRef(0);
-  const [shouldNavigateToDashboard, setShouldNavigateToDashboard] = useState(false);
+  // Where a new load goes: a heap to the workbench, a JSON artifact to the dashboard.
+  const [destination, setDestination] = useState<"/workbench" | "/dashboard">();
   const isInRouterContext = useInRouterContext();
 
   useEffect(() => {
@@ -166,7 +167,7 @@ export function ArtifactLoaderPage() {
 
         const loadedAt = new Date();
         applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-        setShouldNavigateToDashboard(true);
+        setDestination("/workbench");
         setDesktopHeapMessage(
           `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
         );
@@ -204,7 +205,7 @@ export function ArtifactLoaderPage() {
 
       setArtifact(file.name, parsed);
       resetDashboardState();
-      setShouldNavigateToDashboard(true);
+      setDestination("/dashboard");
       addRecentLoad({
         fileName: file.name,
         sizeLabel: formatBytes(file.size),
@@ -263,7 +264,7 @@ export function ArtifactLoaderPage() {
 
     const loadedAt = new Date();
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-    setShouldNavigateToDashboard(true);
+    setDestination("/workbench");
     setDesktopHeapMessage(
       `Analyzed ${result.displayName}: ${describeObjectCount(result.artifact.summary.totalObjects)} in artifact view.`,
     );
@@ -294,7 +295,7 @@ export function ArtifactLoaderPage() {
 
     const loadedAt = new Date();
     applyOpenedHeap(result.displayName, result.artifact, result.sourceId);
-    setShouldNavigateToDashboard(true);
+    setDestination("/workbench");
     setDesktopHeapMessage(`Reopened ${result.displayName}.`);
     setStatusLines((current) => [
       `[${formatTimestamp(loadedAt)}] recent heap analysis ready: ${result.displayName}`,
@@ -604,30 +605,24 @@ export function ArtifactLoaderPage() {
       <GuidedLanding heapPath={artifact?.summary.heapPath} />
 
       {isInRouterContext ? (
-        <NavigateToDashboardOnSuccess active={shouldNavigateToDashboard} onNavigated={() => setShouldNavigateToDashboard(false)} />
+        <NavigateOnSuccess to={destination} onNavigated={() => setDestination(undefined)} />
       ) : null}
       </main>
     </>
   );
 }
 
-function NavigateToDashboardOnSuccess({
-  active,
-  onNavigated,
-}: {
-  active: boolean;
-  onNavigated: () => void;
-}) {
+function NavigateOnSuccess({ to, onNavigated }: { to: string | undefined; onNavigated: () => void }) {
   const navigate = useNavigate();
 
   useEffect(() => {
-    if (!active) {
+    if (!to) {
       return;
     }
 
-    navigate("/dashboard");
+    navigate(to);
     onNavigated();
-  }, [active, navigate, onNavigated]);
+  }, [to, navigate, onNavigated]);
 
   return null;
 }

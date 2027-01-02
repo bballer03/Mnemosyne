@@ -76,6 +76,18 @@ function status(url: URL, path: string, headers: Record<string, string>): Promis
   });
 }
 
+/** An opened heap lands in the workbench. */
+async function opened(page: Page, timeout = 60_000) {
+  await page.waitForURL("**/workbench", { timeout });
+}
+
+/** The pages not yet replaced are a link away from the workbench. */
+async function openOldViews(page: Page, timeout?: number) {
+  await opened(page, timeout);
+  await page.getByRole("link", { name: "Old views" }).click();
+  await page.waitForURL("**/dashboard**");
+}
+
 /** The commands the page has sent, without those the inspector makes for itself. */
 function watchCommands(page: Page): () => string[] {
   const sent: { command: string; body: string }[] = [];
@@ -168,7 +180,7 @@ test("the local server serves the UI on a real dump, to its token only", async (
 
     // The dump opens by itself and the dashboard counts its objects.
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
     if (SCREENSHOT) {
       await page.screenshot({ path: resolve(SCREENSHOT), fullPage: true });
@@ -179,11 +191,13 @@ test("the local server serves the UI on a real dump, to its token only", async (
     await page.getByRole("button", { name: /^Inspect object 0x/ }).first().waitFor();
 
     // Going to Home does not open the dump again: the loaded heap stays.
-    const opened = () => commands.filter((command) => command === "run_desktop_analysis").length;
-    await page.getByRole("link", { name: "Home", exact: true }).first().click();
+    const analyses = () => commands.filter((command) => command === "run_desktop_analysis").length;
+    await page.getByRole("link", { name: "Dashboard", exact: true }).first().waitFor();
+    await page.goBack();
+    await page.getByRole("link", { name: "Open or close" }).click();
     await page.getByRole("button", { name: "Open another" }).waitFor();
     await page.waitForTimeout(2_000);
-    expect(opened()).toBe(1);
+    expect(analyses()).toBe(1);
     expect(new URL(page.url()).pathname).toBe("/");
     if (process.env.HOME_SCREENSHOT) {
       await page.screenshot({ path: resolve(process.env.HOME_SCREENSHOT), fullPage: true });
@@ -192,7 +206,7 @@ test("the local server serves the UI on a real dump, to its token only", async (
     // A reload has lost the heap, so it opens the dump again.
     // The token outlives the router dropping it from the address.
     await page.goto(url.origin);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
     expect(commands.filter((command) => command === "run_desktop_analysis")).toHaveLength(2);
     expect(errors).toEqual([]);
@@ -290,7 +304,7 @@ test("opening a large dump shows its progress and is cancelled from the UI", asy
 
     // The next open starts again and finishes.
     await page.getByRole("button", { name: "Open heap dump" }).click();
-    await page.waitForURL("**/dashboard**", { timeout: 120_000 });
+    await openOldViews(page, 120_000);
     await page.getByText(BIG_OBJECTS).first().waitFor({ timeout: 30_000 });
 
     // A cancelled "Open another" says that the old heap is gone.
@@ -328,7 +342,7 @@ test("a failed \"Open another\" says that no heap is open", async () => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
 
     writeFileSync(dump, "not a heap dump");
@@ -344,7 +358,7 @@ test("a failed \"Open another\" says that no heap is open", async () => {
     // A good dump opens again.
     copyFileSync(resolve(DUMP), dump);
     await page.getByRole("button", { name: "Open heap dump" }).click();
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
     expect(errors).toEqual([]);
   } finally {
@@ -376,7 +390,7 @@ test("a failed analyzer enrichment says that no heap is open", async () => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
 
     writeFileSync(dump, "not a heap dump");
@@ -394,7 +408,7 @@ test("a failed analyzer enrichment says that no heap is open", async () => {
     // A good dump opens again.
     copyFileSync(resolve(DUMP), dump);
     await page.getByRole("button", { name: "Open heap dump" }).click();
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
     expect(errors).toEqual([]);
   } finally {
@@ -422,7 +436,7 @@ test("the object inspector lists the first referrers of a much referenced object
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
 
     // A reload would drop the open heap, so the router is moved in place.
@@ -461,7 +475,7 @@ test("the query console shows the first 1000 rows of a large result and counts t
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
 
     // A reload would drop the open heap, so the router is moved in place.
@@ -545,7 +559,7 @@ test("registry queries run through the local server with the rows of the CLI", a
     const token = url.searchParams.get("token")!;
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
+    await openOldViews(page);
     await page.getByText(OBJECTS).first().waitFor({ timeout: 30_000 });
 
     // No screen calls these yet, so the page does, as its transport would.
@@ -639,8 +653,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
 
     // The top bar and the first histogram row.
@@ -732,8 +745,7 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(new TextDecoder().decode(first.value).trim());
-      await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-      await page.getByRole("link", { name: "New workbench" }).click();
+      await opened(page);
     await openHistogram(page);
       await page.locator("tbody tr[aria-selected]").first().waitFor({ timeout: 60_000 });
       await work(page);
@@ -906,8 +918,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1014,8 +1025,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1103,8 +1113,7 @@ test("the palette and the argument dialog run any query of the registry", async 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1228,9 +1237,7 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    // No mouse from here on.
-    await page.getByRole("link", { name: "New workbench" }).press("Enter");
+    await opened(page);
     // The links can be pressed once the overview has loaded.
     await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor({ timeout: 60_000 });
     await page.getByRole("button", { name: "Open histogram" }).press("Enter");
@@ -1393,8 +1400,7 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
 
     const active = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     const bars = page.getByRole("table", { name: "Biggest objects by retained size" });
@@ -1488,8 +1494,7 @@ test("the histogram groups its classes, filters them and shows each row's share 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -1634,8 +1639,7 @@ test("the histogram works out retained sizes on request, as an estimate or exact
       await route.fulfill({ response, body });
     });
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -1768,8 +1772,7 @@ test("an object list opens to what its objects reference and what references the
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (REFERENCES_SCREENSHOT) await page.screenshot({ path: resolve(REFERENCES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -1895,8 +1898,7 @@ test("objects are shown by class, by what they reference and by what references 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (CLASSES_SCREENSHOT) await page.screenshot({ path: resolve(CLASSES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -1983,8 +1985,7 @@ test("the inspector says what the selected object is, and its references take th
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (INSPECTOR_SCREENSHOT) await page.screenshot({ path: resolve(INSPECTOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -2142,8 +2143,7 @@ test("the dominator tree shows what keeps objects alive, as objects or grouped",
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await page.getByRole("button", { name: "Open dominator tree" }).click({ timeout: 60_000 });
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2278,8 +2278,7 @@ test("selected objects open in the dominator tree, as objects or grouped", async
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2344,8 +2343,7 @@ test("immediate dominators count what directly keeps a set, and each row gives b
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -2433,8 +2431,7 @@ test("paths to GC roots open from a row, and one more is found on request", asyn
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2519,8 +2516,7 @@ test("paths to GC roots leave out the references that are chosen, and are search
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2597,8 +2593,7 @@ test("the shortest paths of a set are merged, shown three ways, and give the obj
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     await openHistogram(page);
     const data = page.locator("tbody tr[aria-selected]");
     const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
@@ -2692,8 +2687,7 @@ test("the retained set of selected objects, plain and with references left out",
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await page.waitForURL("**/dashboard**", { timeout: 60_000 });
-    await page.getByRole("link", { name: "New workbench" }).click();
+    await opened(page);
     const status = page.getByRole("contentinfo");
     const data = page.locator("tbody tr[aria-selected]:visible");
     const rowsOf = (count: number) => `${count.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} rows`;
