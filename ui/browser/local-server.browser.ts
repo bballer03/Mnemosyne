@@ -931,7 +931,8 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     await row("java.lang.String").click({ button: "right" });
-    await page.getByRole("banner").click();
+    // Near its left end: a menu of every query covers the middle of the header.
+    await page.getByRole("banner").click({ position: { x: 20, y: 20 } });
     await menu.waitFor({ state: "hidden" });
 
     // P2-03 acceptance: the String row's objects.
@@ -2496,6 +2497,26 @@ test("paths to GC roots open from a row, and one more is found on request", asyn
     await page.keyboard.press("Escape");
     await page.emulateMedia({ colorScheme: "light" });
     if (PATHS_SCREENSHOT) await page.screenshot({ path: resolve(PATHS_SCREENSHOT.replace(/\.png$/, "-light.png")) });
+
+    // Gate 13: a filter applied by leaving its box for the button replaces the
+    // tab while the search runs. The answer still arrives, and the new paths
+    // are not filtered, so the box is empty again.
+    const filter = page.locator("thead input").first();
+    await filter.fill("a");
+    await bar.getByRole("button", { name: "Find next path" }).click();
+    await bar.getByText(/^3 paths found · /).waitFor({ timeout: 30_000 });
+    await page.locator(".wb-running").waitFor({ state: "detached" });
+    expect(await filter.inputValue()).toBe("");
+    // The same with the tab closed while it runs, and opened again from the history.
+    await filter.fill("a");
+    await bar.getByRole("button", { name: "Find next path" }).click();
+    await page.getByRole("button", { name: /^Close Paths to GC roots/ }).click();
+    await page.getByRole("button", { name: "Back" }).waitFor();
+    expect(await page.locator(".wb-running").count()).toBe(0);
+    await page.getByRole("button", { name: "History" }).click();
+    await page.getByRole("menu", { name: "History" }).getByRole("menuitem", { name: /^Paths to GC roots/ }).click();
+    await bar.getByRole("button", { name: "Find next path" }).click();
+    await bar.getByText(/^4 paths found · /).waitFor({ timeout: 30_000 });
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
@@ -3079,3 +3100,55 @@ test("a file of several heaps says which one is open, and another is chosen", as
     server?.kill();
   }
 }, 180_000);
+
+test("a long sort is said in the footer and is cancelled there", async () => {
+  const { SORT_SCREENSHOT } = process.env;
+  if (!BIG || !MNEMOSYNE_WEB) throw new Error("set BIG and MNEMOSYNE_WEB");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(BIG), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await inWorkbench(page, 120_000);
+    await openHistogram(page);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    // Every instance of the class with the most of them.
+    await page.getByRole("button", { name: /^Objects/ }).click();
+    await page.locator('th[aria-sort="descending"][data-column="objects"]').waitFor({ timeout: 30_000 });
+    await rows.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^List objects: outgoing/ }).click();
+    const running = page.locator(".wb-running");
+    await page.getByRole("tab", { name: /^List objects/, selected: true }).waitFor();
+    await running.waitFor({ state: "detached", timeout: 60_000 });
+    await rows.first().waitFor({ timeout: 60_000 });
+    const before = await rows.first().innerText();
+
+    const header = page.locator('th[data-column="class"] .wb-head > button');
+    await header.click();
+    await running.getByText("Sorting").waitFor();
+    if (SORT_SCREENSHOT) await page.screenshot({ path: resolve(SORT_SCREENSHOT) });
+    const clicked = performance.now();
+    await running.getByRole("button", { name: "Cancel" }).click();
+    await running.waitFor({ state: "detached" });
+    expect(performance.now() - clicked).toBeLessThan(1500);
+    // The rows stay as they were, and nothing says they are sorted.
+    expect(await rows.first().innerText()).toBe(before);
+    expect(await page.locator('th[data-column="class"]').getAttribute("aria-sort")).toBeNull();
+    // The host is free again: the same sort, let run to its end.
+    await header.click();
+    await page.locator('th[data-column="class"][aria-sort]').waitFor({ timeout: 60_000 });
+    await running.waitFor({ state: "detached" });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 240_000);

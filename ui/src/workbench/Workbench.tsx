@@ -88,7 +88,9 @@ function selectedRows(tab: Tab | undefined) {
 }
 
 async function cancelRunning() {
-  useWorkbenchStore.getState().stopCalculating();
+  const workbench = useWorkbenchStore.getState();
+  if (!isBusy(workbench)) workbench.cancelArranging();
+  workbench.stopCalculating();
   const store = useInvestigationStore.getState();
   const active = store.activeOperation;
   if (!active || !store.requestOperationCancellation(active)) return;
@@ -104,7 +106,18 @@ function RunningStatus() {
   const operation = useInvestigationStore((state) => state.activeOperation);
   const tab = useWorkbenchStore((state) => runningTab(state.tabs));
   const calculating = useWorkbenchStore((state) => state.calculating);
-  if (!tab && !calculating) return null;
+  const arranging = useWorkbenchStore((state) => Object.values(state.arranging)[0]);
+  if (!tab && !calculating) {
+    if (!arranging) return null;
+    return (
+      <span className="wb-running">
+        {arranging.label}
+        <button type="button" onClick={() => useWorkbenchStore.getState().cancelArranging()}>
+          Cancel
+        </button>
+      </span>
+    );
+  }
 
   const percent =
     operation && !operation.indeterminate && operation.total

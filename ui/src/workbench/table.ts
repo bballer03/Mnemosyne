@@ -48,6 +48,8 @@ export type Table = Arrange & {
   listed: Record<string, number>;
   filterError?: { column: string; message: string };
   loadError?: string;
+  /** How often a sort or filter of it was cancelled: its filter boxes start anew. */
+  cancelled?: number;
 };
 
 export type Selected = { key: string; path: number[]; cells: QueryCell[]; atLeast?: boolean; subject?: string };

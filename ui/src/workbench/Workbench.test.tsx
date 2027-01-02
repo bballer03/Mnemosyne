@@ -287,6 +287,26 @@ describe("Workbench", () => {
     expect(view.queryByRole("tab", { name: "Histogram" })).toBeNull();
   });
 
+  it("stops a sort that is not answered yet, and drops its late answer", async () => {
+    const { runs, answer, asked } = fakeHost();
+    const view = await show();
+    await waitFor(() => expect(runs).toHaveLength(1));
+    runs[0].resolve(page);
+    await view.findByTitle("a.B");
+    let late: (rows: QueryPage) => void = () => {};
+    answer.rows = () => new Promise<QueryPage>((resolve) => (late = resolve)) as never;
+    const id = useWorkbenchStore.getState().activeId;
+    const sort = { column: "class", descending: false };
+    void useWorkbenchStore.getState().arrange(id, { sort, filters: {} }, "class");
+    void useWorkbenchStore.getState().arrange(id, { sort, filters: {} }, "class");
+    expect(asked).toHaveLength(1);
+    fireEvent.click(await view.findByRole("button", { name: "Cancel" }));
+    expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+    late({ ...page, rows: [] });
+    await Promise.resolve();
+    expect(view.getByTitle("a.B")).toBeInTheDocument();
+  });
+
   it("keeps a closed result for the history, unless it has more than a million rows", async () => {
     const { runs, closed } = fakeHost();
     const view = await show();

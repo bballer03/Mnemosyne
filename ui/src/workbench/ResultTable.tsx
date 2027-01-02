@@ -236,6 +236,8 @@ function FilterBox({ tab, column }: { tab: Tab; column: QueryColumn }) {
   return (
     <>
       <input
+        // A new result, or a cancelled filter, starts from what the rows show.
+        key={`${table.resultId} ${table.cancelled ?? 0}`}
         aria-label={`Filter ${columnLabel(column)}`}
         aria-invalid={error ? true : undefined}
         placeholder="filter"

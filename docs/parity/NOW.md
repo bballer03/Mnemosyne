@@ -1,24 +1,28 @@
 STATE: RUN
-NEXT: BUILD phase=2 HARD
+NEXT: BUILD phase=2
 
 # Now
 
 **Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** P2-17 with P2-18, P2-23, P2-05 (the fixes below)
+**Next three rows:** P2-23, P2-05, P2-02 (the fixes below)
 **Blocked:** none
 **Waiting for:** nothing
 
 ## Fixes from gate 13 (do these first, in this order; details in the ledger notes)
-1. P2-17, P2-18: a paths tab sticks on "Running…" and locks every query.
-2. P2-23: Ctrl C of a long range has the wrong row order; list rows lose their
+1. P2-23: Ctrl C of a long range has the wrong row order; list rows lose their
    field names, root kinds and values.
-3. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
-4. P2-02: the footer counts one object twice.
-5. P2-03: two submenus stay open.
-6. P2-31 (new): name threads and the like as MAT does.
-7. Small, with fix 1: a sort or filter has no Cancel in the UI (P2-25 note).
-8. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+2. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
+3. P2-02: the footer counts one object twice.
+4. P2-03: two submenus stay open.
+5. P2-31 (new): name threads and the like as MAT does.
+6. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## Gate 13 fix 1 done (paths tab stuck; Cancel for sort and filter)
+- store.ts: a tab that runs again carries `asking`; `arranging` holds pending
+  sorts and filters, outside `isBusy` so that a click is not lost to it.
+- Checks: target/fix13/browser.sh (`.` under heavy.lock, MERGE_CLASS=java.lang.String
+  exported): 31 of 31. UI suite and lint pass. No Rust or engine change.
 
 ## Gate 13 (first gate of phase 2, on 262e14d, clean build, empty cache, kept MAT answers): NO-GO
 - Verified 24 of 30 rows; sent back P2-02, P2-03, P2-05, P2-17, P2-18, P2-23;

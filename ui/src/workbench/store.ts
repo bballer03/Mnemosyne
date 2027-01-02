@@ -1,7 +1,8 @@
 import { create } from "zustand";
 
 import { useInvestigationStore } from "../features/investigation/investigation-store";
-import { isOperationCancelledError } from "../host/operation-protocol";
+import { createOperationId, isOperationCancelledError } from "../host/operation-protocol";
+import { cancelOperation } from "../host/tauri-bridge";
 import { sentenceCase } from "./format";
 import { firstRun, MERGED, openPaths, PATHS, pathsTitle, withArguments, withPaths } from "./paths";
 import { queryBridge, type QueryCell, type RetainedRow, type SelectedRows, type Heaps } from "./query-client";
@@ -34,7 +35,16 @@ export type Tab = {
   other?: { table: Table; selected: Selected[] };
   /** Whether `table` of such a tab is the incoming one. */
   incoming?: boolean;
+  /**
+   * Set while a tab that has a result runs again, to the number of that run. A
+   * filter or a selection makes a new object of the tab, so the answer finds it
+   * by this.
+   */
+  asking?: number;
 };
+
+/** A sort or filter the host has not answered yet. */
+export type Arranging = { operationId: string; asked: string; label: "Sorting" | "Filtering" };
 
 /** The rows a query runs on, and a few words that name them. */
 export type From = SelectedRows & { subject: string };
@@ -91,6 +101,10 @@ type WorkbenchState = {
   exact: boolean;
   /** The retained sizes being worked out now: rows done, of how many. */
   calculating?: { done: number; of: number; stopped?: boolean };
+  /** By result id. It does not make the workbench busy: a click must not be lost to it. */
+  arranging: Record<string, Arranging>;
+  /** Stop every sort and filter that is being worked out, and keep the rows as they are. */
+  cancelArranging: () => void;
   /** Column widths the user set, by column name. */
   widths: Record<string, number>;
   reset: (heap: unknown) => void;
@@ -164,8 +178,10 @@ function outcome(error: unknown): Pick<Tab, "status" | "error"> {
   return cancelled ? { status: "cancelled" } : { status: "failed", error: message(error) };
 }
 
-/** Only the last sort or filter asked of a result counts. */
-const asked = new Map<string, number>();
+function cancel(operationId: string) {
+  // One that has ended meanwhile is not there to cancel.
+  void cancelOperation(operationId).catch(() => undefined);
+}
 
 let runs = 0;
 
@@ -211,6 +227,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     closed: {},
     visits: [OVERVIEW],
     at: 0,
+    arranging: {},
   });
 
   /**
@@ -229,8 +246,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     const kept = run.command.flatMap((word, at) => (word === "-excludes" ? [word, run.command[at + 1]!] : []));
     const words = [PATHS, address, ...(excludes ?? kept)];
     const command = withPaths(words, excludes ? 1 : table.paths.count + 1);
-    const tab: Tab = { ...before, status: "running" };
-    const put = (next: Tab) => set({ tabs: get().tabs.map((other) => (other === tab ? next : other)) });
+    const turn = (runs += 1);
+    const tab: Tab = { ...before, status: "running", asking: turn };
+    /** The tab as it is now, unless it was closed or the heap replaced. */
+    const now = () => (get().heap === heap ? get().tabs.find((other) => other.asking === turn) : undefined);
+    const put = (next: Tab) =>
+      set({
+        tabs: get().tabs.map((other) =>
+          other.asking === turn ? { ...next, status: "done", asking: undefined } : other,
+        ),
+      });
     set({ tabs: tabs.map((other) => (other === before ? tab : other)) });
     let resultId: string | undefined;
     try {
@@ -238,12 +263,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       resultId = page.resultId;
       // Under other exclusions these are other paths, so nothing stays shut.
       const paths = await openPaths(bridge, newTable(page), excludes ? undefined : table);
-      if (get().heap !== heap || !get().tabs.includes(tab)) {
+      const shown = now();
+      if (!shown) {
         release(resultId);
         return;
       }
       release(table.resultId);
-      const done = { ...before, table: paths.table, selected: paths.selected ? [paths.selected] : before.selected };
+      const done = { ...shown, table: paths.table, selected: paths.selected ? [paths.selected] : shown.selected };
       if (!excludes) {
         put(done);
         return;
@@ -268,8 +294,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       if (resultId) release(resultId);
       // The paths found already stay; a failure is said beside them.
       const ended = outcome(error);
+      const shown = now();
       // A failed change of exclusions is the dialog's to say.
-      put(ended.error && !excludes ? { ...before, table: { ...table, loadError: ended.error } } : before);
+      if (shown) put(ended.error && !excludes ? { ...shown, table: { ...shown.table!, loadError: ended.error } } : shown);
       return ended.error;
     }
   };
@@ -501,10 +528,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const { table } = tab;
       const keep = table !== undefined && table.allRows <= KEEP_ROWS;
       const rest = tabs.filter((tab) => tab.id !== id);
+      // A tab closed while it runs again keeps the result it had, and drops the answer.
+      const stays: Tab = tab.asking === undefined ? tab : { ...tab, status: "done", asking: undefined };
       set({
         tabs: rest,
         activeId: activeId === id ? (rest[at]?.id ?? rest[at - 1]?.id ?? OVERVIEW) : activeId,
-        closed: keep ? { ...closed, [id]: tab } : closed,
+        closed: keep ? { ...closed, [id]: stays } : closed,
       });
       if (table && !keep) {
         release(table.resultId);
@@ -524,16 +553,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const table = get().tabs.find((tab) => tab.id === id)?.table;
       const bridge = queryBridge();
       if (!table || !bridge) return;
-      const turn = (asked.get(table.resultId) ?? 0) + 1;
-      asked.set(table.resultId, turn);
-      const last = () => asked.get(table.resultId) === turn;
+      const { resultId } = table;
+      const asked = JSON.stringify(arrange);
+      const before = get().arranging[resultId];
+      // Enter in a filter box and then leaving it ask for the same rows twice.
+      if (before?.asked === asked) return;
+      // Only the last sort or filter asked of a result counts.
+      if (before) cancel(before.operationId);
+      const operationId = createOperationId();
+      const label = JSON.stringify(arrange.filters) === JSON.stringify(table.filters) ? "Sorting" : "Filtering";
+      set({ arranging: { ...get().arranging, [resultId]: { operationId, asked, label } } });
+      const last = () => get().arranging[resultId]?.operationId === operationId;
+      const answered = () => {
+        const { [resultId]: _, ...rest } = get().arranging;
+        set({ arranging: rest });
+      };
       try {
-        const page = await bridge.getQueryRows(rowsInput(table, arrange, [], 0, CHUNK));
-        if (last()) get().changeTable(table.resultId, (now) => rearranged(now, arrange, page));
+        const page = await bridge.getQueryRows(rowsInput(table, arrange, [], 0, CHUNK), operationId);
+        if (!last()) return;
+        answered();
+        get().changeTable(resultId, (now) => rearranged(now, arrange, page));
       } catch (error) {
         if (!last()) return;
+        answered();
         const filterError = { column, message: message(error) };
-        get().changeTable(table.resultId, (now) => ({ ...now, filterError }));
+        get().changeTable(resultId, (now) => ({ ...now, filterError }));
+      }
+    },
+    cancelArranging: () => {
+      const { arranging, changeTable } = get();
+      set({ arranging: {} });
+      for (const [resultId, { operationId }] of Object.entries(arranging)) {
+        cancel(operationId);
+        // The filter boxes go back to what the rows shown were filtered by.
+        changeTable(resultId, (now) => ({ ...now, cancelled: (now.cancelled ?? 0) + 1 }));
       }
     },
     resize: (column, width) => set({ widths: { ...get().widths, [column]: Math.max(48, width) } }),

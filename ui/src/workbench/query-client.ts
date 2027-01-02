@@ -86,7 +86,8 @@ export type QueryBridge = {
   listQueries: () => Promise<QueryInfo[]>;
   /** `from`: rows whose objects the query takes. */
   runQuery: (command: string[], from?: SelectedRows) => Promise<QueryPage>;
-  getQueryRows: (input: RowsInput) => Promise<QueryPage>;
+  /** `operationId`: what to cancel it by. */
+  getQueryRows: (input: RowsInput, operationId?: string) => Promise<QueryPage>;
   /** `object_info` of the object at `address`, beside any running query. */
   inspect: (address: string) => Promise<QueryPage>;
   /** `precise`: measure each retained set, else a quick lower bound. */

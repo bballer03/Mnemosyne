@@ -266,9 +266,9 @@ export async function injectHostBridges(): Promise<boolean> {
 
   // Not through `invokeOperation`: such a call must not take the place of the
   // running query, whose progress is shown and which Cancel stops.
-  async function beside(command: string, input: object): Promise<QueryPage> {
+  async function beside(command: string, input: object, operationId = createOperationId()): Promise<QueryPage> {
     const { workspaceId, revision } = useInvestigationStore.getState();
-    const context = { workspaceId, revision, operationId: createOperationId() };
+    const context = { workspaceId, revision, operationId };
     const result = await call<unknown>(command, { input: { ...input, context } });
     if (!isOperationEnvelope<QueryPage>(result)) {
       throw new Error("Operation host returned a response without an operation envelope.");
@@ -280,7 +280,7 @@ export async function injectHostBridges(): Promise<boolean> {
     listQueries: () => call("list_queries"),
     runQuery: (command, from) =>
       invokeOperation("query", (context) => call("run_query", { input: { command, from, context } })),
-    getQueryRows: (input) => beside("get_query_rows", input),
+    getQueryRows: (input, operationId) => beside("get_query_rows", input, operationId),
     inspect: (address) => beside("run_query", { command: ["object_info", address] }),
     calculateRetained: (resultId, rows, precise) =>
       invokeOperation("query", (context) =>
