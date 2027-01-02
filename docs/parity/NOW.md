@@ -5,13 +5,20 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** P2-31 (the fix below), P1-41, P1-42
+**Next three rows:** P1-41, P1-42, P1-44 (before the next gate)
 **Blocked:** none
 **Waiting for:** nothing
 
 ## Fixes from gate 13 (do these first; details in the ledger notes)
-1. P2-31 (new): name threads and the like as MAT does.
-2. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+1. Build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## Gate 13 fix 6 done (P2-31 object names)
+- `QueryTable::object_name` names the object in a row's `address` cell, for every
+  such table. Loop B's P4-501 overlaps: after the join it should build on this
+  (`label_name` in names.rs), not add a second way.
+- Checks: target/p2-31/full.sh (28 dumps with the new names.hprof, both modes,
+  all 32 browser tests, Rust 957, session-ops, pytests 15, UI). Clippy, fmt pass.
+- diff.py now strips the `object_name` column before its other checks read `run`.
 
 ## Gate 13 fixes 3 to 5 done (P2-05 palette classes, P2-02 footer, P2-03 submenus)
 - The palette asks its own histogram beside the running query (bridge
@@ -65,6 +72,11 @@ may be a lost click in P2-17, not only the test.
   time it again at the next gate.
 
 ## For phases 3 and 4 (seen at gate 13, rows not touched)
+- Seen at P2-31, on gate dumps that the P4 runs do not use: `hash entries` differs
+  on gate4 (an all-zero byte[] value is '' where MAT writes class @ address);
+  `constant primitive arrays` on gate11 (the second reader cannot read gzip); with
+  --keep-unreachable, "list and set values" gets one MAT report query unanswered
+  on the three hprofagent dumps, which ends those dumps' comparison early.
 - `cargo +1.101 clippy` fails: core/src/query/collections.rs:637
   `chunks_exact_to_as_chunks` (from P4-11). CI uses stable, so CI will fail too.
 - diff.py --keep-unreachable differs on gate4, gate4-longchain, gate10 and
