@@ -7,6 +7,8 @@ import json
 import re
 import subprocess
 
+import leaks
+
 # What gives an object list.
 OBJECTS = [
     "SELECT * FROM java.util.ArrayList s WHERE s.size > 100 or s.size = 4 and s.size = 0",
@@ -15,7 +17,7 @@ OBJECTS = [
     "SELECT * FROM java.util.ArrayList s WHERE s.nofield = null",
     "SELECT * FROM java.util.ArrayList s WHERE s.elementData != null and s.size >= 10L",
     "SELECT * FROM char[] s WHERE s.@length = 3 and s[0] = 'j'",
-    'SELECT * FROM java.lang.String s WHERE toString(s) NOT LIKE ".*z.*" and s.value.@length < 3',
+    'SELECT * FROM java.lang.String s WHERE toString(s) NOT LIKE ".*z.*" and s.value != null and s.value.@length < 3',
     "SELECT * FROM INSTANCEOF java.lang.ClassLoader c WHERE c implements org.eclipse.mat.snapshot.model.IClassLoader",
     "SELECT * FROM INSTANCEOF java.util.AbstractCollection c WHERE c implements org.eclipse.mat.snapshot.model.IInstance",
     "SELECT * FROM java.util.ArrayList UNION (SELECT * FROM java.util.ArrayList) UNION (SELECT * FROM java.util.LinkedList)",
@@ -30,7 +32,7 @@ OBJECTS = [
 # What gives a table.
 TABLES = [
     "SELECT s, s.value.@length, s.@retainedHeapSize FROM java.lang.String s"
-    " WHERE s.value.@length > 100 AND (s.@usedHeapSize = 24 OR s.hash != 0)",
+    " WHERE s.value != null AND s.value.@length > 100 AND (s.@usedHeapSize = 24 OR s.hash != 0)",
     'SELECT toString(s) AS text, classof(s), toHex(s.@objectAddress) FROM java.lang.String s'
     ' WHERE toString(s) LIKE "java\\\\..*"',
     "SELECT toHex(s.@objectAddress), s.size, s.elementData.@length FROM java.util.ArrayList s",
@@ -61,7 +63,8 @@ def mat_cell(text):
         ids = re.findall(r"id=0x([0-9a-f]+)", text)
         if ids:
             return tuple(int(i, 16) for i in ids)
-        return tuple(mat_cell(item) for item in text[1:-1].split(", ") if item)
+        # MAT leaves a null element out of a list it writes; ours writes it.
+        return tuple(mat_cell(item) for item in text[1:-1].split(", ") if item not in ("", "null"))
     object_ = re.match(r"[\w.$\[\]]+ \[id=0x([0-9a-f]+)", text)
     if object_:
         return int(object_.group(1), 16)
@@ -84,6 +87,25 @@ def our_cell(cell):
     if kind == "Bool":
         return "true" if value else "false"
     return value
+
+
+def ask(diff, dump, query):
+    """MAT's CSV, "" for no rows. None where MAT itself fails at an array element
+    the dump does not hold. It writes no table for an error either, so any other
+    error stops the check."""
+    try:
+        page = diff.mat_query(dump, command(query))
+        if page:
+            return page
+        text = "".join(x for _, _, x in leaks.mat_pages(diff, dump, command(query)))
+    except diff.ToolError as error:
+        text = str(error)
+    if "did not yield any result" in text:
+        return ""
+    if re.search(r"SnapshotException: Object 0x[0-9a-f]+ not found", text):
+        print(f"  OQL: MAT cannot answer {query!r}: an element is not in the dump")
+        return None
+    raise diff.ToolError(f"MAT failed at {query!r}:\n{text[:2000]}")
 
 
 def ours(diff, dump, queries):
@@ -112,12 +134,15 @@ def diff(diff, dump):
     """[(query, MAT, Mnemosyne)] for each query the two answer differently."""
     theirs = {}
     for query in OBJECTS:
-        theirs[query] = [int(re.search(r"@ (0x[0-9a-f]+)", row[0]).group(1), 16)
-                         for row in diff.csv_rows(diff.mat_query(dump, command(query)))]
+        page = ask(diff, dump, query)
+        if page is not None:
+            theirs[query] = [int(re.search(r"@ (0x[0-9a-f]+)", row[0]).group(1), 16)
+                             for row in diff.csv_rows(page)]
     headings = {}
     for query in TABLES:
-        page = diff.mat_query(dump, command(query))
-        theirs[query] = [[mat_cell(cell) for cell in row[:-1]] for row in diff.csv_rows(page)]
+        page = ask(diff, dump, query)
+        if page is not None:
+            theirs[query] = [[mat_cell(cell) for cell in row[:-1]] for row in diff.csv_rows(page)]
         if page:
             headings[query] = [re.sub(r"^\((.*)\)$", r"\1", h) for h in next(csv.reader(io.StringIO(page)))[:-1]]
     # One object named by its address.

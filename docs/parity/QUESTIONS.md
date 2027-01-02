@@ -2,6 +2,23 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB15 (2027-01-02) P5-01, P5-500, P5-501: OQL changes of the CLI and MCP, and where MAT is not copied
+Changed to MAT's meaning: `LIKE` takes a regular expression (was SQL `%`/`_`);
+`and` binds tighter than `or` (was left to right); `UNION` keeps duplicates; a
+sub-select gives what it selects (its SELECT was ignored); `OBJECTS n.field`
+needs `n` declared in FROM; no limit of three field hops; `/` gives a fraction.
+Not copied: (a) MAT's `toString` writes a Latin-1 character above 127 as
+`\uffXX` (a sign error); ours keeps the character. (b) MAT shows a string held
+by a field as `java.lang.String [id=..]`; ours shows its text, as before. (c)
+MAT takes `x LIKE` of an object as its `class [id=..]` text; ours as its name or
+text. (d) Ours also reads what MAT refuses: `s = 0x...`, `x IN (1, 2)`,
+comparisons in a select list, `FROM (SELECT ...)` of any objects; and keeps
+`LIMIT`, `CONTAINS`, `=~`. (e) `implements` takes only MAT's object kinds and
+refuses other names, where MAT finds nothing.
+Choices: as above, or copy MAT in (a) to (d). Chosen: as above. Reason: (a) and
+(b) would show less than the dump holds; (c) and (d) only add answers.
+Answer:
+
 ## QB14 (2027-01-02) P4-502: two things MAT leaves out of a name
 MAT names an unresolved InetSocketAddress ":65535" although the dump holds its
 host name, and shows no scope id of an IPv6 address. Choices: the same as MAT,
