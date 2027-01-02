@@ -31,7 +31,11 @@ def write(path):
 
     classes = {"java/lang/Object": 0x1000, "java/lang/Class": 0x1100,
                "java/lang/ClassLoader": 0x1200, "java/lang/String": 0x1300,
-               "[C": 0x1400, "[Ljava/lang/Object;": 0x1500}
+               "[C": 0x1400, "[Ljava/lang/Object;": 0x1500,
+               # diff.py asks about threads by name and wants ten classes with
+               # objects, so each class from here on has one live instance.
+               "java/lang/Thread": 0x1600,
+               **{f"Live{n}": 0x1700 + 0x100 * n for n in range(10)}}
     head, heap = [], []
     fields = (("value", 2), ("offset", 10), ("count", 10))
     for number, (name, _) in enumerate(fields, 100):
@@ -48,6 +52,14 @@ def write(path):
 
     def root(address):
         heap.append(struct.pack(">BI", 0xFF, address))  # ROOT_UNKNOWN
+
+    for address in classes.values():
+        if address >= 0x1600:
+            root(address + 0x2000)
+            heap.append(struct.pack(">BIIII", 0x21, address + 0x2000, 0, address, 0))
+
+    # One object nothing holds: MAT gives no table of unreachable objects without.
+    heap.append(struct.pack(">BIIII", 0x21, 0x5000, 0, 0x1700, 0))
 
     string = 0x100000
     for number, (length, strings, held) in enumerate(CASES, 1):

@@ -13,7 +13,7 @@ reference/inspections/component_report.
    `count` (else length - offset). If any one String leaves fewer than N unused, leave it.
    One referrer: report. Several: join the used ranges that touch or overlap; report when
    length minus the joined lengths is **more than** N. A `char[]` with no referrer at all is
-   reported when longer than N (inferred).
+   reported when longer than N (MAT does so on scripts/parity/shared_chars.py's dump).
    JDK 9+: Strings hold `byte[]` and never share it, so the question does not arise. When no
    String has a `char[]`, answer "not available" with that reason (QB9).
 6. **Next actions:** the Strings (incoming), paths to GC roots.
@@ -22,5 +22,5 @@ reference/inspections/component_report.
    sun_jdk6_18_x64. Minimum 1: sun_jdk6_18_x64 one, `char[43] @ 0x5343798` (112 / 112);
    sun_jdk6_31_hprofagent_compressedOops one, `char[38] @ 0x500008f7`; sun_jdk5_13_x32
    none. Minimum 10: none on jdk5_13, jdk7_21_x64, jdk11. Few dumps have waste: BUILD
-   needs a hand-written dump (scripts/parity) with shared arrays and `offset`/`count`.
+   needs a hand-written dump (scripts/parity) with shared arrays and `offset`/`count` (shared_chars.py).
 9. **Better:** says why it is empty on a compact-strings dump.
