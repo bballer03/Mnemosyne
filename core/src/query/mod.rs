@@ -9,6 +9,7 @@ mod leaks;
 mod links;
 mod loaders;
 mod merged_paths;
+mod names;
 mod overview;
 mod parser;
 mod paths;

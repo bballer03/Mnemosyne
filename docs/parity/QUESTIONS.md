@@ -133,6 +133,48 @@ when only the grouping changes); the answers are the same.
 (d) Rows that reach as many objects have no order in MAT; ours list them by
 address, or by class name.
 Reason: the shared tree already selects, copies and gives the row menu.
+## QB11 (2027-01-02) P4-16: what the found strings look like
+MAT's find_strings gives an object list, each row named with its text and
+opening to its references. Mnemosyne's object lists have no text column (P4-501).
+Choices: the plain object list, which shows no text, or a table with a `value`
+column whose rows do not open. Chosen: the `value` column.
+Reason: the text is what was searched for; the list can become a tree again once
+every table names objects (P4-501). Also: MAT matches only the first 1024
+characters of a text; Mnemosyne matches all of it, so it can find more.
+Answer:
+
+## QB10 (2027-01-02) P4-13, P4-14: where MAT refuses and Mnemosyne answers
+MAT refuses `hash_set_values` of a CopyOnWriteArraySet, and fails on a list with
+an element the dump does not hold. Choices: refuse as MAT does, or list what is
+there. Chosen: list it (a set's values, and the held elements). Enum sets: as QB7.
+Reason: the answer is real and complete for what the dump holds.
+Answer:
+
+## QB9 (2027-01-02) P4-18: waste in char arrays on JDK 9+ dumps
+Strings of a JDK 9+ dump hold byte[] and do not share it. Choices: look for
+waste in byte[] too, or keep MAT's char[] question and say "not available: the
+Strings of this dump hold byte[]". Chosen: the second (spec P4-18).
+Reason: substring copies there, so a byte[] answer would find nothing real; it
+can be added later.
+Answer:
+
+## QB8 (2027-01-02) P4-15: MAT finds no constant arrays at all
+This MAT build answers primitive_arrays_with_a_constant_value with 0 rows on
+dumps that hold thousands of zero-filled arrays (it compares with an object
+number). Choices: copy that, or list them. Chosen: list them, checked by an
+independent reader of the dump file instead of MAT (spec P4-15).
+Reason: an empty answer would be a made-up result.
+Answer:
+
+## QB7 (2027-01-02) P4-12: enum sets, and map order in hash_entries
+(a) MAT's hash_entries lists every constant of a RegularEnumSet that holds the first one and
+nothing of one that does not, whatever its bits say (sets with bits 7 and 3 show all three;
+4, 6 and 2 show none). Choices: copy it, or list what the bits say. Chosen: the bits.
+(b) With several classes MAT lists maps class by class; Mnemosyne in object order (spec).
+Reason: (a) copying would show elements a set does not hold; diff.py checks these sets
+against the bit field MAT reports. (b) only the order of maps differs.
+Answer:
+
 ## QB6 (2027-01-02) P4-06 to P4-08: what the collection queries say, and where MAT is followed
 Choices: (a) new queries `collections_grouped_by_size` and `collection_fill_ratio`
 (flags `-segments=N`, `-collection`, `-size_attribute`, `-array_attribute`,

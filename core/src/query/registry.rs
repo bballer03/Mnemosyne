@@ -379,9 +379,31 @@ const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
 const FILL_RATIO: &str = "collection_fill_ratio";
 const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
 const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
+const FIND_STRINGS: &str = "find_strings";
+const GROUP_BY_VALUE: &str = "group_by_value";
+const PATTERN: &str = "pattern";
+const FIELD: &str = "field";
 const COLLISION_RATIO: &str = "map_collision_ratio";
+const CONSTANT_ARRAYS: &str = "primitive_arrays_with_a_constant_value";
+const HASH_ENTRIES: &str = "hash_entries";
+const LIST_VALUES: &str = "extract_list_values";
+const SET_VALUES: &str = "hash_set_values";
+
+const SET_VALUES_FLAGS: &[FlagSpec] = &[
+    custom(
+        CUSTOM_CLASS,
+        "a set class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+    custom(KEY_ATTRIBUTE, "the field of an entry that holds its value"),
+];
 
 const SEGMENTS: &str = "segments";
+const KEY_ATTRIBUTE: &str = "key_attribute";
+const VALUE_ATTRIBUTE: &str = "value_attribute";
 const CUSTOM_CLASS: &str = "collection";
 const SIZE_ATTRIBUTE: &str = "size_attribute";
 const ARRAY_ATTRIBUTE: &str = "array_attribute";
@@ -432,6 +454,29 @@ const COLLISION_FLAGS: &[FlagSpec] = &[
     ),
 ];
 
+const ENTRIES_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    custom(
+        CUSTOM_CLASS,
+        "a map class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+    custom(KEY_ATTRIBUTE, "the field of an entry that holds its key"),
+    custom(
+        VALUE_ATTRIBUTE,
+        "the field of an entry that holds its value",
+    ),
+];
+
+const ENTRIES_COLUMNS: &[Column] = &[
+    column("collection", ColumnKind::Text, false),
+    column("key", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+];
+
 const ARRAY_FILL_FLAGS: &[FlagSpec] = &[INCLUDE_SUBCLASSES_FLAG, SEGMENTS_FLAG];
 
 const FILL_FLAGS: &[FlagSpec] = &[
@@ -467,6 +512,32 @@ const ARRAYS_BY_SIZE_COLUMNS: &[Column] = &[
     column("instance_size", ColumnKind::Bytes, false),
     column("objects", ColumnKind::Count, true),
     column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const CONSTANT_ARRAY_COLUMNS: &[Column] = &[
+    column("class_name", ColumnKind::Text, false),
+    column("length", ColumnKind::Count, false),
+    column("value", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const FOUND_COLUMNS: &[Column] = &[
+    column("address", ColumnKind::Address, false),
+    column("class", ColumnKind::Text, false),
+    column("value", ColumnKind::Text, false),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("retained_size", ColumnKind::Bytes, false),
+];
+
+/// `average_retained_size` is the mean of what each object retains alone.
+const GROUPED_VALUE_COLUMNS: &[Column] = &[
+    column("value", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("average_retained_size", ColumnKind::Bytes, false),
     column("min_retained_size", ColumnKind::Bytes, false),
 ];
 
@@ -669,6 +740,48 @@ pub const QUERIES: &[QuerySpec] = &[
         rows: made_by_the_caller,
     },
     QuerySpec {
+        name: CONSTANT_ARRAYS,
+        category: "Collections",
+        help: "Group the primitive arrays that hold one value only, as unused buffers do",
+        flags: &[],
+        objects: Objects::Optional,
+        columns: CONSTANT_ARRAY_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: FIND_STRINGS,
+        category: "Strings",
+        help: "Find the strings, or other objects with text, that a pattern matches as a whole",
+        flags: &[
+            INCLUDE_SUBCLASSES_FLAG,
+            custom(
+                PATTERN,
+                "the regular expression, which must match the whole text (needed)",
+            ),
+        ],
+        objects: Objects::Optional,
+        columns: FOUND_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: GROUP_BY_VALUE,
+        category: "Strings",
+        help: "Group objects by their text, or by what a field holds, to find what repeats",
+        flags: &[
+            INCLUDE_SUBCLASSES_FLAG,
+            custom(
+                FIELD,
+                "group by what this field holds; dots follow references",
+            ),
+        ],
+        objects: Objects::Required,
+        columns: GROUPED_VALUE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
         name: ARRAY_FILL_RATIO,
         category: "Collections",
         help: "Group object arrays and collections by how full they are, in ranges up to 1",
@@ -686,6 +799,36 @@ pub const QUERIES: &[QuerySpec] = &[
         objects: Objects::Optional,
         columns: COLLISION_COLUMNS,
         tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: HASH_ENTRIES,
+        category: "Collections",
+        help: "List the key and value of each entry of maps and hash sets",
+        flags: ENTRIES_FLAGS,
+        objects: Objects::Optional,
+        columns: ENTRIES_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: LIST_VALUES,
+        category: "Collections",
+        help: "List the values of one list, queue or set, in its order",
+        flags: &[],
+        objects: Objects::One,
+        columns: LIST_COLUMNS,
+        tree: true,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: SET_VALUES,
+        category: "Collections",
+        help: "List the values of one set",
+        flags: SET_VALUES_FLAGS,
+        objects: Objects::One,
+        columns: LIST_COLUMNS,
+        tree: true,
         rows: made_by_the_caller,
     },
     QuerySpec {
@@ -2748,7 +2891,8 @@ pub fn run_query_on(
                                 .extend(value.split([',', ' ']).filter(|field| !field.is_empty())),
                             EXCLUDED => ignored.extend(value.split_whitespace()),
                             GROUP_BY => group_by = Some(value.as_str()),
-                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE => {
+                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE | KEY_ATTRIBUTE
+                            | VALUE_ATTRIBUTE | PATTERN | FIELD => {
                                 own.insert(spec.name, value.as_str());
                             }
                             _ => wanted = Some(value.as_str()),
@@ -2851,6 +2995,30 @@ pub fn run_query_on(
             dominator,
             input.as_ref(),
         )),
+        CONSTANT_ARRAYS => Body::Made(collections::constant_arrays::constant_arrays(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )?),
+        FIND_STRINGS => {
+            let pattern = own.get(PATTERN).filter(|pattern| !pattern.is_empty());
+            let pattern = pattern.ok_or_else(|| format!("{FIND_STRINGS} needs -{PATTERN}"))?;
+            Body::Made(collections::strings::find_strings(
+                snapshot,
+                dominator,
+                input.as_ref(),
+                pattern,
+            )?)
+        }
+        GROUP_BY_VALUE => Body::Made(match input.as_ref() {
+            Some(set) => collections::strings::group_by_value(
+                snapshot,
+                dominator,
+                set,
+                own.get(FIELD).copied(),
+            )?,
+            None => Vec::new(),
+        }),
         COLLISION_RATIO => {
             let custom = custom_collection(query.name, &own)?;
             let (rows, left_out) = collections::collision_ratio(
@@ -2860,6 +3028,26 @@ pub fn run_query_on(
                 threshold.unwrap_or(5),
                 custom,
             )?;
+            note = left_out;
+            Body::Made(rows)
+        }
+        LIST_VALUES | SET_VALUES => {
+            let custom = custom_collection(query.name, &own)?;
+            let wanted = if query.name == LIST_VALUES {
+                collections::values::Wanted::List
+            } else {
+                collections::values::Wanted::Set
+            };
+            // These take one object, so there is a set.
+            let none = ObjectSet::new(Vec::new());
+            let set = input.as_ref().unwrap_or(&none);
+            let values = collections::values::values(snapshot, set, wanted, custom)?;
+            Body::Objects(values)
+        }
+        HASH_ENTRIES => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) =
+                collections::entries::hash_entries(snapshot, input.as_ref(), custom)?;
             note = left_out;
             Body::Made(rows)
         }
@@ -2988,7 +3176,7 @@ pub fn run_query_on(
     table.referrers_of = found.filter(|found| found.of.is_none()).map(|_| None);
     table.merged_under = merged_under;
     table.note = note;
-    if query.name == LIST_OBJECTS {
+    if matches!(query.name, LIST_OBJECTS | LIST_VALUES | SET_VALUES) {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
             parent: None,
@@ -3117,10 +3305,48 @@ fn custom_collection<'a>(
     }
     let named = |name: &str| given.get(name).copied().filter(|value| !value.is_empty());
     let array = named(ARRAY_ATTRIBUTE);
+    if query == HASH_ENTRIES {
+        return match (
+            named(CUSTOM_CLASS),
+            array,
+            named(KEY_ATTRIBUTE),
+            named(VALUE_ATTRIBUTE),
+        ) {
+            (Some(class), Some(array), Some(key), Some(value)) => Ok(Some(collections::Custom {
+                class,
+                // Entries are read from the table itself.
+                size: "",
+                array: Some(array),
+                entry: Some(collections::entries::Names { key, value }),
+            })),
+            _ => Err(format!(
+                "give -{CUSTOM_CLASS}, -{ARRAY_ATTRIBUTE}, -{KEY_ATTRIBUTE} and \
+                 -{VALUE_ATTRIBUTE} together, or none"
+            )),
+        };
+    }
+    if query == SET_VALUES {
+        return match (named(CUSTOM_CLASS), array, named(KEY_ATTRIBUTE)) {
+            (Some(class), Some(array), Some(key)) => Ok(Some(collections::Custom {
+                class,
+                size: "",
+                array: Some(array),
+                entry: Some(collections::entries::Names { key, value: key }),
+            })),
+            _ => Err(format!(
+                "give -{CUSTOM_CLASS}, -{ARRAY_ATTRIBUTE} and -{KEY_ATTRIBUTE} together, or none"
+            )),
+        };
+    }
     let wants_array = matches!(query, FILL_RATIO | COLLISION_RATIO);
     match (named(CUSTOM_CLASS), named(SIZE_ATTRIBUTE)) {
         (Some(class), Some(size)) if !wants_array || array.is_some() => {
-            Ok(Some(collections::Custom { class, size, array }))
+            Ok(Some(collections::Custom {
+                class,
+                size,
+                array,
+                entry: None,
+            }))
         }
         _ if wants_array => Err(format!(
             "give -{CUSTOM_CLASS}, -{SIZE_ATTRIBUTE} and -{ARRAY_ATTRIBUTE} together, or none"
