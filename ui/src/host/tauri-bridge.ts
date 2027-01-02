@@ -281,6 +281,7 @@ export async function injectHostBridges(): Promise<boolean> {
     runQuery: (command, from) =>
       invokeOperation("query", (context) => call("run_query", { input: { command, from, context } })),
     getQueryRows: (input, operationId) => beside("get_query_rows", input, operationId),
+    heapClasses: () => beside("run_query", { command: ["histogram"] }),
     inspect: (address) => beside("run_query", { command: ["object_info", address] }),
     calculateRetained: (resultId, rows, precise) =>
       invokeOperation("query", (context) =>

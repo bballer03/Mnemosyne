@@ -88,6 +88,8 @@ export type QueryBridge = {
   runQuery: (command: string[], from?: SelectedRows) => Promise<QueryPage>;
   /** `operationId`: what to cancel it by. */
   getQueryRows: (input: RowsInput, operationId?: string) => Promise<QueryPage>;
+  /** `histogram` of the heap, to find classes in, beside any running query. */
+  heapClasses: () => Promise<QueryPage>;
   /** `object_info` of the object at `address`, beside any running query. */
   inspect: (address: string) => Promise<QueryPage>;
   /** `precise`: measure each retained set, else a quick lower bound. */

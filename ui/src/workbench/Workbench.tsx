@@ -453,7 +453,6 @@ export function Workbench() {
   // Open, with what was typed and why it failed where an address led nowhere.
   const [palette, setPalette] = useState<boolean | { text: string; error: string }>(false);
   const [asked, setAsked] = useState<Asked>();
-  const closed = useWorkbenchStore((state) => state.closed);
   const recent = useWorkbenchStore((state) => state.history);
   const [history, setHistory] = useState<At>();
   const ready = Boolean(artifact) && queryBridge() !== undefined;
@@ -751,7 +750,6 @@ export function Workbench() {
           initial={typeof palette === "object" ? palette : undefined}
           busy={busy}
           selection={selectedRows(tab)}
-          histogram={(tabs.find((other) => other.id === "histogram") ?? closed["histogram"])?.table?.resultId}
           recent={recent.slice(0, 3)}
           onRun={(command, from) => void open(command, from)}
           onArguments={(query, from) => {

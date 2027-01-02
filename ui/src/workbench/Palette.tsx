@@ -38,33 +38,61 @@ function marked(text: string, typed: string): ReactNode {
 
 const CLASSES_SHOWN = 5;
 
-/** Classes whose name holds the typed text, asked of the histogram already held. */
-function useClasses(histogram: string | undefined, text: string) {
-  const [classes, setClasses] = useState<{ name: string; objects: number }[]>([]);
+type Classes =
+  | { rows: { name: string; objects: number }[]; of: number }
+  | { error: string }
+  /** Asked for, and not answered yet. */
+  | "looking";
+
+/** Classes whose name holds the typed text, from a histogram held while the palette is open. */
+function useClasses(text: string): Classes | undefined {
+  const [found, setFound] = useState<Classes>();
+  const held = useRef<Promise<string> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      const kept = held.current;
+      held.current = undefined;
+      void kept?.then((id) => queryBridge()?.closeQueryResult(id)).catch(() => undefined);
+    },
+    [],
+  );
   useEffect(() => {
     let wanted = true;
-    setClasses([]);
     const typed = text.trim();
-    if (!histogram || typed.length < 2 || /\s/.test(typed)) return;
-    queryBridge()
-      ?.getQueryRows({
-        resultId: histogram,
-        path: [],
-        sort: "objects:desc",
-        filters: [`class=(?i)${typed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`],
-        offset: 0,
-        limit: CLASSES_SHOWN,
-      })
+    const bridge = queryBridge();
+    // An address is not looked for among the names.
+    if (!bridge || typed.length < 2 || /\s/.test(typed) || /^0x/i.test(typed)) {
+      setFound(undefined);
+      return;
+    }
+    setFound("looking");
+    held.current ??= bridge.heapClasses().then((page) => page.resultId);
+    held.current
+      .then((resultId) =>
+        bridge.getQueryRows({
+          resultId,
+          path: [],
+          sort: "objects:desc",
+          filters: [`class=(?i)${typed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`],
+          offset: 0,
+          limit: CLASSES_SHOWN,
+        }),
+      )
       .then((page) => {
-        if (wanted) setClasses(page.rows.map((row) => ({ name: String(row.cells[0]), objects: Number(row.cells[1]) })));
+        if (!wanted) return;
+        const rows = page.rows.map((row) => ({ name: String(row.cells[0]), objects: Number(row.cells[1]) }));
+        setFound({ rows, of: page.totalRows });
       })
-      // The classes are an extra: without them the queries are still listed.
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // Asked again at the next key.
+        held.current = undefined;
+        if (wanted) setFound({ error: error instanceof Error ? error.message : String(error) });
+      });
     return () => {
       wanted = false;
     };
-  }, [histogram, text]);
-  return classes;
+  }, [text]);
+  return found;
 }
 
 /** Focus goes back to where it was when a layer over the page closes. */
@@ -88,8 +116,6 @@ type PaletteProps = {
   busy: boolean;
   /** The selected rows of the shown result, and how many objects they stand for. */
   selection?: { from: From; rows: number; objects: number };
-  /** The result that holds the heap's classes, if one is held. */
-  histogram?: string;
   recent: Run[];
   onAddress: (address: string) => void;
   onRun: (command: string[], from?: From) => void;
@@ -101,11 +127,12 @@ type PaletteProps = {
 
 /** One search box for the queries, typed commands and classes. */
 export function Palette(props: PaletteProps) {
-  const { queries, error, busy, selection, histogram, recent, onClose } = props;
+  const { queries, error, busy, selection, recent, onClose } = props;
   const [text, setText] = useState(props.initial?.text ?? "");
   const [at, setAt] = useState(0);
   const typed = plain(text);
-  const classes = useClasses(histogram, text);
+  const classes = useClasses(text);
+  const listed = typeof classes === "object" && "rows" in classes ? classes : undefined;
   const list = useRef<HTMLDivElement>(null);
   useReturnFocus();
 
@@ -160,7 +187,7 @@ export function Palette(props: PaletteProps) {
     const needing = matching.filter((query) => query.objects === "required");
     entries.push(...needing.map((query) => entry("Choose the objects first", query, false)));
   }
-  for (const found of classes) {
+  for (const found of listed?.rows ?? []) {
     entries.push({
       section: "Classes",
       label: found.name,
@@ -249,7 +276,18 @@ export function Palette(props: PaletteProps) {
               </div>
             </div>
           ))}
-          {entries.length === 0 && !error && !wrong ? <p className="wb-muted">Nothing matches.</p> : null}
+          {listed && listed.of > listed.rows.length ? (
+            <p className="wb-muted">
+              {count(listed.rows.length)} of {count(listed.of)} classes. Type more of the name.
+            </p>
+          ) : null}
+          {classes === "looking" ? <p className="wb-muted">Looking for classes…</p> : null}
+          {typeof classes === "object" && "error" in classes ? (
+            <p className="wb-bad">Classes are not available: {classes.error}</p>
+          ) : null}
+          {entries.length === 0 && !error && !wrong && (!classes || listed) ? (
+            <p className="wb-muted">Nothing matches.</p>
+          ) : null}
         </div>
         <p className="wb-muted">
           {chosen?.help ?? "Up and Down choose, Enter runs, Escape closes."}

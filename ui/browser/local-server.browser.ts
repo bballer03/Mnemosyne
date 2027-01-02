@@ -1087,17 +1087,33 @@ test("the palette and the argument dialog run any query of the registry", async 
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
     await inWorkbench(page);
-    await openHistogram(page);
-    const status = page.getByRole("contentinfo");
-    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
-    const data = page.locator("tbody tr[aria-selected]");
-    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
     const palette = page.getByRole("dialog", { name: "Command palette" });
     const search = page.getByRole("combobox");
     const option = (name: string | RegExp) => palette.getByRole("option", { name });
     const shot = async (name: string) => {
       if (PALETTE_SCREENSHOT) await page.screenshot({ path: resolve(PALETTE_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
     };
+
+    // A class is found before any histogram was opened, and the ones not listed are counted.
+    // Every class of the histogram, those without objects too.
+    const maps = cliRows(["histogram"]).filter((line) => /hashmap/i.test(line.split(" | ")[0]!)).length;
+    expect(maps).toBeGreaterThan(5);
+    await page.keyboard.press("Control+k");
+    await search.fill("hashmap");
+    await palette.getByText("Classes", { exact: true }).waitFor();
+    await option(/^java\.util\.HashMap\b.*objects/).first().waitFor();
+    await palette.getByText(`5 of ${maps} classes`, { exact: false }).waitFor();
+    await shot("-fresh");
+    await search.fill("no.such.Class");
+    await palette.getByText("Nothing matches.").waitFor();
+    await page.keyboard.press("Escape");
+    await palette.waitFor({ state: "hidden" });
+
+    await openHistogram(page);
+    const status = page.getByRole("contentinfo");
+    await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
+    const data = page.locator("tbody tr[aria-selected]");
+    const tabs = page.getByRole("tablist", { name: "Results" }).getByRole("tab");
 
     // Every query of the registry is listed, with nothing selected.
     const registry = await page.evaluate(() =>

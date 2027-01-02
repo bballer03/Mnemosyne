@@ -86,6 +86,7 @@ function fakeHost() {
       asked.push(input);
       return answer.rows!(input);
     },
+    heapClasses: () => new Promise(() => {}),
     // No row of these tables names an object.
     inspect: () => new Promise(() => {}),
     calculateRetained: async () => [],
