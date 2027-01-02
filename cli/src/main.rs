@@ -76,8 +76,8 @@ use mnemosyne_core::{
         render_text_report, PolicyRenderContext,
     },
     query::{
-        answer_query, expand, html_report, open_row, parse_query, run_query, Answer, Arrange,
-        CellValue, FlagValue, Objects, QueryError, ReportKind, QUERIES,
+        answer_query, expand, html_report, open_row, parse_query_statement, run_query, Answer,
+        Arrange, CellValue, FlagValue, Objects, QueryError, ReportKind, QUERIES,
     },
     report::{
         cut_note,
@@ -1770,7 +1770,8 @@ async fn handle_query(args: QueryArgs) -> Result<()> {
                 .with_context(|| format!("Failed to parse heap dump: {}", args.heap.display()));
         }
     };
-    let query = parse_query(&args.query).map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    let query =
+        parse_query_statement(&args.query).map_err(|err| anyhow::anyhow!(err.to_string()))?;
     let answer = match answer_query(&query, &graph, Some(&dominator), args.full_paths) {
         Ok(answer) => answer,
         Err(err) => exit_query_with_error(err),

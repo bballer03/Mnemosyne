@@ -603,9 +603,9 @@ mnemosyne-cli query heap.hprof "SELECT @objectId, @retainedSize FROM \"com.examp
 | Feature | Semantics | Example |
 |---|---|---|
 | `@retainedSize` | Compare real retained bytes for each matched object. | `SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1048576` |
-| `@toString` | Project or filter on the synthetic string form of an object. | `SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE 'hello%'` |
+| `@toString` | Project or filter on the synthetic string form of an object. | `SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE 'hello.*'` |
 | `@gcRootPath` | Project or filter on a joined `GcRoot/... -> ... -> target` path string. | `SELECT @gcRootPath FROM "com.example.Target" WHERE @gcRootPath CONTAINS 'ThreadLocal'` |
-| `LIKE` | Match SQL-style string patterns on built-in or retained instance fields. | `SELECT @objectId FROM "com.example.User" WHERE name LIKE 'admin%'` |
+| `LIKE` | Match a regular expression against the whole text. | `SELECT @objectId FROM "com.example.User" WHERE name LIKE 'admin.*'` |
 | `CONTAINS` | Match plain substrings on built-in or retained instance fields. | `SELECT @objectId FROM "com.example.User" WHERE name CONTAINS 'min'` |
 | `OBJECTS x.field` | Project the one-hop referent of an object-reference field instead of the matched source object. | `SELECT OBJECTS n.parent FROM "com.example.Node" WHERE payload IS NULL` |
 | `IS NULL` / `IS NOT NULL` | Test whether an object-reference field is unset or present. | `SELECT @objectId FROM "com.example.Node" WHERE payload IS NOT NULL` |

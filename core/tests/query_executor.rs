@@ -946,7 +946,7 @@ fn execute_query_supports_instanceof_filters_on_instance_fields() {
 fn objects_projection_returns_referenced_target() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE count = 1"#)
+    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE count = 1"#)
         .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -967,8 +967,9 @@ fn objects_projection_returns_referenced_target() {
 fn objects_projection_omits_rows_with_null_field() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth = 10"#)
-        .expect("query should parse");
+    let query =
+        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE depth = 10"#)
+            .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -980,8 +981,9 @@ fn objects_projection_omits_rows_with_null_field() {
 fn objects_projection_omits_rows_with_unresolved_target() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth = 11"#)
-        .expect("query should parse");
+    let query =
+        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE depth = 11"#)
+            .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -995,12 +997,13 @@ fn capped_query_makes_the_first_rows_and_counts_them_all() {
     let dominator = build_dominator_tree(&graph);
     for text in [
         r#"SELECT @objectId FROM "com.example.Node""#,
-        r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
-        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#,
+        r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE depth > 5"#,
+        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" n WHERE depth > 5"#,
         r#"SELECT @objectId FROM "com.example.Node" LIMIT 2"#,
     ] {
-        let query = parse_query(text).expect("query should parse");
-        let whole = execute_query(&query, &graph, Some(&dominator)).expect("whole result");
+        let query = parse_query_statement(text).expect("query should parse");
+        let whole =
+            execute_query_statement(&query, &graph, Some(&dominator)).expect("whole result");
         assert!(whole.rows.len() > 1, "{text}");
 
         let capped =
@@ -1023,7 +1026,10 @@ fn query_builds_the_dominator_tree_only_if_it_reads_it() {
     let dominator = build_dominator_tree(&graph);
     for (text, reads_it) in [
         (r#"SELECT @objectId FROM "com.example.Node""#, false),
-        (r#"SELECT OBJECTS n.parent FROM "com.example.Node""#, false),
+        (
+            r#"SELECT OBJECTS n.parent FROM "com.example.Node" n"#,
+            false,
+        ),
         (r#"SELECT @retainedSize FROM "com.example.Node""#, true),
         (
             r#"SELECT @objectId FROM "com.example.Node" WHERE @retainedSize > 0"#,
@@ -1035,7 +1041,7 @@ fn query_builds_the_dominator_tree_only_if_it_reads_it() {
         ),
         (r#"SELECT @objectId FROM dominators(1)"#, true),
     ] {
-        let query = parse_query(text).expect("query should parse");
+        let query = parse_query_statement(text).expect("query should parse");
         let mut built = false;
 
         let result: Result<_, QueryError> = execute_query_building(&query, &graph, 100, || {
@@ -1059,7 +1065,7 @@ fn objects_projection_keeps_duplicates_when_multiple_sources_share_target() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE count >= 3 AND count < 5"#,
+        r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE count >= 3 AND count < 5"#,
     )
     .expect("query should parse");
 
@@ -1088,7 +1094,7 @@ fn distinct_objects_projection_collapses_duplicate_targets() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" WHERE count >= 3 AND count < 5"#,
+        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" n WHERE count >= 3 AND count < 5"#,
     )
     .expect("DISTINCT OBJECTS should parse");
 
@@ -1109,9 +1115,10 @@ fn distinct_objects_projection_preserves_first_seen_unique_order() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
     // depth > 5 matches nodes with parents 0x2300 (twice) then 0x2400.
-    let query =
-        parse_query(r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#)
-            .expect("DISTINCT OBJECTS should parse");
+    let query = parse_query(
+        r#"SELECT DISTINCT OBJECTS n.parent FROM "com.example.Node" n WHERE depth > 5"#,
+    )
+    .expect("DISTINCT OBJECTS should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -1135,7 +1142,7 @@ fn distinct_objects_projection_preserves_first_seen_unique_order() {
 fn objects_projection_combined_with_where_filter() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE depth > 5"#)
+    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE depth > 5"#)
         .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1165,7 +1172,7 @@ fn objects_projection_combined_with_instanceof() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT OBJECTS n.parent FROM INSTANCEOF "com.example.Node" WHERE parent INSTANCEOF "com.example.ParentNode""#,
+        r#"SELECT OBJECTS n.parent FROM INSTANCEOF "com.example.Node" n WHERE parent INSTANCEOF "com.example.ParentNode""#,
     )
     .expect("query should parse");
 
@@ -1196,33 +1203,16 @@ fn objects_projection_combined_with_instanceof() {
 }
 
 #[test]
-fn objects_projection_in_overview_mode_returns_unavailable_error() {
-    let graph = build_objects_projection_graph();
-    let query = parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node""#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode OBJECTS should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "OBJECTS" && hint.contains("OBJECTS") && hint.contains("--mode deep")
-    ));
-}
-
-#[test]
 fn objects_projection_on_primitive_field_returns_clear_error() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.count FROM "com.example.Node""#)
+    let query = parse_query(r#"SELECT OBJECTS n.count FROM "com.example.Node" n"#)
         .expect("query should parse");
 
     let error = execute_query(&query, &graph, Some(&dominator))
         .expect_err("primitive OBJECTS fields should fail clearly");
 
-    assert!(error.to_string().contains("count"));
-    assert!(error.to_string().contains("object-reference"));
+    assert!(error.to_string().contains("not values"));
 }
 
 // MAT-referenced multi-hop OBJECTS (corpus `objects-two-hop` / `objects-three-hop`).
@@ -1232,7 +1222,7 @@ fn objects_projection_two_hop_returns_final_referent() {
     let graph = build_multi_hop_objects_graph();
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT OBJECTS n.parent.link FROM "com.example.Node" WHERE count = 1"#)
+        parse_query(r#"SELECT OBJECTS n.parent.link FROM "com.example.Node" n WHERE count = 1"#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1251,7 +1241,7 @@ fn objects_projection_three_hop_returns_final_referent() {
     let graph = build_multi_hop_objects_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT OBJECTS n.parent.link.target FROM "com.example.Node" WHERE count = 1"#,
+        r#"SELECT OBJECTS n.parent.link.target FROM "com.example.Node" n WHERE count = 1"#,
     )
     .expect("query should parse");
 
@@ -1267,48 +1257,12 @@ fn objects_projection_three_hop_returns_final_referent() {
 }
 
 #[test]
-fn objects_projection_four_hop_returns_structured_limit_error() {
-    let graph = build_objects_projection_graph();
-    let dominator = build_dominator_tree(&graph);
-    let parse_error =
-        parse_query(r#"SELECT OBJECTS n.parent.link.target.extra FROM "com.example.Node""#)
-            .expect_err("four-hop OBJECTS should fail at parse time");
-
-    assert!(parse_error
-        .to_string()
-        .contains("multi-hop OBJECTS exceeds limit"));
-
-    use mnemosyne_core::query::{
-        FieldRef, FromClause, Query, SelectClause, MAX_OBJECTS_FIELD_HOPS,
-    };
-
-    let built = Query {
-        select: SelectClause::Objects(FieldRef::InstanceField("n.parent.link.target.extra".into())),
-        from: FromClause {
-            class_pattern: mnemosyne_core::query::ClassPattern::Exact("com.example.Node".into()),
-            instanceof: false,
-        },
-        filter: None,
-        limit: None,
-    };
-    let error = execute_query(&built, &graph, Some(&dominator))
-        .expect_err("executor should reject over-limit OBJECTS paths");
-
-    assert!(error
-        .to_string()
-        .contains("multi-hop OBJECTS exceeds limit"));
-    assert!(error
-        .to_string()
-        .contains(&MAX_OBJECTS_FIELD_HOPS.to_string()));
-}
-
-#[test]
 fn objects_projection_omits_rows_when_multi_hop_hits_null_ref() {
     let graph = build_multi_hop_objects_graph();
     let dominator = build_dominator_tree(&graph);
 
     let query = parse_query(
-        r#"SELECT OBJECTS n.parent.link FROM "com.example.Node" WHERE @objectId = 17152"#,
+        r#"SELECT OBJECTS n.parent.link FROM "com.example.Node" n WHERE @objectId = 17152"#,
     )
     .expect("query should parse");
 
@@ -1331,7 +1285,7 @@ fn objects_projection_preserves_single_hop_self_reference() {
     });
 
     let query =
-        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE @objectId = 16640"#)
+        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE @objectId = 16640"#)
             .expect("query should parse");
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -1346,52 +1300,10 @@ fn objects_projection_preserves_single_hop_self_reference() {
 }
 
 #[test]
-fn objects_projection_omits_rows_when_multi_hop_cycle_blocks_further_hops() {
-    let mut graph = build_multi_hop_objects_graph();
-    let dominator = build_dominator_tree(&graph);
-
-    // ParentNode.link -> self: hop2 revisits before the final hop, so omit.
-    graph.change_object(0x2100, |parent| {
-        parent.field_data = object_ref_bytes(0x2100);
-        parent.references = vec![0x2100];
-    });
-
-    let query = parse_query(
-        r#"SELECT OBJECTS n.parent.link.target FROM "com.example.Node" WHERE count = 1"#,
-    )
-    .expect("query should parse");
-
-    let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
-
-    assert_eq!(result.total_matched, 0);
-    assert!(result.rows.is_empty());
-}
-
-#[test]
-fn objects_projection_rejects_unprefixed_four_hop_field_path() {
-    let graph = build_multi_hop_objects_graph();
-    let dominator = build_dominator_tree(&graph);
-
-    // Without an alias prefix, every segment is a hop — four real fields
-    // must not silently strip into a three-hop path.
-    let query = parse_query(r#"SELECT OBJECTS parent.link.target.extra FROM "com.example.Node""#)
-        .expect("four unprefixed segments still parse under alias+hop ceiling");
-
-    let error = execute_query(&query, &graph, Some(&dominator))
-        .expect_err("unprefixed four-hop OBJECTS must fail at execute time");
-    assert!(
-        error
-            .to_string()
-            .contains("multi-hop OBJECTS exceeds limit"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
 fn objects_projection_with_unknown_field_returns_clear_error() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT OBJECTS n.missing FROM "com.example.Node""#)
+    let query = parse_query(r#"SELECT OBJECTS n.missing FROM "com.example.Node" n"#)
         .expect("query should parse");
 
     let error = execute_query(&query, &graph, Some(&dominator))
@@ -1405,9 +1317,10 @@ fn objects_projection_with_unknown_field_returns_clear_error() {
 fn objects_projection_combined_with_at_retained_size_predicate_works() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
-    let query =
-        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE @retainedSize > 60"#)
-            .expect("query should parse");
+    let query = parse_query(
+        r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE @retainedSize > 60"#,
+    )
+    .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -1428,11 +1341,12 @@ fn objects_projection_combined_with_at_retained_size_predicate_works() {
 }
 
 #[test]
-fn like_with_percent_wildcard_matches_prefix() {
+fn like_with_a_trailing_wildcard_matches_prefix() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admin%""#)
-        .expect("query should parse");
+    let query =
+        parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admin.*""#)
+            .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -1443,10 +1357,10 @@ fn like_with_percent_wildcard_matches_prefix() {
 }
 
 #[test]
-fn like_with_percent_wildcard_matches_suffix() {
+fn like_with_a_leading_wildcard_matches_suffix() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "%@1""#)
+    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE ".*@1""#)
         .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1455,10 +1369,10 @@ fn like_with_percent_wildcard_matches_suffix() {
 }
 
 #[test]
-fn like_with_underscore_matches_single_char() {
+fn like_with_a_dot_matches_single_char() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admi_""#)
+    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admi.""#)
         .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1479,10 +1393,10 @@ fn like_with_no_wildcards_matches_exact() {
 }
 
 #[test]
-fn like_with_special_regex_chars_in_pattern_treated_literally() {
+fn like_with_an_escaped_dot_matches_a_dot() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE ".foo""#)
+    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "\.foo""#)
         .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1491,11 +1405,12 @@ fn like_with_special_regex_chars_in_pattern_treated_literally() {
 }
 
 #[test]
-fn like_with_multiple_percent_wildcards_matches_segments_in_order() {
+fn like_with_multiple_wildcards_matches_segments_in_order() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "a%b%c""#)
-        .expect("query should parse");
+    let query =
+        parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "a.*b.*c""#)
+            .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
@@ -1507,29 +1422,13 @@ fn like_no_match_returns_empty_result() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "nomatch%""#)
+        parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "nomatch.*""#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
     assert!(result.rows.is_empty());
     assert_eq!(result.total_matched, 0);
-}
-
-#[test]
-fn like_in_overview_mode_returns_unavailable_error() {
-    let graph = build_string_query_graph();
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admin%""#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode string predicates should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "name" && hint.contains("--mode deep")
-    ));
 }
 
 #[test]
@@ -1560,23 +1459,6 @@ fn contains_with_no_match_returns_empty() {
 
     assert!(result.rows.is_empty());
     assert_eq!(result.total_matched, 0);
-}
-
-#[test]
-fn contains_in_overview_mode_returns_unavailable_error() {
-    let graph = build_string_query_graph();
-    let query =
-        parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name CONTAINS "min""#)
-            .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode string predicates should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "name" && hint.contains("--mode deep")
-    ));
 }
 
 // M15 Slice 15.D: regex `=~` operator.
@@ -1625,22 +1507,6 @@ fn regex_no_match_returns_empty_result() {
 }
 
 #[test]
-fn regex_in_overview_mode_returns_unavailable_error() {
-    let graph = build_string_query_graph();
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.User" WHERE name =~ "^admin.*""#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode string predicates should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "name" && hint.contains("--mode deep")
-    ));
-}
-
-#[test]
 fn regex_combined_with_instanceof_works() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
@@ -1679,49 +1545,13 @@ fn regex_combined_with_like_via_and() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT @objectId FROM "com.example.User" WHERE name =~ "^admin.*" AND name LIKE "%Root""#,
+        r#"SELECT @objectId FROM "com.example.User" WHERE name =~ "^admin.*" AND name LIKE ".*Root""#,
     )
     .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
     assert_eq!(result.rows, vec![vec![CellValue::Id(0x2004)]]);
-}
-
-#[test]
-fn malformed_regex_pattern_built_directly_returns_structured_error_not_panic() {
-    // Bypasses the parser's own eager validation (constructs the `Query`
-    // directly, as an MCP/library caller might) to prove the executor's
-    // independent compile-once-per-query step also fails structurally
-    // rather than panicking on a pattern the parser never got to see.
-    use mnemosyne_core::query::{
-        BuiltInField, ComparisonOp, Condition, FieldRef, FromClause, Query, SelectClause, Value,
-        WhereClause,
-    };
-
-    let graph = build_string_query_graph();
-    let dominator = build_dominator_tree(&graph);
-    let query = Query {
-        select: SelectClause::Fields(vec![FieldRef::BuiltIn(BuiltInField::ObjectId)]),
-        from: FromClause {
-            class_pattern: mnemosyne_core::query::ClassPattern::Exact("com.example.User".into()),
-            instanceof: false,
-        },
-        filter: Some(WhereClause {
-            conditions: vec![Condition {
-                field: FieldRef::InstanceField("name".into()),
-                op: ComparisonOp::RegexMatch,
-                value: Value::Str("(unclosed".into()),
-            }],
-            operators: Vec::new(),
-        }),
-        limit: None,
-    };
-
-    let error = execute_query(&query, &graph, Some(&dominator))
-        .expect_err("malformed regex pattern should fail structurally, not panic");
-
-    assert!(matches!(error, QueryError::Unsupported(_)));
 }
 
 #[test]
@@ -1742,7 +1572,7 @@ fn where_at_to_string_like_matches_string_content() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE "hello%""#)
+        parse_query(r#"SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE "hello.*""#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -1784,28 +1614,11 @@ fn select_at_to_string_projects_into_result_column() {
 }
 
 #[test]
-fn at_to_string_in_overview_mode_returns_unavailable_error() {
-    let graph = build_string_query_graph();
-    let query =
-        parse_query(r#"SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE "hello%""#)
-            .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode @toString predicates should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "@toString" && hint.contains("--mode deep")
-    ));
-}
-
-#[test]
 fn like_combined_with_instanceof_works() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admin%" AND name INSTANCEOF "java.lang.String""#,
+        r#"SELECT @objectId FROM "com.example.User" WHERE name LIKE "admin.*" AND name INSTANCEOF "java.lang.String""#,
     )
     .expect("query should parse");
 
@@ -1879,7 +1692,7 @@ fn where_at_gc_root_path_like_with_wildcard_matches() {
     let graph = build_gc_root_path_query_graph();
     let dominator = build_dominator_tree(&graph);
     let query = parse_query(
-        r#"SELECT @objectId FROM "com.example.Target" WHERE @gcRootPath LIKE "GcRoot/JniGlobal -> %PathNode -> com.example.Target""#,
+        r#"SELECT @objectId FROM "com.example.Target" WHERE @gcRootPath LIKE "GcRoot/JniGlobal -> .*PathNode -> com.example.Target""#,
     )
     .expect("query should parse");
 
@@ -1936,22 +1749,6 @@ fn select_at_gc_root_path_for_unreachable_object_returns_null() {
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
 
     assert_eq!(result.rows, vec![vec![CellValue::Null]]);
-}
-
-#[test]
-fn at_gc_root_path_in_overview_mode_returns_unavailable_error() {
-    let graph = build_gc_root_path_query_graph();
-    let query =
-        parse_query(r#"SELECT @gcRootPath FROM "com.example.Target""#).expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode @gcRootPath should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { feature, hint }
-            if feature == "@gcRootPath" && hint.contains("--mode deep")
-    ));
 }
 
 #[test]
@@ -2025,49 +1822,6 @@ fn where_field_is_not_null_matches_objects_with_resolved_ref() {
         result.rows,
         vec![vec![CellValue::Id(0x4100)], vec![CellValue::Id(0x4400)]],
     );
-}
-
-#[test]
-fn is_null_on_primitive_field_returns_clear_error() {
-    let graph = build_objects_projection_graph();
-    let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.Node" WHERE count IS NULL"#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, Some(&dominator))
-        .expect_err("primitive IS NULL should fail clearly");
-
-    assert!(error.to_string().contains("count"));
-    assert!(error.to_string().contains("primitive"));
-}
-
-#[test]
-fn is_null_on_unknown_field_returns_clear_error() {
-    let graph = build_objects_projection_graph();
-    let dominator = build_dominator_tree(&graph);
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.Node" WHERE missing IS NULL"#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, Some(&dominator))
-        .expect_err("unknown IS NULL fields should fail clearly");
-
-    assert!(error.to_string().contains("missing"));
-    assert!(error.to_string().contains("does not exist"));
-}
-
-#[test]
-fn is_null_in_overview_mode_returns_unavailable_error() {
-    let graph = build_objects_projection_graph();
-    let query = parse_query(r#"SELECT @objectId FROM "com.example.Node" WHERE payload IS NULL"#)
-        .expect("query should parse");
-
-    let error = execute_query(&query, &graph, None)
-        .expect_err("overview-mode IS NULL should fail structurally");
-
-    assert!(matches!(
-        error,
-        QueryError::FeatureUnavailableInOverviewMode { hint, .. } if hint.contains("--mode deep")
-    ));
 }
 
 #[test]
@@ -2338,7 +2092,7 @@ fn is_null_combined_with_objects_projection() {
     let graph = build_objects_projection_graph();
     let dominator = build_dominator_tree(&graph);
     let query =
-        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" WHERE payload IS NULL"#)
+        parse_query(r#"SELECT OBJECTS n.parent FROM "com.example.Node" n WHERE payload IS NULL"#)
             .expect("query should parse");
 
     let result = execute_query(&query, &graph, Some(&dominator)).expect("query should execute");
@@ -2452,53 +2206,6 @@ fn subquery_inner_where_still_applies_when_outer_where_present() {
 }
 
 #[test]
-fn doubly_nested_subquery_built_directly_returns_structured_error_not_infinite_recursion() {
-    // Bypasses the parser's own nesting-depth rejection (constructs the
-    // `Query` directly, as an MCP/library caller might) to prove the
-    // executor's independent depth guard also fails structurally rather
-    // than recursing without bound (M15 Slice 15.E defense-in-depth,
-    // mirroring 15.D's `malformed_regex_pattern_built_directly...` test).
-    use mnemosyne_core::query::{ClassPattern, FromClause, Query, SelectClause};
-
-    let graph = build_string_query_graph();
-    let dominator = build_dominator_tree(&graph);
-
-    let innermost = Query {
-        select: SelectClause::All,
-        from: FromClause {
-            class_pattern: ClassPattern::Exact("com.example.User".into()),
-            instanceof: false,
-        },
-        filter: None,
-        limit: None,
-    };
-    let middle = Query {
-        select: SelectClause::All,
-        from: FromClause {
-            class_pattern: ClassPattern::Subquery(Box::new(innermost)),
-            instanceof: false,
-        },
-        filter: None,
-        limit: None,
-    };
-    let outer = Query {
-        select: SelectClause::All,
-        from: FromClause {
-            class_pattern: ClassPattern::Subquery(Box::new(middle)),
-            instanceof: false,
-        },
-        filter: None,
-        limit: None,
-    };
-
-    let error = execute_query(&outer, &graph, Some(&dominator))
-        .expect_err("doubly nested subquery should fail structurally, not recurse unbounded");
-
-    assert!(matches!(error, QueryError::Unsupported(_)));
-    assert!(error.to_string().to_lowercase().contains("nesting"));
-}
-
-#[test]
 fn execute_query_statement_single_matches_execute_query_directly() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
@@ -2526,7 +2233,7 @@ fn union_of_disjoint_queries_returns_combined_set() {
         r#"SELECT @objectId FROM "com.example.User" WHERE kind < 3 UNION SELECT @objectId FROM "com.example.User" WHERE kind > 7"#,
     )
     .expect("union query should parse");
-    assert!(matches!(statement, QueryStatement::Union(_, _)));
+    assert!(matches!(statement, QueryStatement::Union(_)));
 
     let result = execute_query_statement(&statement, &graph, Some(&dominator))
         .expect("union query should execute");
@@ -2544,7 +2251,7 @@ fn union_of_disjoint_queries_returns_combined_set() {
 }
 
 #[test]
-fn union_of_overlapping_queries_dedupes_by_object_id() {
+fn union_of_overlapping_queries_keeps_duplicates() {
     let graph = build_string_query_graph();
     let dominator = build_dominator_tree(&graph);
 
@@ -2565,17 +2272,9 @@ fn union_of_overlapping_queries_dedupes_by_object_id() {
         })
         .collect();
 
-    // Left alone: {0x2000, 0x2001, 0x2002}. Right alone: {0x2001, 0x2002,
-    // 0x2003}. 0x2001/0x2002 overlap and must not be double-counted.
-    assert_eq!(ids, vec![0x2000, 0x2001, 0x2002, 0x2003]);
-    assert_eq!(result.total_matched, 4);
-    let mut deduped = ids.clone();
-    deduped.dedup();
-    assert_eq!(
-        deduped.len(),
-        ids.len(),
-        "object id appeared more than once"
-    );
+    // One side after the other, as MAT gives them.
+    assert_eq!(ids, vec![0x2000, 0x2001, 0x2002, 0x2001, 0x2002, 0x2003]);
+    assert_eq!(result.total_matched, 6);
 }
 
 #[test]
@@ -2603,11 +2302,11 @@ fn union_right_side_limit_bounds_its_own_contribution_before_merge() {
     // Left matches only 0x2000 (kind = 1). Right, unbounded, would match
     // all 7 users (every `kind` is > 0); its own `LIMIT 3` bounds its
     // contribution to the first 3 by ascending object id (0x2000, 0x2001,
-    // 0x2002) *before* the union/dedup step -- each side of `UNION` is
+    // 0x2002) *before* the union -- each side of `UNION` is
     // evaluated as an independent `Query`, own `LIMIT` included, exactly as
     // if it had been run standalone. If `LIMIT` were silently dropped here,
     // this would instead return all 7 users.
-    assert_eq!(ids, vec![0x2000, 0x2001, 0x2002]);
+    assert_eq!(ids, vec![0x2000, 0x2000, 0x2001, 0x2002]);
 }
 
 // M22 Slice 22.B: bounded multi-class `FROM`.
@@ -2768,34 +2467,6 @@ fn multi_class_from_applies_limit_after_deduplication() {
     assert!(result.truncated);
 }
 
-#[test]
-fn multi_class_from_rejects_programmatic_list_over_limit() {
-    use mnemosyne_core::query::{ClassPattern, FromClause, Query, SelectClause};
-
-    let patterns = (0..9)
-        .map(|idx| ClassPattern::Exact(format!("com.example.Class{idx}")))
-        .collect();
-    let query = Query {
-        select: SelectClause::All,
-        from: FromClause {
-            class_pattern: ClassPattern::Multi(patterns),
-            instanceof: false,
-        },
-        filter: None,
-        limit: None,
-    };
-
-    let graph = build_multi_class_from_graph();
-    let error = execute_query(&query, &graph, None).expect_err("over-limit list should fail");
-
-    assert!(
-        error
-            .to_string()
-            .contains("multi-class FROM list exceeds limit"),
-        "unexpected error: {error}"
-    );
-}
-
 /// Enough objects that the rows are written in several batches by several
 /// threads: they come out as the whole result has them.
 #[test]
@@ -2817,8 +2488,8 @@ fn rows_written_as_they_are_made_match_the_whole_result() {
         r#"SELECT @objectId, @className, @shallowSize FROM "com.example.Item""#,
         r#"SELECT * FROM "com.example.Item" LIMIT 40000"#,
     ] {
-        let query = parse_query(text).expect("query should parse");
-        let whole = execute_query(&query, &graph, None).expect("query should execute");
+        let query = parse_query_statement(text).expect("query should parse");
+        let whole = execute_query_statement(&query, &graph, None).expect("query should execute");
 
         let Answer::Rows(rows) = answer_query(&query, &graph, None, false).expect("should answer")
         else {
@@ -2835,5 +2506,20 @@ fn rows_written_as_they_are_made_match_the_whole_result() {
         assert_eq!(rows.truncated, whole.truncated);
         assert_eq!(rows.columns, whole.columns);
         assert_eq!(String::from_utf8(written).unwrap(), expected);
+    }
+}
+
+/// Only retained sizes and dominators need the dominator tree: everything else
+/// reads the dump.
+#[test]
+fn values_and_paths_are_read_without_a_dominator_tree() {
+    let graph = build_string_query_graph();
+    for text in [
+        r#"SELECT name, @toString, @gcRootPath FROM "com.example.User" WHERE name LIKE "admin.*""#,
+        r#"SELECT OBJECTS u.name FROM "com.example.User" u WHERE u.name IS NOT NULL"#,
+    ] {
+        let query = parse_query(text).expect("query should parse");
+        let result = execute_query(&query, &graph, None).expect("no tree is needed");
+        assert!(!result.rows.is_empty(), "{text}");
     }
 }

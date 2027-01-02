@@ -36,7 +36,7 @@ use mnemosyne_core::{
     diff::ObjectDiffReport,
     evaluate, focus_leaks, generate_ai_insights_async, parse_hprof_file_controlled,
     parse_hprof_file_with_options_controlled, parse_hprof_overview_file, propose_fix_with_config,
-    query::{execute_query_capped, parse_query, CellValue},
+    query::{execute_query_capped, parse_query_statement, CellValue},
     render_report,
     report::flamegraph::{collapse, render, CollapseOptions, FlameFormat, FlameRoot},
     AllPathsRequest, AnalysisMode, FixRequest, FixResponse, FixStyle, GcPathRequest, GcPathResult,
@@ -1289,7 +1289,7 @@ pub async fn query_heap(
 
     let result = spawn_blocking(move || -> Result<HeapQueryResult, String> {
         ensure_observer_not_cancelled(&background_observer)?;
-        let query = parse_query(&input.query).map_err(|error| error.to_string())?;
+        let query = parse_query_statement(&input.query).map_err(|error| error.to_string())?;
         let run = || execute_query_capped(&query, &graph, Some(&dominator), QUERY_ROW_LIMIT);
         let result = match background_observer.clone() {
             Some(observer) => {

@@ -828,34 +828,36 @@ mnemosyne-cli query heap.hprof "SELECT @objectId, @className FROM \"com.example.
 mnemosyne-cli query heap.hprof "SELECT @objectId, entries FROM \"com.example.BigCache\" LIMIT 10"
 ```
 
-Pseudo-attributes:
+The language follows Eclipse MAT's OQL:
 
-| Field | Semantics | Example |
-|---|---|---|
-| `@retainedSize` | Real retained bytes for each matched object. | `SELECT @objectId FROM "com.example.BigCache" WHERE @retainedSize > 1048576` |
-| `@toString` | The object's name: the text of a string, the value of a boxed number, the name of a thread or enum constant, and so on; null if its class has no names. Long names are cut. | `SELECT @objectId FROM "java.lang.String" WHERE @toString LIKE 'hello%'` |
-| `@gcRootPath` | Shortest GC-root path rendered as `GcRoot/... -> ... -> target`, or `null` for unreachable objects. | `SELECT @gcRootPath FROM "com.example.Target" WHERE @gcRootPath CONTAINS 'ThreadLocal'` |
+```text
+SELECT [AS RETAINED SET] [DISTINCT] * | OBJECTS x | item [AS name], ...
+FROM [INSTANCEOF] class, ... | (SELECT ...) | OBJECTS x, ... | outbounds(id) [alias]
+[WHERE condition] [LIMIT n]
+[UNION (SELECT ...)] ...
+```
 
-Operators:
+- A class is a plain name (`java.util.HashMap$Node`, `char[]`) or a quoted one, in which `*` stands for any text.
+- With an alias (`FROM java.lang.String s`), `s` is the current object. A bare name is one of its fields.
+- Values: `s.field.field`, `x[i]`, `x[a:b]` (both ends included, negative ones counted from the end), `+ - * /` (`/` gives a fraction), `toString(x)`, `toHex(n)`, `classof(x)`, and numbers, `'c'`, `"text"`, `0x...`, `true`, `false`, `null`.
+- Attributes: `@objectId`, `@objectAddress`, `@className`, `@name` (of a class), `@length`, `@usedHeapSize` (`@shallowSize`), `@retainedHeapSize` (`@retainedSize`), `@toString`, `@gcRootPath`.
+- Conditions, loosest first: `or`; `and`; `=` `!=`; `<` `>` `<=` `>=`, `[NOT] LIKE`, `[NOT] IN`, `implements`, `instanceof`, `IS [NOT] NULL`, `CONTAINS`, `=~`. Keywords may be in any case.
+- `LIKE` takes a regular expression that must match the whole text (`"java\..*"`); `=~` one that must match a part. The syntax is that of the `regex` crate: no lookaround and no backreferences.
+- `implements` takes MAT's object kinds (`IClass`, `IInstance`, `IClassLoader`, `IArray`, `IObjectArray`, `IPrimitiveArray`, `IObject`). For a class and its subclasses use `instanceof "name"`.
+- `IN` takes a list (`x IN (1, 2)`) or a sub-select that does not use the outer alias.
+- `UNION` puts the results one after another and keeps duplicates.
+- A value that cannot be computed (a missing field, an index outside the array) is `null`.
 
-| Operator | Semantics | Example |
-|---|---|---|
-| `LIKE` | SQL-style string pattern matching with `%` and `_` wildcards on built-in or retained instance fields. | `SELECT @objectId FROM "com.example.User" WHERE name LIKE 'admin%'` |
-| `CONTAINS` | Plain substring matching on built-in or retained instance fields. | `SELECT @objectId FROM "com.example.User" WHERE name CONTAINS 'min'` |
-| `OBJECTS x.field` | One-hop referent projection for object-reference fields. | `SELECT OBJECTS n.parent FROM "com.example.Node" WHERE payload IS NULL` |
-| `IS NULL` / `IS NOT NULL` | Nullability checks for object-reference fields. | `SELECT @objectId FROM "com.example.Node" WHERE payload IS NOT NULL` |
-| `=~` | Regex match on string-capable fields (uses the linear-time `regex` crate; malformed patterns fail at parse time). | `SELECT @objectId FROM "com.example.User" WHERE name =~ "^admin.*"` |
-| `outbounds(id)` / `inbounds(id)` / `dominators(id)` | Traversal functions in `FROM` clauses: outgoing references, incoming referrers, or immediate-dominator chain. | `SELECT @objectId FROM outbounds(1) WHERE @objectId = 3` |
-| Subqueries | One-level nesting via `FROM OBJECTS (SELECT ...)`. Deeper nesting returns a structured "nesting depth exceeded" error. | `SELECT * FROM OBJECTS (SELECT @objectId FROM "com.example.*" LIMIT 10)` |
-| `UNION` | Combine two queries; results deduplicated by object id. Each side's own `LIMIT` applies before the merge. | `SELECT @objectId FROM "A" WHERE x < 3 UNION SELECT @objectId FROM "A" WHERE x > 7` |
+```bash
+mnemosyne-cli query heap.hprof 'SELECT s, s.value.@length FROM java.lang.String s WHERE s.value.@length > 100'
+mnemosyne-cli query heap.hprof 'SELECT toString(t.name), t.@retainedHeapSize FROM INSTANCEOF java.lang.Thread t'
+```
 
-Other query notes:
+Other notes:
 
-- single-quoted string literals now work alongside double-quoted ones
-- `OBJECTS` is intentionally single-hop only in the shipped surface
-- `SELECT @gcRootPath` returns `Null` for matched objects that are unreachable from any GC root
+- `SELECT @gcRootPath` is `null` for objects unreachable from any GC root.
 - A path of more than 60 objects is written as its first and last 30 around `[K of N objects omitted]`, and a result holding paths stops taking rows at about 6 MB of text; a `Note:` says what was left out. `--full-paths` writes everything.
-- M7-4 baseline: [design/milestone-7-4-oql-targeted-expansion.md](archive/design/milestone-7-4-oql-targeted-expansion.md); M15 bounded expansion: [design/milestone-15-mat-backend-parity.md](archive/design/milestone-15-mat-backend-parity.md)
+- `dominators(id)` in `FROM` gives the chain of dominators above an object, not MAT's meaning; other functions of MAT, and Java method calls, are not supported yet.
 
 Expected output pattern:
 
@@ -865,9 +867,7 @@ Matched: 1
 0x00001000 | 42
 ```
 
-Mode behavior: the targeted M7-4 features depend on the deep graph-backed query path. The current `query` CLI already builds that deep path; when other callers reach the shared query engine without a deep graph, the runtime returns `FeatureUnavailableInOverviewMode` and the CLI reserves exit code `6` for that mismatch. Use overview-mode `parse` / `analyze` for large-dump triage, then come back to `query` when you need `@retainedSize`, `@toString`, `@gcRootPath`, `OBJECTS`, `IS NULL`, or `LIKE` / `CONTAINS` on retained instance fields. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
-
-Shipped beyond M7-4 + M15 (M22.B–C): bounded multi-class `FROM` and 1–3 hop `OBJECTS` (4+ hops rejected). Named deferrals (not silent gaps): `eval(...)` scriptlets, arbitrary-depth subquery nesting, live JVM attach, and MAT `.index` interchange. Corpus honesty: handbook-linked cases are `documentation-referenced` only — see [docs/evidence/m22-oql-compatibility.md](archive/evidence/m22-oql-compatibility.md). MAT golden / `mat-referenced` remain **NOT PROVEN** (0 cases). The M7-4 + M15 + M22 bounded list covers the highest-value MAT OQL workflows for heap triage without claiming golden MAT equivalency.
+Only `@retainedHeapSize` and `dominators()` need the dominator tree. Exit codes `10`-`13` apply to explicit `--snapshot <key>` cache errors (see [`snapshot`](#snapshot)).
 
 ### Duplicate primitive-array detection
 

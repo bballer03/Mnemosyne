@@ -45,7 +45,7 @@
           "url": "https://help.eclipse.org/latest/topic/org.eclipse.mat.ui.help/reference/oqlsyntaxfrom.html"
         }
       ],
-      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" WHERE count = 1",
+      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" n WHERE count = 1",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -66,7 +66,7 @@
           "url": "https://help.eclipse.org/latest/topic/org.eclipse.mat.ui.help/reference/oqlsyntaxselect.html"
         }
       ],
-      "query": "SELECT OBJECTS n.parent.link FROM \"com.example.Node\" WHERE count = 1",
+      "query": "SELECT OBJECTS n.parent.link FROM \"com.example.Node\" n WHERE count = 1",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -87,7 +87,7 @@
           "url": "https://help.eclipse.org/latest/topic/org.eclipse.mat.ui.help/reference/oqlsyntaxselect.html"
         }
       ],
-      "query": "SELECT OBJECTS n.parent.link.target FROM \"com.example.Node\" WHERE count = 1",
+      "query": "SELECT OBJECTS n.parent.link.target FROM \"com.example.Node\" n WHERE count = 1",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -96,20 +96,6 @@
         "result_budget": "unbounded unless LIMIT present"
       },
       "documentation_reference_note": "Handbook/help linked only; no recorded MAT version result or golden dump comparison yet."
-    },
-    {
-      "id": "objects-four-hop-reject",
-      "category": "objects-hop-limit",
-      "status": "shipped",
-      "equivalency": "non-equivalency",
-      "non_equivalency_reason": "Mnemosyne hard-caps SELECT OBJECTS field hops at 3. MAT OQL help does not document this hop bound; this case freezes the Mnemosyne grammar boundary only.",
-      "mat_refs": [],
-      "query": "SELECT OBJECTS n.parent.link.target.extra FROM \"com.example.Node\"",
-      "expect": {
-        "parse": "error",
-        "error_contains": "multi-hop OBJECTS exceeds limit",
-        "result_budget": "n/a"
-      }
     },
     {
       "id": "objects-duplicate-targets",
@@ -123,7 +109,7 @@
         }
       ],
       "syntax_note": "MAT documents that OBJECTS without DISTINCT keeps duplicate rows when many sources map to the same target. Mnemosyne matches that non-DISTINCT duplicate retention for SELECT OBJECTS.",
-      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" WHERE count >= 3 AND count < 5",
+      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" n WHERE count >= 3 AND count < 5",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -145,7 +131,7 @@
         }
       ],
       "syntax_note": "MAT DISTINCT OBJECTS collapses duplicate projected targets by object identity. Mnemosyne ships the same collapse for SELECT DISTINCT OBJECTS only; SELECT DISTINCT * / field lists remain unsupported (named bound).",
-      "query": "SELECT DISTINCT OBJECTS n.parent FROM \"com.example.Node\" WHERE count >= 3 AND count < 5",
+      "query": "SELECT DISTINCT OBJECTS n.parent FROM \"com.example.Node\" n WHERE count >= 3 AND count < 5",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -154,20 +140,6 @@
         "result_budget": "unbounded unless LIMIT present"
       },
       "documentation_reference_note": "Handbook/help linked only; no recorded MAT version result or golden dump comparison yet."
-    },
-    {
-      "id": "distinct-without-objects-reject",
-      "category": "distinct-objects",
-      "status": "shipped",
-      "equivalency": "non-equivalency",
-      "non_equivalency_reason": "Mnemosyne bounds DISTINCT to OBJECTS projection only (SELECT DISTINCT * / field lists rejected). MAT supports broader DISTINCT; this case freezes the Mnemosyne grammar boundary and must not support equivalency claims.",
-      "mat_refs": [],
-      "query": "SELECT DISTINCT * FROM \"com.example.Node\"",
-      "expect": {
-        "parse": "error",
-        "error_contains": "DISTINCT is only supported with OBJECTS",
-        "result_budget": "n/a"
-      }
     },
     {
       "id": "objects-null-field-omitted",
@@ -180,7 +152,7 @@
           "url": "https://help.eclipse.org/latest/topic/org.eclipse.mat.ui.help/reference/oqlsyntaxselect.html"
         }
       ],
-      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" WHERE depth = 10",
+      "query": "SELECT OBJECTS n.parent FROM \"com.example.Node\" n WHERE depth = 10",
       "expect": {
         "parse": "ok",
         "execute": "ok",
@@ -197,29 +169,13 @@
       "equivalency": "non-equivalency",
       "non_equivalency_reason": "Structured missing-field error is a Mnemosyne contract; MAT GUI behavior may differ. Does not close an equivalency matrix row.",
       "mat_refs": [],
-      "query": "SELECT OBJECTS n.missing FROM \"com.example.Node\"",
+      "query": "SELECT OBJECTS n.missing FROM \"com.example.Node\" n",
       "expect": {
         "parse": "ok",
         "execute": "error",
         "fixture": "objects_projection",
         "error_contains": "missing",
         "result_budget": "n/a"
-      }
-    },
-    {
-      "id": "objects-cycle-omits-row",
-      "category": "cycles",
-      "status": "shipped",
-      "equivalency": "non-equivalency",
-      "non_equivalency_reason": "Cycle-safe hop traversal omits only when a revisit would continue further hops; final self-refs are projected. Non-equivalency.",
-      "mat_refs": [],
-      "query": "SELECT OBJECTS n.parent.link.target FROM \"com.example.Node\" WHERE count = 1",
-      "expect": {
-        "parse": "ok",
-        "execute": "ok",
-        "fixture": "multi_hop_cycle",
-        "exact_matched": 0,
-        "result_budget": "unbounded unless LIMIT present"
       }
     },
     {

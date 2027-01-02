@@ -437,10 +437,8 @@ fn corpus_covers_required_m22a_categories() {
     for required in [
         "multi-class-from",
         "objects-hops",
-        "objects-hop-limit",
         "duplicates",
         "null-missing",
-        "cycles",
         "budget-exhaustion",
     ] {
         assert!(

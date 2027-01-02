@@ -49,6 +49,7 @@ import constant_arrays
 import string_queries
 import reference_statistics
 import finalizers
+import oql
 import selection
 import char_waste
 import components
@@ -2442,6 +2443,7 @@ def compare_dump(source, dump, show):
         ("waste in char arrays", None if no_graph else char_waste.diff(sys.modules[__name__], dump)),
         ("reference statistics", None if no_graph else reference_statistics.diff(sys.modules[__name__], dump)),
         ("finalizer overview", None if no_graph else finalizers.diff(sys.modules[__name__], dump)),
+        ("OQL", None if no_graph else oql.diff(sys.modules[__name__], dump)),
         ("sample objects", None if no_graph else selection.diff_sample_objects(sys.modules[__name__], dump)),
         ("select objects by field", None if no_graph else selection.diff_select_by_field(sys.modules[__name__], dump)),
         ("find strings", None if no_graph else string_queries.diff_find_strings(sys.modules[__name__], dump)),

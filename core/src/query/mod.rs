@@ -11,6 +11,7 @@ mod links;
 mod loaders;
 mod names;
 mod names_jdk;
+mod oql_eval;
 mod overview;
 mod parser;
 mod paths;
@@ -35,7 +36,8 @@ pub use registry::{
     ObjectSet, Objects, Page, QuerySpec, QueryTable, Retained, Row, Selection, QUERIES,
 };
 pub use types::{
-    BuiltInField, CellValue, ClassPattern, ComparisonOp, Condition, FieldRef, FromClause,
-    LogicalOp, Query, QueryError, QueryParseError, QueryResult, QueryStatement, SelectClause,
-    TraversalFunction, Value, WhereClause, MAX_MULTI_CLASS_FROM_LIST_SIZE, MAX_OBJECTS_FIELD_HOPS,
+    Arithmetic, Attribute, CellValue, ClassPattern, ComparisonOp, Expr, FromClause, Function,
+    InList, Kind, Pattern, Query, QueryError, QueryParseError, QueryResult, QueryStatement,
+    SelectClause, SelectItem, SelectKind, Source, TraversalFunction,
+    MAX_MULTI_CLASS_FROM_LIST_SIZE,
 };

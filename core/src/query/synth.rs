@@ -5,9 +5,22 @@ use crate::snapshot::Snapshot;
 /// MAT's limit, in UTF-16 units, so OQL gives the same text as in MAT.
 const MAX_SYNTH_TO_STRING_UNITS: usize = 1024;
 
-/// OQL `toString`: the object's name, null if it has none.
+/// OQL `toString`: the object's name, null if it has none. As in MAT, a
+/// control character is written as its escape, which `LIKE` then sees.
 pub(crate) fn synth_to_string(graph: &impl Snapshot, object_id: u64) -> CellValue {
-    shown_name(graph, object_id).map_or(CellValue::Null, CellValue::Str)
+    shown_name(graph, object_id).map_or(CellValue::Null, |name| CellValue::Str(escaped(name)))
+}
+
+fn escaped(name: String) -> String {
+    if !name.contains(|c: char| c < ' ') {
+        return name;
+    }
+    name.chars()
+        .map(|c| match c {
+            '\0'..='\x1f' => format!("\\u{:04x}", u32::from(c)),
+            _ => c.to_string(),
+        })
+        .collect()
 }
 
 pub(super) fn truncate_string(value: String) -> String {

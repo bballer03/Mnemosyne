@@ -293,17 +293,20 @@ mod tests {
         }
         add_object(&mut graph, 5100, 0x500, 32, &[]);
         let dom = crate::graph::build_dominator_tree(&graph);
-        let query = crate::query::parse_query(
+        let statement = crate::query::parse_query_statement(
             "SELECT @gcRootPath FROM \"com.example.Unreachable\" WHERE @objectAddress = \"0x000013EC\"",
         )
         .unwrap();
+        let crate::query::QueryStatement::Single(query) = &statement else {
+            panic!("one query");
+        };
         let text = |result: &crate::query::QueryResult| match &result.rows[0][0] {
             crate::query::CellValue::Str(path) => path.clone(),
             other => panic!("no path: {other:?}"),
         };
 
-        let cut = crate::query::execute_query(&query, &graph, Some(&dom)).unwrap();
-        let full = crate::query::execute_query_with_full_paths(&query, &graph, Some(&dom)).unwrap();
+        let cut = crate::query::execute_query(query, &graph, Some(&dom)).unwrap();
+        let full = crate::query::execute_query_with_full_paths(query, &graph, Some(&dom)).unwrap();
 
         assert_eq!(text(&full).split(" -> ").count(), 1 + 104);
         assert!(text(&cut).contains(" -> [44 of 104 objects omitted] -> "));
@@ -313,7 +316,7 @@ mod tests {
 
         // A caller that writes rows out gets the same ones, made as it goes.
         let Ok(crate::query::Answer::Rows(rows)) =
-            crate::query::answer_query(&query, &graph, Some(&dom), true)
+            crate::query::answer_query(&statement, &graph, Some(&dom), true)
         else {
             panic!("full paths are not held as a whole result");
         };

@@ -556,7 +556,7 @@ writes every row.
 ### Query Notes
 
 - query text accepts both single-quoted and double-quoted string literals
-- supported targeted-expansion operators include `LIKE`, `CONTAINS`, `OBJECTS x.field`, `IS NULL`, and `IS NOT NULL`
+- supported operators include `LIKE` (a regular expression), `CONTAINS`, `OBJECTS x.field`, `IS NULL`, and `IS NOT NULL`
 - `SELECT @gcRootPath` returns a joined `GcRoot/... -> ... -> target` string, or `Null` when the matched object is unreachable from any GC root
 - Long paths keep only their first and last 30 objects and large path results stop taking rows: `total_matched` counts all rows, `truncated` is set, and `paths_cut` counts the shortened rows returned
 - when callers reuse the shared query engine without a deep graph, failures use `error_details.code = "feature_unavailable_in_overview_mode"` and populate `error_details.details.feature` plus `error_details.details.hint`

@@ -30,8 +30,9 @@ use crate::{
         OperationProgressSnapshot,
     },
     query::{
-        execute_query_building, execute_query_capped, expand, html_report, open_row, parse_query,
-        run_query, Arrange, FlagValue, Objects, QuerySpec, ReportKind, QUERIES,
+        execute_query_building, execute_query_capped, expand, html_report, open_row,
+        parse_query_statement, run_query, Arrange, FlagValue, Objects, QuerySpec, ReportKind,
+        QUERIES,
     },
     report::flamegraph::{
         collapse, render, CollapseOptions, FlameFormat, FlameRoot, FRAME_CEILING,
@@ -1728,7 +1729,7 @@ fn tool_catalog() -> Value {
             },
             {
                 "name": "query_heap",
-                "description": "Execute an OQL-style query against the heap graph, including built-in fields plus retained instance fields when available.",
+                "description": "Run an OQL query (as Eclipse MAT's: SELECT ... FROM class alias WHERE ..., instance fields and field paths, x[i], @attributes, toString/toHex/classof, sub-selects, UNION). LIKE takes a regular expression.",
                 "params": [
                     keep_unreachable_param(),
                     { "name": "heap_path", "type": "string", "required": true, "description": "Path to the heap dump." },
@@ -2586,7 +2587,7 @@ async fn handle_request(packet: RpcRequest, config: &AppConfig) -> CoreResult<Va
                 )?;
                 (graph, None)
             };
-            let query = parse_query(&params.query)
+            let query = parse_query_statement(&params.query)
                 .map_err(|err| CoreError::InvalidInput(err.to_string()))?;
             let limit = params.limit.min(QUERY_ROW_CEILING as usize);
             let result = match &dominator {
