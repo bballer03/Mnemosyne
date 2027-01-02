@@ -27,7 +27,7 @@ def ask(d, dump, name, objects=None, expand=None):
     reply = d.subprocess.run(
         [str(d.BIN), "serve"], capture_output=True, text=True, check=True,
         input=json.dumps({"id": 1, "method": "run_" + name, "params": params}) + "\n")
-    return json.loads(reply.stdout.splitlines()[-1])
+    return json.loads(reply.stdout.rstrip("\n").split("\n")[-1])
 
 
 def cells(answer):

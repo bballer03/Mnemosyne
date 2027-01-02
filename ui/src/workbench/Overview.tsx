@@ -94,7 +94,7 @@ function Bars({ tab, onMenu, onQuery }: Pick<Props, "tab" | "onMenu" | "onQuery"
               key={row.id}
               aria-selected={object ? selected.has(String(row.id)) : undefined}
               tabIndex={object ? 0 : undefined}
-              title={object ? `${String(row.cells[name!])} @ ${String(row.cells[address!])}` : undefined}
+              title={object ? `${String(row.cells[name!])} @ ${String(row.cells[address!])}${row.name === undefined ? "" : ` "${row.name}"`}` : undefined}
               onFocus={object ? () => select(row) : undefined}
               onClick={object ? () => select(row) : undefined}
               onKeyDown={object ? (event) => onKey(event, row) : undefined}
@@ -110,6 +110,7 @@ function Bars({ tab, onMenu, onQuery }: Pick<Props, "tab" | "onMenu" | "onQuery"
             >
               <td className="wb-mono">
                 {object ? shortName(String(row.cells[name!])) : <span className="wb-muted">Everything else</span>}
+                {object && row.name !== undefined ? <span className="wb-muted"> "{row.name}"</span> : null}
               </td>
               <td className="wb-track">
                 <b data-rest={!object || undefined} style={{ width: `${percent}%` }} />

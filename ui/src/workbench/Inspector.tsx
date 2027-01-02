@@ -31,7 +31,7 @@ type Links = {
 };
 
 /** A reference: it can be selected, takes the row menu, and Enter lists it. */
-function Reference({ address, name, links }: { address: string; name: string; links: Links }) {
+function Reference({ address, name, called, links }: { address: string; name: string; called?: string; links: Links }) {
   const menu = (at: At) => {
     links.onSelect(address);
     links.onMenu(at, address);
@@ -41,7 +41,7 @@ function Reference({ address, name, links }: { address: string; name: string; li
       type="button"
       className="wb-reference"
       aria-pressed={links.selected === address}
-      title={`${name} @ ${address}`}
+      title={`${name} @ ${address}${called === undefined ? "" : ` "${called}"`}`}
       onClick={() => links.onSelect(address)}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -58,6 +58,7 @@ function Reference({ address, name, links }: { address: string; name: string; li
       }}
     >
       {name.startsWith('"') ? name : <ClassName name={name} />}
+      {called === undefined ? null : <i> "{called}"</i>}
     </button>
   );
 }
@@ -65,7 +66,9 @@ function Reference({ address, name, links }: { address: string; name: string; li
 /** A value of `object_info`: a link where it names an object. */
 function Value({ row, links }: { row: QueryRow; links: Links }) {
   const [, , value, address] = row.cells;
-  if (typeof address === "string") return <Reference address={address} name={String(value)} links={links} />;
+  // A value that is the object's text already says what it is called.
+  const called = / @ 0x[0-9A-F]+$/.test(String(value)) ? row.name : undefined;
+  if (typeof address === "string") return <Reference address={address} name={String(value)} called={called} links={links} />;
   if (value === null || value === "null") return <span className="wb-muted">null</span>;
   return <>{String(value)}</>;
 }
@@ -148,6 +151,7 @@ function Facts({
       <h2 className="wb-mono" title={what}>
         {isClass ? "class " : ""}
         {simple}
+        {object.name === undefined ? null : <span className="wb-muted"> "{object.name}"</span>}
       </h2>
       <p className="wb-muted wb-mono">
         {simple === name ? "(default package)" : name.slice(0, -simple.length - 1)}

@@ -13,6 +13,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::consumers::{self, Consumers};
+use super::names::label_name;
 use super::{
     execute_query_statement, leaks, parse_query_statement, CellValue,
     MAX_MULTI_CLASS_FROM_LIST_SIZE,
@@ -166,7 +167,7 @@ const SKIPPED_BY_DEFAULT: &str = r"java\..*|javax\..*|com\.sun\..*|sun\..*|jdk\.
 const GROUPINGS: [&str; 4] = [BY_CLASS, BY_SUPERCLASS, BY_CLASS_LOADER, BY_PACKAGE];
 
 /// What the bootstrap loader, which is no object, is called.
-const BOOTSTRAP: &str = "<bootstrap>";
+pub(super) const BOOTSTRAP: &str = "<bootstrap>";
 
 const INCLUDE_SUBCLASSES_FLAG: FlagSpec = flag(
     INCLUDE_SUBCLASSES,
@@ -1980,6 +1981,24 @@ impl QueryTable {
             }
         }
         about
+    }
+
+    /// Whether rows of this table can have a name: those with an address.
+    pub fn names_objects(&self) -> bool {
+        self.columns.iter().any(|column| column.name == "address")
+    }
+
+    /// What the one object `row` shows the address of is called, beside its
+    /// class: a thread's name, a string's text. Classes have none.
+    pub fn object_name(&self, row: &Row, snapshot: &impl Snapshot) -> Option<String> {
+        let at = self
+            .columns
+            .iter()
+            .position(|column| column.name == "address")?;
+        match row.cells.get(at)? {
+            &CellValue::Id(id) => label_name(snapshot, id),
+            _ => None,
+        }
     }
 
     /// Whether the rows also say how they are linked and whether they are

@@ -1931,6 +1931,9 @@ fn handle_run(args: RunArgs) -> Result<()> {
     if table.names_links() {
         names.extend(["field", "gc_roots"]);
     }
+    if table.names_objects() {
+        names.push("object_name");
+    }
     println!("{} {}", bold_label("Columns:"), names.join(", "));
     println!("{} {}", bold_label("Matched:"), table.len());
     let limit = args.limit.unwrap_or(usize::MAX);
@@ -1950,6 +1953,10 @@ fn handle_run(args: RunArgs) -> Result<()> {
                 escape_controls(&field),
                 about.roots.join(", ")
             );
+        }
+        if table.names_objects() {
+            let name = table.object_name(row, &graph).unwrap_or_default();
+            line = format!("{line} | {}", escape_controls(&name));
         }
         println!("{line}");
     }

@@ -87,7 +87,7 @@ def ours(d, dump, query, flags=()):
     reply = d.subprocess.run(
         [str(d.BIN), "serve"], capture_output=True, text=True, check=True,
         input=json.dumps({"id": 1, "method": "run_" + query, "params": params}) + "\n")
-    answer = json.loads(reply.stdout.splitlines()[-1])
+    answer = json.loads(reply.stdout.rstrip("\n").split("\n")[-1])
     if not answer.get("success"):
         raise d.ToolError(f"run_{query} failed: {answer}")
     result = answer["result"]

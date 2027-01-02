@@ -106,7 +106,7 @@ class Ours:
         reply = self.d.subprocess.run(
             [str(self.d.BIN), "serve"], capture_output=True, text=True, check=True,
             input=json.dumps({"id": 1, "method": "run_" + query, "params": params}) + "\n")
-        answer = json.loads(reply.stdout.splitlines()[-1])
+        answer = json.loads(reply.stdout.rstrip("\n").split("\n")[-1])
         if not answer.get("success") or "more" in answer["result"]:
             raise self.d.ToolError(f"run_{query} {params}: {str(answer)[:500]}")
         return [[None if cell == "Null" else next(iter(cell.values())) for cell in row]
@@ -124,7 +124,7 @@ class Ours:
                         for at, path in enumerate(paths))
         reply = self.d.subprocess.run([str(self.d.BIN), "serve"], capture_output=True, text=True,
                                       check=True, input=lines)
-        answers = {a["id"]: a for a in map(json.loads, reply.stdout.splitlines()) if "id" in a}
+        answers = {a["id"]: a for a in map(json.loads, filter(None, reply.stdout.split("\n"))) if "id" in a}
         for at, path in enumerate(paths):
             if not answers.get(at, {}).get("success"):
                 raise self.d.ToolError(f"run_{self.query} {path}: {answers.get(at)}")

@@ -59,6 +59,7 @@ export type Selected = {
   cells: QueryCell[];
   atLeast?: boolean;
   subject?: string;
+  name?: string;
   about?: About;
 };
 

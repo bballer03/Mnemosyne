@@ -7,6 +7,7 @@ use crate::hprof::{field_types, FieldValue, ObjectId, ObjectKind};
 use crate::snapshot::Snapshot;
 
 use super::inspect::decimal;
+use super::registry::BOOTSTRAP;
 
 /// MAT reads no more of an array's start than this.
 const SHOWN: usize = 1024;
@@ -50,6 +51,23 @@ impl<S: Snapshot> Fields<'_, S> {
 fn fields<S: Snapshot>(snapshot: &S, id: ObjectId) -> Option<Fields<'_, S>> {
     let all = snapshot.fields(snapshot.object(id)?);
     Some(Fields { snapshot, all })
+}
+
+/// A label holds this many UTF-16 units of a name, as MAT's labels do.
+const NAME_UNITS: usize = 256;
+
+/// The name as it is written beside an object: cut if long, `None` if empty.
+pub(super) fn label_name(snapshot: &impl Snapshot, id: ObjectId) -> Option<String> {
+    // The one object that has no address is the bootstrap loader.
+    if id == 0 {
+        return Some(BOOTSTRAP.to_string());
+    }
+    let name = object_name(snapshot, id).filter(|name| !name.is_empty())?;
+    let units: Vec<u16> = name.encode_utf16().take(NAME_UNITS + 1).collect();
+    Some(match units.len() > NAME_UNITS {
+        true => format!("{}...", String::from_utf16_lossy(&units[..NAME_UNITS])),
+        false => name,
+    })
 }
 
 /// The name of the object at `id`, if its class is one that has names.
@@ -152,8 +170,147 @@ fn by_fields(snapshot: &impl Snapshot, id: ObjectId, class: &str) -> Option<Opti
         "sun.util.locale.BaseLocale" => locale(&read()?),
         "java.lang.reflect.Field" | "java.lang.reflect.Method" => member(&read()?, false),
         "java.lang.reflect.Constructor" => member(&read()?, true),
+        "java.lang.StackTraceElement" => stack_frame(&read()?),
+        "java.math.BigInteger" => big_integer(&read()?),
+        "java.math.BigDecimal" => big_decimal(&read()?),
+        "java.net.Inet6Address" => {
+            let fields = read()?;
+            match fields.reference("holder6") {
+                Some(holder) => ipv6(&self::fields(snapshot, holder)?),
+                None => ipv6(&fields),
+            }
+        }
+        "java.net.Inet6Address$Inet6AddressHolder" => ipv6(&read()?),
+        "java.net.InetAddress" | "java.net.InetSocketAddress" => {
+            let fields = read()?;
+            // Older classes have the fields of the holder themselves.
+            match fields.reference("holder") {
+                Some(holder) => object_name(snapshot, holder),
+                None if class == "java.net.InetAddress" => ipv4(&fields),
+                None => socket_address(&fields),
+            }
+        }
+        "java.net.InetAddress$InetAddressHolder" => ipv4(&read()?),
+        "java.net.InetSocketAddress$InetSocketAddressHolder" => socket_address(&read()?),
         _ => return None,
     })
+}
+
+/// `class.method() (file:line)`, as far as the frame says.
+fn stack_frame(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let class = fields.text("declaringClass")?;
+    let mut text = format!("{class}.{}()", fields.text("methodName")?);
+    let line = fields.long("lineNumber").filter(|&line| line > 0);
+    match (fields.text("fileName"), line) {
+        (Some(file), Some(line)) => text = format!("{text} ({file}:{line})"),
+        (Some(file), None) => text = format!("{text} ({file})"),
+        (None, Some(line)) => text = format!("{text} {line}"),
+        (None, None) => {}
+    }
+    Some(text)
+}
+
+/// A number of more words than this gets no name: writing it in decimal takes
+/// time with the square of its length.
+const NUMBER_WORDS: usize = 4096;
+
+/// The sign and the big-endian words of `mag`, in decimal.
+fn big_integer(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let sign = fields.long("signum")?;
+    let snapshot = fields.snapshot;
+    let mag = snapshot.object(fields.reference("mag")?)?;
+    let ObjectKind::PrimitiveArray { length, .. } = mag.kind() else {
+        return None;
+    };
+    let data = mag.field_data();
+    if length as usize > NUMBER_WORDS || data.len() != length as usize * 4 {
+        return None;
+    }
+    let mut words: Vec<u32> = data
+        .chunks_exact(4)
+        .map(|word| u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
+        .collect();
+    // Nine digits at a time, the last ones first.
+    const PART: u64 = 1_000_000_000;
+    let mut parts = Vec::new();
+    while words.iter().any(|&word| word != 0) {
+        let mut rest = 0;
+        for word in &mut words {
+            let value = (rest << 32) | u64::from(*word);
+            *word = (value / PART) as u32;
+            rest = value % PART;
+        }
+        parts.push(rest);
+    }
+    let mut text = match parts.pop() {
+        Some(first) if sign < 0 => format!("-{first}"),
+        Some(first) => first.to_string(),
+        None => return Some("0".to_string()),
+    };
+    for part in parts.iter().rev() {
+        text.push_str(&format!("{part:09}"));
+    }
+    Some(text)
+}
+
+/// As `toPlainString` writes it: no exponent.
+fn big_decimal(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let scale = fields.long("scale")?;
+    // A value that fits in a `long` is held there, the smallest one aside.
+    let digits = match fields.long("intCompact") {
+        Some(value) if value != i64::MIN => value.to_string(),
+        _ => {
+            let whole = fields.reference("intVal")?;
+            big_integer(&self::fields(fields.snapshot, whole)?)?
+        }
+    };
+    let (sign, digits) = match digits.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", digits.as_str()),
+    };
+    // No more zeros than a label can show.
+    let places = usize::try_from(scale.unsigned_abs()).ok()?;
+    if places > SHOWN {
+        return None;
+    }
+    Some(if scale <= 0 {
+        let zeros = if digits == "0" { 0 } else { places };
+        format!("{sign}{digits}{}", "0".repeat(zeros))
+    } else if digits.len() > places {
+        let (before, after) = digits.split_at(digits.len() - places);
+        format!("{sign}{before}.{after}")
+    } else {
+        format!("{sign}0.{}{digits}", "0".repeat(places - digits.len()))
+    })
+}
+
+/// `host/a.b.c.d`, the host if one is kept.
+fn ipv4(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let [a, b, c, d] = i32::try_from(fields.long("address")?).ok()?.to_be_bytes();
+    let address = format!("{a}.{b}.{c}.{d}");
+    Some(match fields.text("hostName") {
+        Some(host) => format!("{host}/{address}"),
+        None => address,
+    })
+}
+
+/// The eight groups, none of them left out.
+fn ipv6(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let bytes = fields.snapshot.object(fields.reference("ipaddress")?)?;
+    let data = bytes.field_data();
+    let groups = (data.len() == 16).then(|| data.chunks_exact(2))?;
+    let groups: Vec<String> = groups
+        .map(|pair| format!("{:x}", u16::from_be_bytes([pair[0], pair[1]])))
+        .collect();
+    Some(groups.join(":"))
+}
+
+/// `address:port`. As MAT: the host name of an unresolved address is left out.
+fn socket_address(fields: &Fields<'_, impl Snapshot>) -> Option<String> {
+    let address = fields.reference("addr");
+    let address = address.and_then(|to| object_name(fields.snapshot, to));
+    let port = fields.long("port")?;
+    Some(format!("{}:{port}", address.unwrap_or_default()))
 }
 
 /// A string made when first asked for, or else the parts it is made of.

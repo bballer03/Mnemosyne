@@ -37,6 +37,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import unicodedata
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -245,7 +246,7 @@ def info_rows(dump, address, section=None):
             raise ToolError(out.stderr.strip()[-500:])
         # name | type | value | address; a value can hold the separator.
         return [(cells[0], cells[1], " | ".join(cells[2:-1]), cells[-1])
-                for cells in (line.split(" | ") for line in out.stdout.splitlines())
+                for cells in (line.split(" | ") for line in without_names(out.stdout).splitlines())
                 if len(cells) >= 4]
     rows = ask()
     if section is None:
@@ -304,6 +305,63 @@ def java_text(text):
     text = re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), text)
     # Joins surrogate pairs; a lone one becomes U+FFFD, as in Mnemosyne.
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def shown_name(text):
+    """A name as `run` writes it: control characters escaped."""
+    short = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    return "".join(short.get(c) or (f"\\u{ord(c):04x}" if unicodedata.category(c) == "Cc" else c)
+                   for c in text)
+
+
+def mat_name_form(name):
+    """A text name as MAT's label has it: anything outside printable ASCII as
+    \\uXXXX, and cut after 256 characters of that. Ours is cut after 256 of the
+    text itself."""
+    cut = name.endswith("...") and len(name.encode("utf-16-le", "surrogatepass")) == 259 * 2
+    units = (name[:-3] if cut else name).encode("utf-16-le", "surrogatepass")
+    units = struct.unpack(f"<{len(units) // 2}H", units)
+    text = "".join(chr(u) if 32 <= u < 127 else f"\\u{u:04x}" for u in units)
+    return text[:256] + "..." if cut or len(text) > 256 else text
+
+
+def diff_object_names(dump):
+    """[(address, MAT, ours)] for every object whose label names it differently."""
+    text = mat_query(dump, 'oql "SELECT s.@objectAddress, s.@displayName FROM INSTANCEOF java.lang.Object s"')
+    # A name can hold a line break, so a record ends where the next one starts.
+    parts = re.split(r"(?m)^(\d+),", text.partition("\n")[2])
+    mat = {}
+    for address, record in zip(parts[1::2], parts[2::2]):
+        label = record.removesuffix("\n").removesuffix(",")
+        if label.startswith('"'):
+            label = label[1:-1].replace('""', '"')
+        found = re.match(r"(?s).*? @ 0x[0-9a-f]+(?:  (.*))?$", label)
+        if not found:
+            raise ToolError(f"no object read from MAT's label {label[:100]!r}")
+        mat[int(address)] = found[1] or ""
+    if mat.get(0) == "<system class loader>":
+        mat[0] = "<bootstrap>"  # our words for it
+    lines = our_rows(dump, ["list_objects", "java.lang.Object", "-include_subclasses",
+                            "-include_class_instance"])
+    ours = {int(line.split(" | ")[0], 16): name or ""
+            for line, name in zip(lines, LAST.names)}
+
+    def same(theirs, name):
+        if theirs is None or name is None:
+            return False
+        # MAT's text is read with every line break as a line feed. MAT
+        # sign-extends a Latin-1 byte, and escapes only the names that are text.
+        if all(c < "\u0100" for c in name):
+            theirs = re.sub(r"\\uff([89a-f][0-9a-f])", r"\\u00\1", theirs)
+        # A lone surrogate is U+FFFD in our text, as in `diff_strings`.
+        theirs = re.sub(
+            r"(\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2})|\\ud[89a-f][0-9a-f]{2}",
+            lambda m: m[1] or "\\ufffd", theirs)
+        read = name.replace("\r\n", "\n").replace("\r", "\n")
+        return theirs in (name, read, mat_name_form(name))
+
+    return [(hex(a), mat.get(a), ours.get(a))
+            for a in sorted(mat.keys() | ours.keys()) if not same(mat.get(a), ours.get(a))]
 
 
 def diff_strings(dump, classes, name="java.lang.String"):
@@ -1346,7 +1404,7 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         options += ["--sort", sort]
     for criteria in filters:
         options += ["--filter", criteria]
-    run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out)
+    run([str(BIN), "run", str(dump), *KEEP_OURS, *options, *arguments], out, keep_names=True)
     told = dict(line.split(": ", 1) for line in out.read_text().partition("Matched:")[0].splitlines()
                 if line.startswith(("Selection:", "OQL:")))
     lines = out.read_text().partition("Matched:")[2].splitlines()[1:]
@@ -1399,11 +1457,14 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         result["rows"] += page["rows"]
         if "has_children" in result:
             result["has_children"] += page["has_children"]
+        if "object_names" in result:
+            result["object_names"] += page["object_names"]
         if "more" in page:
             result["more"] = page["more"]
         else:
             del result["more"]
     LAST.rows = result["rows"]
+    LAST.names = result.get("object_names", [])
     LAST.selection = selection = result.get("selection")
     if row and told != {
             "Selection": f"{selection['objects']} objects, {selection['description']} "
@@ -1420,6 +1481,10 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
     # A cell with no value is the bare word "Null".
     tool = [" | ".join("null" if cell == "Null" else shown(*next(iter(cell.items()))) for cell in cells)
             for cells in result["rows"]]
+    # The name is the last cell of a line of `run`; `diff_object_names` compares
+    # the names with MAT's, so the other checks get the rows without them.
+    names = [f" | {shown_name(name or '')}" for name in result.get("object_names", [])]
+    names = names or [""] * len(tool)
     more = result.get("more")
     if more:
         totals = "".join(f", {c['name']} {more[c['name']]}" for c in result["columns"] if c["total"])
@@ -1433,7 +1498,8 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
                 raise ToolError(f"run_{name}: the total of {column['name']} is not the sum of its rows")
     # A line of `run` can hold line breaks from a name, so compare the text.
     shown_rows = len(tool) - 1
-    if (complete and result["total_rows"] != shown_rows) or "\n".join(tool).splitlines() != lines:
+    told_rows = [line + name for line, name in zip(tool, names)] + tool[len(names):]
+    if (complete and result["total_rows"] != shown_rows) or "\n".join(told_rows).splitlines() != lines:
         raise ToolError(f"run_{name} and `run {name}` differ for {values} row {row} {expand}")
     return "\n".join(tool[:-1]).splitlines()
 
@@ -2355,7 +2421,29 @@ def mat_env():
     return None  # MAT then says itself which version it needs.
 
 
-def run(command, log, env=None):
+def without_names(text):
+    """The output of `run` without its object_name column, which is the last and
+    whose cells hold no line break. `diff_object_names` compares the names."""
+    head, columns, rest = ("\n" + text).partition("\nColumns: ")
+    names, _, rest = rest.partition("\n")
+    names = names.split(", ")
+    if not columns or names[-1] != "object_name":
+        return text
+    matched, _, rest = rest.partition("\n")
+    kept, row = [], []
+    for line in rest.split("\n"):
+        if not row and (line.startswith(("Not shown:", "Total:")) or not line):
+            kept.append(line)
+            continue
+        row.append(line)
+        record = "\n".join(row)
+        if record.count(" | ") >= len(names) - 1:
+            kept.append(" | ".join(record.split(" | ", len(names) - 1)[:-1]))
+            row = []
+    return "\n".join([head, "Columns: " + ", ".join(names[:-1]), matched, *kept, *row])[1:]
+
+
+def run(command, log, env=None, keep_names=False):
     with open(log, "w") as out:
         status = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, env=env).returncode
     # On stderr with a file of several heaps; the checks read what comes on stdout.
@@ -2363,6 +2451,9 @@ def run(command, log, env=None):
     if "note: the file holds " in text:
         Path(log).write_text(re.sub(r"(?m)^note: the file holds .*\n", "", text),
                              errors="surrogateescape")
+    if command[1:2] == ["run"] and not keep_names:
+        text = Path(log).read_text(errors="surrogateescape")
+        Path(log).write_text(without_names(text), errors="surrogateescape")
     if status:
         raise ToolError(f"{command[0]} exited {status}:\n{Path(log).read_text()[-2000:]}")
 
@@ -2645,6 +2736,7 @@ def compare_dump(source, dump, show):
     ]
     sections += [
         ("cache of a removed copy", None if no_graph else diff_copied_cache(dump)),
+        ("object names", None if no_graph else diff_object_names(dump)),
         ("instance field values", diff_fields(dump, mat)),
         ("static field values", None if no_graph else diff_statics(dump, mat)),
         ("string values", None if no_graph else diff_strings(dump, mat)),

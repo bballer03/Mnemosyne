@@ -230,7 +230,7 @@ def whole(d, dump, name, options, wanted):
             [str(d.BIN), "serve"], capture_output=True, text=True, check=True,
             input=json.dumps({"id": 1, "method": "run_" + name,
                               "params": {**params, "offset": len(rows)}}) + "\n")
-        answer = json.loads(reply.stdout.splitlines()[-1])
+        answer = json.loads(reply.stdout.rstrip("\n").split("\n")[-1])
         if not answer.get("success"):
             return [], str(answer)[:300]
         page = [tuple(entry_text(None if c == "Null" else c["Str"]) for c in row)

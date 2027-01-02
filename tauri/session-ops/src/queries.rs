@@ -225,6 +225,9 @@ pub struct QueryRow {
     /// The address of the one object or class the row stands for, if it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// What the object is called beside its class and address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Field names, text value and roots of a row of an object list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
@@ -450,6 +453,7 @@ impl QueryResult {
                 .map(|(id, row)| QueryRow {
                     id,
                     subject: row.subject(graph).map(|id| format!("0x{id:08X}")),
+                    name: table.object_name(row, graph),
                     about: about.next(),
                     at_least: self
                         .retained

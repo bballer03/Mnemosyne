@@ -55,7 +55,7 @@ def generate():
                 stdout=sys.stderr,
             )
         paths.append(path)
-    return [*paths, two_heaps(classes), text_values(classes), garbage_cycles(),
+    return [*paths, two_heaps(classes), text_values(classes), names(classes), garbage_cycles(),
             leaky(classes), component(classes),
             duplicates(classes), lists(classes)]
 
@@ -180,6 +180,15 @@ def garbage_cycles():
                                 0x1300, *targets))
     path.write_bytes(b"JAVA PROFILE 1.0.2\0" + struct.pack(">IQ", 4, 0) + b"".join(head)
                      + record(0x0C, b"".join(heap)) + record(0x2C, b""))
+    return path
+
+
+def names(classes):
+    path = OUT / "names.hprof"
+    if not path.exists():
+        subprocess.run(["javac", "-d", str(classes), str(HERE / "Names.java")], check=True)
+        subprocess.run(["java", "-Xmx256m", "-cp", str(classes), "Names", str(path)],
+                       check=True, stdout=sys.stderr)
     return path
 
 

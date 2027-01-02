@@ -2159,6 +2159,10 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
         let rows: Vec<_> = shown.iter().map(|row| row.as_ref()).collect();
         result["about"] = serde_json::to_value(table.about(&rows, &graph, &dominator))?;
     }
+    if table.names_objects() {
+        let names = shown.iter().map(|row| table.object_name(row, &graph));
+        result["object_names"] = names.collect::<Vec<_>>().into();
+    }
     if table.tree {
         result["has_children"] = shown
             .iter()

@@ -2,6 +2,17 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q106 (2027-01-02) P2-31: where the name goes in `run` and MCP
+
+Choice: `run` gets a last column `object_name` (empty if the object has none) in
+every table with an `address` column, and the `run_*` MCP tools get
+`object_names`, one entry (or null) per row. No other column changes. The name is
+the object's text as it is, cut after 256 characters; MAT writes text outside
+printable ASCII as \uXXXX and cuts that form. The loader at address 0 is
+"<bootstrap>", as elsewhere in our output.
+Reason: a script that reads columns by place keeps its places.
+Answer:
+
 ## Q105 (2027-01-02) Gate 13: are MAT's object names part of phase 2?
 
 Choice: yes, new row P2-31. MAT writes a thread's name beside it and the

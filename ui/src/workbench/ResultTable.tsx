@@ -51,6 +51,10 @@ export function ClassName({ name }: { name: string }) {
   );
 }
 
+export function ObjectName({ name }: { name: string | undefined }) {
+  return name === undefined ? null : <span className="wb-value" title={name}>"{name}"</span>;
+}
+
 export function ResultValue({ column, value }: { column: QueryColumn; value: QueryCell }) {
   if (value === null) return <i>null</i>;
   if (Array.isArray(value)) {
@@ -68,9 +72,20 @@ export function ResultValue({ column, value }: { column: QueryColumn; value: Que
   return <span title={String(value)}>{String(value)}</span>;
 }
 
-/** An object as one value: the field that links it, class, address, text and roots.
+/** A cell of a flat list: the class of a named object has the name after it. */
+function NamedValue({ column, value, name }: { column: QueryColumn; value: QueryCell; name?: string }) {
+  if (column.name !== "class" || name === undefined) return <ResultValue column={column} value={value} />;
+  return (
+    <span className="wb-object">
+      <ClassName name={String(value)} />
+      <ObjectName name={name} />
+    </span>
+  );
+}
+
+/** An object as one value: the field that links it, class, address, name and roots.
  * A group of objects has a name and no address. */
-function ObjectValue({ cells, columns, about }: { cells: QueryCell[]; columns: QueryColumn[]; about?: About }) {
+function ObjectValue({ cells, columns, name, about }: { cells: QueryCell[]; columns: QueryColumn[]; name?: string; about?: About }) {
   const of = (name: string) => String(cells[columns.findIndex((column) => column.name === name)]);
   const group = cells[columns.findIndex((column) => column.name === "address")] === null;
   return (
@@ -78,7 +93,7 @@ function ObjectValue({ cells, columns, about }: { cells: QueryCell[]; columns: Q
       {about?.field ? <span className="wb-field" title={about.field}>{about.field}</span> : null}
       <ClassName name={of("class")} />
       {group ? null : <i>@ {of("address")}</i>}
-      {about?.value !== undefined ? <span className="wb-value" title={about.value}>"{about.value}"</span> : null}
+      <ObjectName name={name} />
       {about?.roots?.length ? <i className="wb-roots">{about.roots.join(", ")}</i> : null}
     </span>
   );
@@ -287,14 +302,14 @@ function Retained({ value, atLeast, onAsk, busy }: { value: QueryCell; atLeast?:
 }
 
 /** What the "Object" cell of a row says, as one text. */
-function objectText(cells: QueryCell[], columns: QueryColumn[], about?: About): string {
+function objectText(cells: QueryCell[], columns: QueryColumn[], name?: string, about?: About): string {
   const of = (name: string) => cells[columns.findIndex((column) => column.name === name)];
   const address = of("address");
   return [
     about?.field,
     String(of("class")),
     address === null ? undefined : `@ ${String(address)}`,
-    about?.value === undefined ? undefined : `"${about.value}"`,
+    name === undefined ? undefined : `"${name}"`,
     about?.roots?.join(", "),
   ]
     .filter(Boolean)
@@ -361,9 +376,10 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
 
   const picked = (
     path: number[],
-    { cells, atLeast, subject, about }: Omit<Selected, "key" | "path">,
+    { cells, atLeast, subject, name, about }: Omit<Selected, "key" | "path">,
   ): Selected => ({
     subject,
+    name,
     about,
     key: keyOf(path),
     path,
@@ -442,10 +458,11 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     if (share) head.push("Share of heap");
     const line = (row: Selected) => {
       const cells = drawn.map(({ column, at: n }) => {
-        if (joined && column.name === treeColumn) return objectText(row.cells, columns, row.about);
+        if (joined && column.name === treeColumn) return objectText(row.cells, columns, row.name, row.about);
         // A size not worked out is left empty.
         if (n === retained) return row.cells[n] === null ? "" : `${row.atLeast ? "≥ " : ""}${sizeCell(Number(row.cells[n]))}`;
-        return cellText(column, row.cells[n]!);
+        const text = cellText(column, row.cells[n]!);
+        return column.name === "class" && row.name !== undefined ? `${text} "${row.name}"` : text;
       });
       if (share) {
         const part = row.cells[retained] ?? row.cells[columns.findIndex((column) => column.name === share.of)];
@@ -644,16 +661,16 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
                   <span />
                 )}
                 {joined ? (
-                  <ObjectValue cells={item.row.cells} columns={columns} about={item.row.about} />
+                  <ObjectValue cells={item.row.cells} columns={columns} name={item.row.name} about={item.row.about} />
                 ) : (
-                  <ResultValue column={column} value={item.row.cells[n]!} />
+                  <NamedValue column={column} value={item.row.cells[n]!} name={item.row.name} />
                 )}
               </span>
             ) : n === retained ? (
               // A group in a tree of objects has no size, and nothing to calculate one.
               joined && item.row.cells[n] === null ? null : <Retained value={item.row.cells[n]!} atLeast={item.row.atLeast} busy={busy} onAsk={() => ask(item.path)} />
             ) : (
-              <ResultValue column={column} value={item.row.cells[n]!} />
+              <NamedValue column={column} value={item.row.cells[n]!} name={item.row.name} />
             )}
           </td>
         ))}

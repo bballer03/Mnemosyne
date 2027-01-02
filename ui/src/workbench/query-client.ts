@@ -19,8 +19,6 @@ export type QueryCell = string | number | boolean | null | [part: number, whole:
 export type About = {
   /** The fields that make the link to the row above. */
   field?: string;
-  /** The text of a string or `char[]`. */
-  value?: string;
   roots?: string[];
   /** How many rows the row opens to. */
   children: number;
@@ -34,6 +32,8 @@ export type QueryRow = {
   cells: QueryCell[];
   hasChildren: boolean;
   atLeast?: boolean;
+  /** What the object is called beside its class and address. */
+  name?: string;
   about?: About;
   subject?: string;
 };

@@ -469,7 +469,6 @@ test("the query console shows the first 1000 rows of a large result and counts t
   }
 }, 120_000);
 
-/** The rows `mnemosyne-cli run` prints, as the cells the host sends. */
 /** Run a query of the whole heap from the palette. */
 /** The workbench opens on the overview; the histogram is a link on it. */
 async function openHistogram(page: Page) {
@@ -482,13 +481,15 @@ async function runQuery(page: Page, query: string) {
   await page.keyboard.press("Enter");
 }
 
-function cliRows(args: string[]): string[] {
+/** The rows of `run`; `named` keeps the object names, the last column. */
+function cliRows(args: string[], named = false): string[] {
   const out = Bun.spawnSync([resolve(process.env.MNEMOSYNE_CLI!), "run", resolve(DUMP!), ...args]);
   expect(out.exitCode).toBe(0);
-  return out.stdout
-    .toString()
-    .split("\n")
-    .filter((line) => line.includes(" | "));
+  const text = out.stdout.toString();
+  const columns = /^Columns: (.*)$/m.exec(text)?.[1]?.split(", ") ?? [];
+  const rows = text.split("\n").filter((line) => line.includes(" | "));
+  if (named || columns.at(-1) !== "object_name") return rows;
+  return rows.map((line) => line.split(" | ").slice(0, columns.length - 1).join(" | "));
 }
 
 type QueryPage = {
@@ -3260,3 +3261,43 @@ test("a long sort is said in the footer and is cancelled there", async () => {
     await server.exited;
   }
 }, 240_000);
+
+test("objects are named beside class and address, as the CLI names them", async () => {
+  const { MNEMOSYNE_CLI, NAMES_SCREENSHOT } = process.env;
+  if (!DUMP || !MNEMOSYNE_WEB || !MNEMOSYNE_CLI) throw new Error("set DUMP, MNEMOSYNE_WEB and MNEMOSYNE_CLI");
+  const server = Bun.spawn([resolve(MNEMOSYNE_WEB), resolve(DUMP), "--ui", resolve(import.meta.dir, "../dist")], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const first = await server.stdout.getReader().read();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(new TextDecoder().decode(first.value).trim());
+    await inWorkbench(page);
+
+    // Every thread, each with the name `run` gives it, the last cell.
+    const query = "list_objects java.lang.Thread -include_subclasses";
+    const threads = cliRows(["list_objects", "java.lang.Thread", "-include_subclasses"], true).map((line) => line.split(" | "));
+    expect(threads.map((cells) => cells.at(-1))).toContain("main");
+    await runQuery(page, query);
+    const rows = page.locator("tbody tr[aria-selected]");
+    await rows.first().waitFor({ timeout: 60_000 });
+    expect(await rows.count()).toBe(threads.length);
+    for (const [at, cells] of threads.entries()) {
+      expect(await rows.nth(at).innerText()).toContain(`"${cells.at(-1)}"`);
+    }
+    // The inspector names the selected object too.
+    await rows.first().click();
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await inspector.getByRole("heading", { name: `"${threads[0]!.at(-1)}"` }).waitFor();
+    if (NAMES_SCREENSHOT) await page.screenshot({ path: resolve(NAMES_SCREENSHOT) });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.kill();
+    await server.exited;
+  }
+}, 120_000);
