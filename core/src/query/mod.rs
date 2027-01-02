@@ -1,4 +1,5 @@
 mod basics;
+mod collections;
 mod component_report;
 mod consumers;
 mod executor;

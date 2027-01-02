@@ -44,6 +44,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import basics
+import collection_queries
 import components
 import consumers
 import html_report
@@ -1321,6 +1322,10 @@ def mat_tables(dump, commands):
 LAST = threading.local()
 
 
+# The flags of `run` whose value is the next argument.
+VALUED = {"-skip", "-f", "-x", "-collection", "-size_attribute", "-array_attribute"}
+
+
 def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=None, filters=()):
     """The rows of `run`, after checking that the query's MCP tool gives the same
     and that the totals are the sums of all rows. A cut list ends with its "Not
@@ -1355,8 +1360,11 @@ def our_rows(dump, arguments, row=None, expand=(), offset=0, limit=None, sort=No
         params["filter"] = list(filters)
     objects, words = [], iter(values)
     for v in words:
-        if v in ("-skip", "-f", "-x"):  # the flags with a value
+        if v in VALUED:  # the value is the next word
             params[v[1:]] = next(words)
+        elif v.startswith("-") and "=" in v:
+            name_, number = v[1:].split("=")
+            params[name_] = int(number)
         elif v.startswith("-"):
             params[v[1:]] = True
         else:
@@ -2617,6 +2625,11 @@ def compare_dump(source, dump, show):
         ("thread details and stacks", None if no_graph else threads.diff_thread_details(sys.modules[__name__], dump)),
         ("class loader explorer", None if no_graph else loaders.diff_class_loader_explorer(sys.modules[__name__], dump)),
         ("duplicate classes query", None if no_graph else loaders.diff_duplicate_classes(sys.modules[__name__], dump)),
+        ("collections grouped by size", None if no_graph else collection_queries.diff_grouped_by_size(sys.modules[__name__], dump)),
+        ("collection fill ratio", None if no_graph else collection_queries.diff_fill_ratio(sys.modules[__name__], dump)),
+        ("arrays grouped by size", None if no_graph else collection_queries.diff_arrays_by_size(sys.modules[__name__], dump)),
+        ("map collision ratio", None if no_graph else collection_queries.diff_collision_ratio(sys.modules[__name__], dump)),
+        ("array fill ratio", None if no_graph else collection_queries.diff_array_fill_ratio(sys.modules[__name__], dump)),
         ("heap overview", None if no_graph else diff_overview(dump)),
         ("html report", None if no_graph else html_report.diff_html_report(sys.modules[__name__], dump)),
     ]

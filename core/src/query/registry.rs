@@ -20,6 +20,7 @@ use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
 use super::basics;
+use super::collections;
 use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
@@ -371,6 +372,109 @@ const DUPLICATE_COLUMNS: &[Column] = &[
 
 const CLASS_REFERENCES: &str = "class_references";
 
+const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
+const FILL_RATIO: &str = "collection_fill_ratio";
+const ARRAYS_BY_SIZE: &str = "arrays_grouped_by_size";
+const ARRAY_FILL_RATIO: &str = "array_fill_ratio";
+const COLLISION_RATIO: &str = "map_collision_ratio";
+
+const SEGMENTS: &str = "segments";
+const CUSTOM_CLASS: &str = "collection";
+const SIZE_ATTRIBUTE: &str = "size_attribute";
+const ARRAY_ATTRIBUTE: &str = "array_attribute";
+
+const fn custom(name: &'static str, help: &'static str) -> FlagSpec {
+    FlagSpec {
+        name,
+        help,
+        value: FlagValue::Text(""),
+    }
+}
+
+const CUSTOM_CLASS_FLAG: FlagSpec = custom(
+    CUSTOM_CLASS,
+    "a collection class of your own to read by the fields below, with its subclasses",
+);
+const SIZE_ATTRIBUTE_FLAG: FlagSpec = custom(
+    SIZE_ATTRIBUTE,
+    "the field of -collection that holds its size; dots follow references",
+);
+
+const BY_SIZE_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    CUSTOM_CLASS_FLAG,
+    SIZE_ATTRIBUTE_FLAG,
+];
+
+const SEGMENTS_FLAG: FlagSpec = FlagSpec {
+    name: SEGMENTS,
+    help: "ranges for each 1.0 of fill ratio (default 5)",
+    value: FlagValue::Number,
+};
+
+const COLLISION_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    SEGMENTS_FLAG,
+    custom(
+        CUSTOM_CLASS,
+        "a map class of your own to read by the fields below, with its subclasses",
+    ),
+    custom(
+        SIZE_ATTRIBUTE,
+        "the field of -collection that holds its size; dots follow references",
+    ),
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its table",
+    ),
+];
+
+const ARRAY_FILL_FLAGS: &[FlagSpec] = &[INCLUDE_SUBCLASSES_FLAG, SEGMENTS_FLAG];
+
+const FILL_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    SEGMENTS_FLAG,
+    CUSTOM_CLASS_FLAG,
+    SIZE_ATTRIBUTE_FLAG,
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its backing array",
+    ),
+];
+
+/// A group's least retained size counts what no other of the group dominates,
+/// so the groups' do not add up.
+const BY_SIZE_COLUMNS: &[Column] = &[
+    column("length", ColumnKind::Count, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const COLLISION_COLUMNS: &[Column] = &[
+    column("collision_ratio", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+/// An array's size goes by its length and the type of its elements.
+const ARRAYS_BY_SIZE_COLUMNS: &[Column] = &[
+    column("length", ColumnKind::Count, false),
+    column("instance_size", ColumnKind::Bytes, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const FILL_COLUMNS: &[Column] = &[
+    column("fill_ratio", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("wasted_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
 const OBJECT_INFO: &str = "object_info";
 
 /// `value` is a field's value, a size, or how many rows a section opens to.
@@ -507,6 +611,56 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: LIST_COLUMNS,
         tree: true,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: COLLECTIONS_BY_SIZE,
+        category: "Collections",
+        help: "Group collections and object arrays by how many elements they hold",
+        flags: BY_SIZE_FLAGS,
+        objects: Objects::Optional,
+        columns: BY_SIZE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: FILL_RATIO,
+        category: "Collections",
+        help: "Group collections and object arrays by how full they are, with the space wasted",
+        flags: FILL_FLAGS,
+        objects: Objects::Optional,
+        columns: FILL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: ARRAYS_BY_SIZE,
+        category: "Collections",
+        help: "Group arrays, primitive ones too, by their length and size",
+        flags: &[INCLUDE_SUBCLASSES_FLAG],
+        objects: Objects::Optional,
+        columns: ARRAYS_BY_SIZE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: ARRAY_FILL_RATIO,
+        category: "Collections",
+        help: "Group object arrays and collections by how full they are, in ranges up to 1",
+        flags: ARRAY_FILL_FLAGS,
+        objects: Objects::Optional,
+        columns: FILL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: COLLISION_RATIO,
+        category: "Collections",
+        help: "Group maps and hash sets by how badly their keys collide",
+        flags: COLLISION_FLAGS,
+        objects: Objects::Optional,
+        columns: COLLISION_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: CLASS_REFERENCES,
@@ -1158,6 +1312,8 @@ pub struct QueryTable {
     /// Set for a level of merged paths with a row for each object: the number
     /// of the object it is under, `None` at the top.
     merged_under: Option<Option<u32>>,
+    /// What the query left out of its rows, if anything.
+    pub note: Option<String>,
 }
 
 /// How the rows of an object list open.
@@ -1578,6 +1734,7 @@ impl QueryTable {
             referrers_of: None,
             paths: None,
             merged_under: None,
+            note: None,
         }
     }
 
@@ -2455,6 +2612,7 @@ pub fn run_query_on(
     let mut wanted = None;
     let mut group_by = None;
     let mut threshold = None;
+    let mut own = HashMap::new();
     let mut skip = None;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -2500,6 +2658,9 @@ pub fn run_query_on(
                                 .extend(value.split([',', ' ']).filter(|field| !field.is_empty())),
                             EXCLUDED => ignored.extend(value.split_whitespace()),
                             GROUP_BY => group_by = Some(value.as_str()),
+                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE => {
+                                own.insert(spec.name, value.as_str());
+                            }
                             _ => wanted = Some(value.as_str()),
                         }
                     }
@@ -2592,7 +2753,41 @@ pub fn run_query_on(
             None => columns,
         };
     }
+    let mut note = None;
     let mut body = match query.name {
+        ARRAYS_BY_SIZE => Body::Made(collections::arrays_by_size(
+            snapshot,
+            dominator,
+            input.as_ref(),
+        )),
+        COLLISION_RATIO => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) = collections::collision_ratio(
+                snapshot,
+                dominator,
+                input.as_ref(),
+                threshold.unwrap_or(5),
+                custom,
+            )?;
+            note = left_out;
+            Body::Made(rows)
+        }
+        COLLECTIONS_BY_SIZE | FILL_RATIO | ARRAY_FILL_RATIO => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) = if query.name == COLLECTIONS_BY_SIZE {
+                collections::grouped_by_size(snapshot, dominator, input.as_ref(), custom)?
+            } else {
+                let top = if query.name == FILL_RATIO {
+                    collections::COLLECTION_TOP
+                } else {
+                    collections::ARRAY_TOP
+                };
+                let segments = threshold.unwrap_or(5);
+                collections::fill_ratio(snapshot, dominator, input.as_ref(), top, segments, custom)?
+            };
+            note = left_out;
+            Body::Made(rows)
+        }
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
         THREAD_OVERVIEW => Body::Made(threads::thread_overview(
@@ -2696,6 +2891,7 @@ pub fn run_query_on(
     table.paths = found;
     table.referrers_of = found.filter(|found| found.of.is_none()).map(|_| None);
     table.merged_under = merged_under;
+    table.note = note;
     if query.name == LIST_OBJECTS {
         table.walk = Some(Walk {
             inbound: flags.contains(INBOUND),
@@ -2810,6 +3006,30 @@ fn excluded_classes<'a>(
         }
     }
     excluded
+}
+
+/// The user's own collection class, if the arguments name one.
+fn custom_collection<'a>(
+    query: &str,
+    given: &HashMap<&str, &'a str>,
+) -> Result<Option<collections::Custom<'a>>, String> {
+    if given.is_empty() {
+        return Ok(None);
+    }
+    let named = |name: &str| given.get(name).copied().filter(|value| !value.is_empty());
+    let array = named(ARRAY_ATTRIBUTE);
+    let wants_array = matches!(query, FILL_RATIO | COLLISION_RATIO);
+    match (named(CUSTOM_CLASS), named(SIZE_ATTRIBUTE)) {
+        (Some(class), Some(size)) if !wants_array || array.is_some() => {
+            Ok(Some(collections::Custom { class, size, array }))
+        }
+        _ if wants_array => Err(format!(
+            "give -{CUSTOM_CLASS}, -{SIZE_ATTRIBUTE} and -{ARRAY_ATTRIBUTE} together, or none"
+        )),
+        _ => Err(format!(
+            "give -{CUSTOM_CLASS} and -{SIZE_ATTRIBUTE} together, or neither"
+        )),
+    }
 }
 
 fn object_set(

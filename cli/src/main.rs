@@ -1921,6 +1921,9 @@ fn handle_run(args: RunArgs) -> Result<()> {
             escape_controls(selection.oql.as_deref().unwrap_or("not available"))
         );
     }
+    if let Some(note) = &table.note {
+        println!("{} {}", bold_label("Note:"), escape_controls(note));
+    }
     let mut names: Vec<_> = table.columns.iter().map(|column| column.name).collect();
     if let Some(found) = table.paths {
         println!("{} {}", bold_label("Paths:"), found.note());

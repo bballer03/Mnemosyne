@@ -2002,6 +2002,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
                 FlagValue::Switch => json!({ "name": flag.name, "type": "boolean", "required": false, "default": false, "description": flag.help }),
                 FlagValue::Number => json!({ "name": flag.name, "type": "number", "required": false, "description": flag.help }),
                 FlagValue::Pattern => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
+                FlagValue::Text("") => json!({ "name": flag.name, "type": "string", "required": false, "description": flag.help }),
                 FlagValue::Text(default) => json!({ "name": flag.name, "type": "string", "required": false, "default": default, "description": flag.help }),
             }
         }));
@@ -2148,6 +2149,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     result["totals"] = summary(&table.totals(&graph, &dominator), table.len());
     if page.more > 0 {
         result["more"] = summary(&page.more_totals, page.more);
+    }
+    if let Some(note) = &table.note {
+        result["note"] = note.as_str().into();
     }
     if let Some(found) = table.paths {
         result["paths"] = serde_json::to_value(found)?;
