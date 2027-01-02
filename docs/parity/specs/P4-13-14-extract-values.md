@@ -24,3 +24,14 @@ Labels as in P3-01. Source: `inspections/collections/{ExtractListValues,HashSetV
 
 The collection readers (`core/src/query/collections.rs`, `collections/entries.rs`) already
 read maps and sets; lists and queues need their elements read here.
+
+**Observed in MAT's answers** (lists.hprof, scripts/parity/Lists.java, and the reference dumps):
+- Ring buffers (`ArrayDeque`, `ArrayBlockingQueue`) are listed from their head; a sub list is its range.
+- `extract_list_values` also takes an object array, a values view (the values) and an entry set
+  (its entry objects). `hash_set_values` takes an entry set too, and refuses a values view.
+- The entry set of an `IdentityHashMap` lists each key and then its value; that of an
+  `EnumMap` lists the values. Both are copied: these maps have no entry objects.
+- `hash_set_values` refuses a `CopyOnWriteArraySet`; ours lists it (a set, and readable).
+- An element the dump does not hold: MAT fails the whole command; ours lists the others.
+- Enum sets: MAT lists all constants or none (QB7); ours lists what the bits say.
+- A list of more than 10 million copies (`nCopies`) is "not available".

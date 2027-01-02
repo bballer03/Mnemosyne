@@ -96,7 +96,7 @@ impl<S: Snapshot> Reader<'_, S> {
                 let size = (tail + length).checked_sub(head)? % length.max(1);
                 self.ring(number, "elements", head, size)?
             }
-            Layout::Used(array) | Layout::Length(array) => self.part(number, array, 0, u64::MAX)?,
+            Layout::Used(array) => self.part(number, array, 0, u64::MAX)?,
             Layout::Fields(capacity) => {
                 let none = self.no_element(number);
                 let mut found = vec![self.element(number, "e0")?];

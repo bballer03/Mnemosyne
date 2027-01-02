@@ -16,6 +16,9 @@ fill = size / capacity, 1.0 when both are 0. "-" means it has no such reading.
   names one it holds: then used = 0, and the size of an `Arrays$ArrayList` is 0 too.
 - A null backing array: a hash map (`table`) has capacity 0; a list (`elementData`) has no
   capacity and is left out of fill ratios (an unreachable ArrayList of Java 6 and 7).
+- The size of an `Arrays$ArrayList` and of an `ImmutableCollections$ListN` is its set slots, not
+  the length of the array (lists.hprof).
+- An `ArrayList$SubList` counts as full: fill 1.0, nothing wasted.
 - The old ConcurrentHashMap has fill 1.0 whatever its segments hold (they are counted
   themselves).
 - A skip list map is counted from `head.node.next`: its first node holds no entry. A null
@@ -28,11 +31,11 @@ fill = size / capacity, 1.0 when both are 0. "-" means it has no such reading.
 |---|---|---|---|
 | object arrays | used | itself | not a map |
 | Collections$Empty{List,Set,Map}, ImmutableCollections$Set0/List0, concurrent.SynchronousQueue | 0 | - (cap 0, no fill) | |
-| ArrayList; Vector; PriorityQueue; concurrent.PriorityBlockingQueue; DelayQueue; Arrays$ArrayList | size; elementCount; size; size; q.size; a.length | elementData; elementData; queue; queue; q.queue; a | |
+| ArrayList; Vector; PriorityQueue; concurrent.PriorityBlockingQueue; DelayQueue; Arrays$ArrayList | size; elementCount; size; size; q.size; used | elementData; elementData; queue; queue; q.queue; a | |
 | ArrayList$SubList | size | root.elementData | |
 | concurrent.ArrayBlockingQueue; ArrayDeque | count; (tail-head, + capacity if negative) | items; elements | |
 | concurrent.CopyOnWriteArrayList / ArraySet | used | array / al.array | |
-| ImmutableCollections$ListN; SetN | length; size | elements | SetN's table has twice the slots (MAT: fill 0.5) |
+| ImmutableCollections$ListN; SetN | used; size | elements | SetN's table has twice the slots (MAT: fill 0.5) |
 | ImmutableCollections$List1/Set1; List12/Set12 | 1; 1 or 2 (e1 is not the EMPTY marker) | - (cap 1 / 2) | e0, e1; fill = non-null fields / cap (so 1.0 for a 12 with one element) |
 | Collections$SingletonList/Set; SingletonMap; CopiesList | 1; 1; n | - (cap 1, 1, n) | fill = 1 if the element is non-null, else 0; copies 1.0 |
 | LinkedList; concurrent.Linked{Blocking}{Queue,Deque}, LinkedTransferQueue | size or count, else walk the chain | - | no capacity: not in fill queries |

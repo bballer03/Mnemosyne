@@ -33,8 +33,6 @@ enum Layout {
     Sized(&'static str, Option<&'static str>),
     /// A size field, and an array of keys and values in turn.
     Pairs(&'static str, &'static str),
-    /// The size is the length of the backing array.
-    Length(&'static str),
     /// The size is how many elements of the backing array are set.
     Used(&'static str),
     /// A ring of elements from `head` to `tail`.
@@ -135,13 +133,13 @@ fn layout(class: &str) -> Option<Layout> {
         "Vector" => Sized("elementCount", Some("elementData")),
         "PriorityQueue" | "concurrent.PriorityBlockingQueue" => Sized("size", Some("queue")),
         "concurrent.DelayQueue" => Sized("q.size", Some("q.queue")),
-        "Arrays$ArrayList" => Length("a"),
+        "Arrays$ArrayList" => Used("a"),
         "ArrayList$SubList" => Sized("size", Some("root.elementData")),
         "concurrent.ArrayBlockingQueue" => Sized("count", Some("items")),
         "ArrayDeque" => Deque,
         "concurrent.CopyOnWriteArrayList" => Used("array"),
         "concurrent.CopyOnWriteArraySet" => Used("al.array"),
-        "ImmutableCollections$ListN" => Length("elements"),
+        "ImmutableCollections$ListN" => Used("elements"),
         // Its table has twice the slots of its elements.
         "ImmutableCollections$SetN" => Sized("size", Some("elements")),
         "ImmutableCollections$List1" | "ImmutableCollections$Set1" => Fields(1),
@@ -325,11 +323,6 @@ impl<S: Snapshot> Reader<'_, S> {
         }
     }
 
-    /// Whether the array's slots name objects, none of which the dump holds.
-    fn names_nothing_held(&self, array: u32) -> bool {
-        self.set_elements(array) == 0 && self.snapshot.elements(array).flatten().next().is_some()
-    }
-
     /// The nodes from `first`, by `next`, that hold an item or a value.
     fn chain(&self, first: Option<u32>) -> Option<u64> {
         let (mut next, mut found) = (first, 0);
@@ -419,6 +412,11 @@ impl<S: Snapshot> Reader<'_, S> {
         Some(match layout {
             Layout::Empty => Reading::unbacked(0),
             Layout::Sized(size, None) => Reading::unbacked(self.count(number, size)?),
+            // As MAT: a sub list counts as full, whatever its list's array holds.
+            Layout::Sized(size, Some("root.elementData")) => {
+                let size = self.count(number, size)?;
+                Reading::backed(size, size)
+            }
             Layout::Sized(size, Some(array)) => {
                 let size = self.count(number, size)?;
                 // As MAT: a hash table not made yet holds nothing and is
@@ -431,15 +429,6 @@ impl<S: Snapshot> Reader<'_, S> {
             }
             Layout::Pairs(size, array) => {
                 Reading::backed(self.count(number, size)?, self.length(number, array)? / 2)
-            }
-            Layout::Length(array) => {
-                let length = self.length(number, array)?;
-                let size = match self.reference(number, array)? {
-                    // As for `set_elements`: a list of nothing the dump holds.
-                    Some(array) if self.names_nothing_held(array) => 0,
-                    _ => length,
-                };
-                Reading::backed(size, length)
             }
             Layout::Used(array) => {
                 let used = match self.reference(number, array)? {

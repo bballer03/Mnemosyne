@@ -2,6 +2,13 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB10 (2027-01-02) P4-13, P4-14: where MAT refuses and Mnemosyne answers
+MAT refuses `hash_set_values` of a CopyOnWriteArraySet, and fails on a list with
+an element the dump does not hold. Choices: refuse as MAT does, or list what is
+there. Chosen: list it (a set's values, and the held elements). Enum sets: as QB7.
+Reason: the answer is real and complete for what the dump holds.
+Answer:
+
 ## QB9 (2027-01-02) P4-18: waste in char arrays on JDK 9+ dumps
 Strings of a JDK 9+ dump hold byte[] and do not share it. Choices: look for
 waste in byte[] too, or keep MAT's char[] question and say "not available: the

@@ -28,6 +28,12 @@ public class Lists {
         fill(new PriorityQueue<>(), d, b, c, a);
         KEPT.add(Arrays.asList(b, null, a));
         KEPT.add(fill(new ArrayList<>(), a, b, c, d).subList(1, 3));
+        var wide = new ArrayList<String>(40);
+        Collections.addAll(wide, a, null, b, null, c);
+        KEPT.add(wide.subList(0, 4));
+        KEPT.add(wide.subList(2, 2));
+        KEPT.add(Arrays.asList(null, null, null, null, a));
+        KEPT.add(java.util.stream.Stream.of(a, null, null).toList());
         // Both rings start near the end of their array and go on at its start.
         for (Queue<String> ring : List.<Queue<String>>of(new ArrayDeque<>(4), new ArrayBlockingQueue<>(4))) {
             fill(ring, a, b, c);
