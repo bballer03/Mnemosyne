@@ -5,9 +5,15 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-27, P2-28, then the phase 2 gate
+**Next three rows:** P2-28, then the phase 2 gate
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-27 done (keyboard row cursor)
+- ResultTable.tsx: `cursor` holds the selection it was made with; any other
+  selection takes its place. Keys and reason: Q103.
+- Checks: target/p2-27/browser.sh (all tests: `.` under heavy.lock). Rust, UI
+  suites and lint pass. No diff.py: UI only.
 
 ## P2-24 done (choose the heap)
 - `choose_heap(sourceId, number)` (host.rs), then the usual reopen. Every read of

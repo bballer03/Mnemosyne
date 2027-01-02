@@ -314,6 +314,8 @@
 .wb-table tbody tr { height: 26px; cursor: default; user-select: none; }
 .wb-table tbody tr.wb-space { height: 0; }
 .wb-table tr[aria-selected="true"] td { background: var(--sel); }
+/* The row the keys are on, while the table has them. */
+.wb-scroll:focus-within tr[data-cursor] { outline: 1px solid var(--acc); outline-offset: -1px; }
 .wb-table td b { display: inline-block; height: 8px; margin-right: 8px; background: var(--bar); }
 .wb-table tfoot td { position: sticky; bottom: 0; background: var(--pan); border-top: 1px solid var(--line); font-weight: 500; }
 .wb-class { display: flex; min-width: 0; white-space: pre; }

@@ -286,6 +286,8 @@ function Retained({ value, atLeast, onAsk, busy }: { value: QueryCell; atLeast?:
 /** A last column the host does not send: each row's part of the used heap. */
 export type Share = { of: string; whole: number | undefined };
 
+type Cursor = { key: string | undefined; line: number; anchor: number; arrangement: number; selection: Selected[] };
+
 type Props = {
   tab: Tab;
   share?: Share;
@@ -304,8 +306,9 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const { select, changeTable } = useWorkbenchStore.getState();
   const lines = linesOf(table);
   const { box, measure, reveal, first, start, end, above, below } = useView(table, lines.length);
-  // Where the keys are, and where a Shift range started.
-  const cursor = useRef<{ key: string; line: number; anchor: number; arrangement: number }>(undefined);
+  // Where the keys are, which may be a row that is not selected, and where a
+  // Shift range started. A selection made elsewhere takes its place.
+  const [cursor, setCursor] = useState<Cursor>();
   const [rangeError, setRangeError] = useState<string>();
   const shown: Item[] = [];
   for (let at = start; at < end; at += 1) shown.push(lines.at(at));
@@ -314,6 +317,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   const retained = table.columns.findIndex((column) => column.name === "retained_size");
   const change = (next: (now: Table) => Table) => changeTable(table.resultId, next);
   const columns = table.columns;
+  const held = cursor?.selection === tab.selected && cursor.arrangement === table.arrangement ? cursor : undefined;
   // A tree of objects shows the address with the class, as one "Object" column.
   const joined = table.tree && columns[0]?.name === "address" && columns[1]?.name === "class";
   const drawn = columns
@@ -383,18 +387,22 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
   /** The line that shows the row `key`, if its rows are held. */
   const lineOf = (key: string): number | undefined => lines.places().get(key);
 
-  /** The line of the last selected row, and the one a Shift range started on. */
+  /** The line the keys are on, and the one a Shift range started on. */
   function place(): { line: number; anchor: number } | undefined {
-    const key = tab.selected[tab.selected.length - 1]?.key;
-    if (key === undefined) return undefined;
-    const held = cursor.current;
-    if (held?.key === key && held.arrangement === table.arrangement) {
+    const key = held ? held.key : tab.selected[tab.selected.length - 1]?.key;
+    if (held) {
       // Opening and closing rows moves the lines of a tree.
       const item = table.tree && held.line < lines.length ? lines.at(held.line) : undefined;
-      if (!table.tree || (item?.kind === "row" && keyOf(item.path) === key)) return held;
+      if (!table.tree || key === undefined || (item?.kind === "row" && keyOf(item.path) === key)) return held;
     }
-    const line = lineOf(key);
-    return line === undefined ? undefined : { line, anchor: line };
+    const line = key === undefined ? undefined : lineOf(key);
+    return line === undefined ? undefined : { line, anchor: held?.anchor ?? line };
+  }
+
+  /** Put the keys on line `line`, with `selection` selected. */
+  function put(selection: Selected[], line: number, anchor: number, key: string | undefined) {
+    setCursor({ key, line, anchor, arrangement: table.arrangement, selection });
+    if (selection !== tab.selected) select(tab.id, selection);
   }
 
   /** Select the row on line `line`, or all rows from the anchor to it. */
@@ -404,8 +412,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     const rows = await range(anchor, line);
     const last = rows?.[rows.length - 1];
     if (!rows || !last) return;
-    cursor.current = { key: last.key, line, anchor, arrangement: table.arrangement };
-    select(tab.id, rows);
+    put(rows, line, anchor, last.key);
   }
 
   /** The selected rows with the header, tab-separated, in the order shown. */
@@ -441,14 +448,15 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     // The header has keys of its own.
     if (target.closest("thead") || event.altKey) return;
     const key = event.key.toLowerCase();
-    if (event.ctrlKey || event.metaKey) {
-      // Text marked with the mouse is copied as it is.
-      if (key === "c" && tab.selected.length > 0 && (window.getSelection()?.isCollapsed ?? true)) {
-        event.preventDefault();
-        void copy();
-      }
+    const control = event.ctrlKey || event.metaKey;
+    // Text marked with the mouse is copied as it is.
+    if (control && key === "c" && tab.selected.length > 0 && (window.getSelection()?.isCollapsed ?? true)) {
+      event.preventDefault();
+      void copy();
       return;
     }
+    // With Ctrl the arrows and Space work on the cursor; other chords are not the table's.
+    if (control && key !== "arrowdown" && key !== "arrowup" && key !== " ") return;
     const at = place();
     const item = at && at.line < lines.length ? lines.at(at.line) : undefined;
     /** The next line from `from` that is a row, not a "Show more". */
@@ -458,7 +466,14 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       return line >= 0 && line < lines.length ? line : undefined;
     };
     let line: number | undefined;
-    if (key === "arrowdown" || key === "arrowup") {
+    // Space adds the cursor's row or takes it out; with Shift, the rows up to it. As a click does.
+    if (key === " ") {
+      if (target.closest("button")) return;
+      if (item?.kind === "row") {
+        const keys = { ctrlKey: !event.shiftKey, metaKey: false, shiftKey: event.shiftKey };
+        void choose(keys, at!.line, picked(item.path, item.row));
+      }
+    } else if (key === "arrowdown" || key === "arrowup") {
       line = at ? next(at.line, key === "arrowdown" ? 1 : -1) : lines.length > 0 ? first : undefined;
     } else if ((key === "arrowright" || key === "arrowleft") && table.tree && item?.kind === "row") {
       const open = Boolean(table.open[keyOf(item.path)]);
@@ -475,7 +490,15 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       return;
     }
     event.preventDefault();
-    if (line !== undefined) void move(line, event.shiftKey);
+    if (line === undefined) return;
+    if (!control) {
+      void move(line, event.shiftKey);
+      return;
+    }
+    // The cursor goes on its own, and the selection stays.
+    const there = lines.at(line);
+    reveal(line);
+    put(tab.selected, line, at?.anchor ?? line, there.kind === "row" ? keyOf(there.path) : undefined);
   }
 
   // A result shown again is where it was left, and takes the keys if nothing else has them.
@@ -485,23 +508,23 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
     if (document.activeElement === document.body) box.current?.focus();
   }, []);
 
-  async function choose(event: MouseEvent, line: number, row: Selected) {
+  async function choose(event: Pick<MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">, line: number, row: Selected) {
     setRangeError(undefined);
     const rest = tab.selected.filter((other) => other.key !== row.key);
     if (event.ctrlKey || event.metaKey) {
-      select(tab.id, selected.has(row.key) ? rest : [...rest, row]);
+      put(selected.has(row.key) ? rest : [...rest, row], line, line, row.key);
       return;
     }
     const anchor = tab.selected[tab.selected.length - 1];
     const from = event.shiftKey && anchor ? lineOf(anchor.key) : undefined;
     if (from === undefined) {
-      select(tab.id, [row]);
+      put([row], line, line, row.key);
       return;
     }
     const rows = await range(from, line);
     if (!rows) return;
     const taken = new Set(rows.map((other) => other.key));
-    select(tab.id, [...tab.selected.filter((other) => !taken.has(other.key)), ...rows]);
+    put([...tab.selected.filter((other) => !taken.has(other.key)), ...rows], line, from, row.key);
   }
 
   function toggle(path: number[], open: boolean) {
@@ -555,6 +578,7 @@ export function ResultTable({ tab, onMenu, onQuery, share, defaultSort, unfilter
       <tr
         key={key}
         aria-selected={selected.has(key)}
+        data-cursor={(held && (held.key === undefined ? held.line === at : held.key === key)) || undefined}
         aria-level={table.tree ? item.depth + 1 : undefined}
         onClick={(event) => void choose(event, at, picked(item.path, item.row))}
         onContextMenu={(event) => {

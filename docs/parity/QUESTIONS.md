@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q103 (2027-01-02) P2-27: the keys for a row that is not next to the selection
+
+The design gives Up, Down, Shift and Ctrl+click, and no key for the last one.
+Choice: Ctrl (Cmd) + Up/Down moves a cursor and leaves the selection; Space adds
+the cursor's row or takes it out; Shift+Space adds the rows from the last
+selected one, as Shift+click does. A plain arrow goes on from the cursor. The
+cursor row has a 1 px accent outline while the table has the keys.
+Reason: the usual list keys of desktop programs, and no key of the design's
+table changes meaning. The overview table selects one row only, as its mouse does.
+
+Answer:
+
 ## Q102 (2027-01-02) P2-29: a new query for the field names
 Choice: a query `reference_fields <set>` (class, field, objects), which `run`,
 MCP and the row menu therefore list too. It names the reference fields declared

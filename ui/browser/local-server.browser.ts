@@ -1247,6 +1247,36 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     expect(copied.slice(1).map((line) => line.split("\t")[0])).toEqual(classes.slice(1, 3));
     await shot("");
 
+    // Ctrl moves a cursor without selecting; Space adds its row or takes it out.
+    const eight = cliRows(["--limit", "8", "histogram"]).map((row) => row.split(" | ")[0]!);
+    const picks = async (keys: string[], lines: number[], cursor: number) => {
+      for (const key of keys) await press(key);
+      const wanted = JSON.stringify({ lines, cursor });
+      // The table is at its top, so a row's place among the rows is its line.
+      await page.waitForFunction((wanted) => {
+        const rows = [...document.querySelectorAll("tbody tr:not(.wb-space)")];
+        const now = {
+          lines: rows.flatMap((row, at) => (row.getAttribute("aria-selected") === "true" ? [at] : [])),
+          cursor: rows.findIndex((row) => row.hasAttribute("data-cursor")),
+        };
+        return JSON.stringify(now) === wanted;
+      }, wanted, { timeout: 5_000 });
+    };
+    await picks(["Control+ArrowDown", "Control+ArrowDown"], [1, 2], 4);
+    await picks(["Space"], [1, 2, 4], 4);
+    await picks(["Control+ArrowDown", "Control+Space"], [1, 2, 4, 5], 5);
+    await picks(["Control+Space"], [1, 2, 4], 5);
+    // Shift Space adds the rows from the last selected one, as Shift click does.
+    await picks(["Control+ArrowDown", "Control+ArrowDown", "Shift+Space"], [1, 2, 4, 5, 6, 7], 7);
+    await shot("-cursor");
+    await press("Control+c");
+    const apart = (await page.evaluate(() => navigator.clipboard.readText())).split("\n").slice(1);
+    expect(apart.map((line) => line.split("\t")[0])).toEqual([1, 2, 4, 5, 6, 7].map((at) => eight[at]!));
+    expect(await table.evaluate((element) => element.scrollTop)).toBe(0);
+    // A plain arrow goes on from the cursor, not from the last selected row.
+    await picks(Array(5).fill("Control+ArrowUp"), [1, 2, 4, 5, 6, 7], 2);
+    await picks(["ArrowUp"], [1], 1);
+
     // The row menu takes the keys and gives them back.
     await press("Shift+F10");
     await page.getByRole("menu").first().waitFor();
