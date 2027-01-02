@@ -20,6 +20,7 @@ use crate::operation::{stop_asked, walk, OperationPhase, Progress};
 use crate::snapshot::Snapshot;
 
 use super::basics;
+use super::collections;
 use super::component_report::{self, Report};
 use super::inspect;
 use super::links::{self, About};
@@ -367,6 +368,69 @@ const DUPLICATE_COLUMNS: &[Column] = &[
 
 const CLASS_REFERENCES: &str = "class_references";
 
+const COLLECTIONS_BY_SIZE: &str = "collections_grouped_by_size";
+const FILL_RATIO: &str = "collection_fill_ratio";
+
+const SEGMENTS: &str = "segments";
+const CUSTOM_CLASS: &str = "collection";
+const SIZE_ATTRIBUTE: &str = "size_attribute";
+const ARRAY_ATTRIBUTE: &str = "array_attribute";
+
+const fn custom(name: &'static str, help: &'static str) -> FlagSpec {
+    FlagSpec {
+        name,
+        help,
+        value: FlagValue::Text(""),
+    }
+}
+
+const CUSTOM_CLASS_FLAG: FlagSpec = custom(
+    CUSTOM_CLASS,
+    "a collection class of your own to read by the fields below, with its subclasses",
+);
+const SIZE_ATTRIBUTE_FLAG: FlagSpec = custom(
+    SIZE_ATTRIBUTE,
+    "the field of -collection that holds its size; dots follow references",
+);
+
+const BY_SIZE_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    CUSTOM_CLASS_FLAG,
+    SIZE_ATTRIBUTE_FLAG,
+];
+
+const FILL_FLAGS: &[FlagSpec] = &[
+    INCLUDE_SUBCLASSES_FLAG,
+    FlagSpec {
+        name: SEGMENTS,
+        help: "ranges for each 1.0 of fill ratio (default 5)",
+        value: FlagValue::Number,
+    },
+    CUSTOM_CLASS_FLAG,
+    SIZE_ATTRIBUTE_FLAG,
+    custom(
+        ARRAY_ATTRIBUTE,
+        "the field of -collection that holds its backing array",
+    ),
+];
+
+/// A group's least retained size counts what no other of the group dominates,
+/// so the groups' do not add up.
+const BY_SIZE_COLUMNS: &[Column] = &[
+    column("length", ColumnKind::Count, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
+const FILL_COLUMNS: &[Column] = &[
+    column("fill_ratio", ColumnKind::Text, false),
+    column("objects", ColumnKind::Count, true),
+    column("shallow_size", ColumnKind::Bytes, true),
+    column("wasted_size", ColumnKind::Bytes, true),
+    column("min_retained_size", ColumnKind::Bytes, false),
+];
+
 const OBJECT_INFO: &str = "object_info";
 
 /// `value` is a field's value, a size, or how many rows a section opens to.
@@ -460,6 +524,26 @@ pub const QUERIES: &[QuerySpec] = &[
         columns: LIST_COLUMNS,
         tree: true,
         rows: list_objects,
+    },
+    QuerySpec {
+        name: COLLECTIONS_BY_SIZE,
+        category: "Collections",
+        help: "Group collections and object arrays by how many elements they hold",
+        flags: BY_SIZE_FLAGS,
+        objects: Objects::Optional,
+        columns: BY_SIZE_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
+    },
+    QuerySpec {
+        name: FILL_RATIO,
+        category: "Collections",
+        help: "Group collections and object arrays by how full they are, with the space wasted",
+        flags: FILL_FLAGS,
+        objects: Objects::Optional,
+        columns: FILL_COLUMNS,
+        tree: false,
+        rows: made_by_the_caller,
     },
     QuerySpec {
         name: CLASS_REFERENCES,
@@ -1057,6 +1141,8 @@ pub struct QueryTable {
     referrers_of: Option<Option<u32>>,
     /// How many paths to GC roots the result holds.
     pub paths: Option<paths::PathsFound>,
+    /// What the query left out of its rows, if anything.
+    pub note: Option<String>,
 }
 
 /// How the rows of an object list open.
@@ -1476,6 +1562,7 @@ impl QueryTable {
             dominated: None,
             referrers_of: None,
             paths: None,
+            note: None,
         }
     }
 
@@ -2279,6 +2366,7 @@ pub fn run_query_on(
     let mut excludes = Vec::new();
     let mut wanted = None;
     let mut threshold = None;
+    let mut own = HashMap::new();
     let mut skip = None;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
@@ -2320,6 +2408,9 @@ pub fn run_query_on(
                         match spec.name {
                             SKIP => skipped = value,
                             EXCLUDES => excludes.push(value.as_str()),
+                            CUSTOM_CLASS | SIZE_ATTRIBUTE | ARRAY_ATTRIBUTE => {
+                                own.insert(spec.name, value.as_str());
+                            }
                             _ => wanted = Some(value.as_str()),
                         }
                     }
@@ -2387,7 +2478,19 @@ pub fn run_query_on(
             None => columns,
         };
     }
+    let mut note = None;
     let mut body = match query.name {
+        COLLECTIONS_BY_SIZE | FILL_RATIO => {
+            let custom = custom_collection(query.name, &own)?;
+            let (rows, left_out) = if query.name == FILL_RATIO {
+                let segments = threshold.unwrap_or(5);
+                collections::fill_ratio(snapshot, dominator, input.as_ref(), segments, custom)?
+            } else {
+                collections::grouped_by_size(snapshot, dominator, input.as_ref(), custom)?
+            };
+            note = left_out;
+            Body::Made(rows)
+        }
         UNREACHABLE_OBJECTS => Body::Made(basics::unreachable_objects(snapshot)?),
         SYSTEM_PROPERTIES => Body::Made(basics::system_properties(snapshot)?),
         THREAD_OVERVIEW => Body::Made(threads::thread_overview(
@@ -2468,6 +2571,7 @@ pub fn run_query_on(
     let mut table = QueryTable::new(query.name, columns, tree, body, input);
     table.dominated = dominated;
     table.paths = found;
+    table.note = note;
     table.referrers_of = found.map(|_| None);
     if query.name == LIST_OBJECTS {
         table.walk = Some(Walk {
@@ -2542,6 +2646,29 @@ fn excluded_classes<'a>(
         }
     }
     excluded
+}
+
+/// The user's own collection class, if the arguments name one.
+fn custom_collection<'a>(
+    query: &str,
+    given: &HashMap<&str, &'a str>,
+) -> Result<Option<collections::Custom<'a>>, String> {
+    if given.is_empty() {
+        return Ok(None);
+    }
+    let named = |name: &str| given.get(name).copied().filter(|value| !value.is_empty());
+    let array = named(ARRAY_ATTRIBUTE);
+    match (named(CUSTOM_CLASS), named(SIZE_ATTRIBUTE)) {
+        (Some(class), Some(size)) if query != FILL_RATIO || array.is_some() => {
+            Ok(Some(collections::Custom { class, size, array }))
+        }
+        _ if query == FILL_RATIO => Err(format!(
+            "give -{CUSTOM_CLASS}, -{SIZE_ATTRIBUTE} and -{ARRAY_ATTRIBUTE} together, or none"
+        )),
+        _ => Err(format!(
+            "give -{CUSTOM_CLASS} and -{SIZE_ATTRIBUTE} together, or neither"
+        )),
+    }
 }
 
 fn object_set(

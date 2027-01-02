@@ -24,6 +24,8 @@ Table of collections: P4-06.
    - Ranges: x <= 0 is the row `<= 0.00`; else the row bound is the smallest U - i*step >= x, in
      floating point, with step = 1/segments and U = 5 for `collection_fill_ratio` and 1 for
      `array_fill_ratio`. Compute the same way: rounding moves objects between rows (observed).
+     Above U, MAT's bound is the largest double; ours is the row `> 5.00`.
+   - A custom class leaves out of fill ratios the objects whose array field is null.
    - Wasted per object = truncate(capacity x slot x (1 - fill)); slot is the reference size (4
      with compressed oops). No capacity reading: 0.
 6. **Next actions:** a row is its set of objects.

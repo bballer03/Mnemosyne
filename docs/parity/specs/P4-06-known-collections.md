@@ -11,6 +11,17 @@ classes are left out, QB5). Choose layouts by which fields exist, not by JDK ver
 **Readings.** size: as named. capacity: length of the backing array. used: non-null slots.
 fill = size / capacity, 1.0 when both are 0. "-" means it has no such reading.
 
+**Observed in MAT's answers** (the reference dumps of Java 5 and 6 show them):
+- A slot that names an object the dump does not hold is used, unless no slot of the array
+  names one it holds: then used = 0, and the size of an `Arrays$ArrayList` is 0 too.
+- The old ConcurrentHashMap has fill 1.0 whatever its segments hold (they are counted
+  themselves).
+- A skip list map is counted from `head.node.next`: its first node holds no entry. A null
+  `head` is an empty map.
+- `java.lang.ProcessEnvironment$StringEnvironment` reads through `m`, `$StringValues`
+  through `c`, `$StringKeySet` and `$StringEntrySet` through `s`.
+- Java 9 names its two-element sets and lists `ImmutableCollections$Set2` and `$List2`.
+
 | Class (`java.util.` unless full) | size | backing | notes |
 |---|---|---|---|
 | object arrays | used | itself | not a map |
@@ -19,7 +30,7 @@ fill = size / capacity, 1.0 when both are 0. "-" means it has no such reading.
 | ArrayList$SubList | size | root.elementData | |
 | concurrent.ArrayBlockingQueue; ArrayDeque | count; (tail-head, + capacity if negative) | items; elements | |
 | concurrent.CopyOnWriteArrayList / ArraySet | used | array / al.array | |
-| ImmutableCollections$ListN; SetN | length | elements | |
+| ImmutableCollections$ListN; SetN | length; size | elements | SetN's table has twice the slots (MAT: fill 0.5) |
 | ImmutableCollections$List1/Set1; List12/Set12 | 1; 1 or 2 (e1 is not the EMPTY marker) | - (cap 1 / 2) | e0, e1; fill = non-null fields / cap (so 1.0 for a 12 with one element) |
 | Collections$SingletonList/Set; SingletonMap; CopiesList | 1; 1; n | - (cap 1, 1, n) | fill = 1 if the element is non-null, else 0; copies 1.0 |
 | LinkedList; concurrent.Linked{Blocking}{Queue,Deque}, LinkedTransferQueue | size or count, else walk the chain | - | no capacity: not in fill queries |

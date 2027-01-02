@@ -2149,6 +2149,9 @@ fn run_query_tool(query: &QuerySpec, params: Value) -> CoreResult<Value> {
     if page.more > 0 {
         result["more"] = summary(&page.more_totals, page.more);
     }
+    if let Some(note) = &table.note {
+        result["note"] = note.as_str().into();
+    }
     if let Some(found) = table.paths {
         result["paths"] = serde_json::to_value(found)?;
         result["note"] = found.note().into();
