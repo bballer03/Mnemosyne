@@ -142,6 +142,11 @@ type WorkbenchState = {
   calculate: (id: string, paths: number[][]) => Promise<void>;
   /** Ask for no more rows; the one being worked on is cancelled apart. */
   stopCalculating: () => void;
+  /** The histogram in which the palette looks for classes: made once a heap. */
+  classes?: Promise<string>;
+  heapClasses: () => Promise<string>;
+  /** After a failure, so that it is asked for again. */
+  forgetClasses: () => void;
 };
 
 /** One query or calculation runs at a time. */
@@ -228,6 +233,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     visits: [OVERVIEW],
     at: 0,
     arranging: {},
+    classes: undefined,
   });
 
   /**
@@ -307,6 +313,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     widths: {},
     exact: false,
     toggleExact: () => set({ exact: !get().exact }),
+    heapClasses: () => {
+      const held = get().classes ?? queryBridge()!.heapClasses().then((page) => page.resultId);
+      set({ classes: held });
+      return held;
+    },
+    forgetClasses: () => set({ classes: undefined }),
     stopCalculating: () => {
       const { calculating } = get();
       if (calculating) set({ calculating: { ...calculating, stopped: true } });

@@ -40,12 +40,15 @@ function selectionTotals(tab: Tab): { objects: number; shallow: number; dominate
   const counted = tab.selected.filter(
     (row) => !grouped || !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
   );
-  const sum = (name: string, without: number, rows = counted) => {
+  // An object listed under two rows of a tree is two selected rows and one object.
+  const once =
+    grouped || merged ? counted : [...new Map(counted.map((row) => [row.subject ?? row.key, row])).values()];
+  const sum = (name: string, without: number, rows = once) => {
     const at = columns.findIndex((column) => column.name === name);
     return rows.reduce((total, row) => total + (at < 0 ? without : Number(row.cells[at])), 0);
   };
   // The row of what nothing dominates counts the root, which is no object.
-  const real = tab.table!.otherSet ? counted.filter((row) => row.cells[0] !== "<ROOT>") : counted;
+  const real = tab.table!.otherSet ? once.filter((row) => row.cells[0] !== "<ROOT>") : once;
   const outermost = tab.selected.filter(
     (row) => !row.path.some((_, at) => at > 0 && keys.has(row.path.slice(0, at).join("."))),
   );

@@ -648,12 +648,12 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "Dominator tree"]);
 
     // A finished result is shown again, not computed again.
-    // Two queries for the overview, then one for each tab.
-    expect(sent("run_query")).toBe(4);
+    // Two queries for the overview, one for each tab, and the palette's classes, once.
+    expect(sent("run_query")).toBe(5);
     await runQuery(page, "histogram");
     await rows.first().getByText(name!).waitFor();
     expect(await tabs.count()).toBe(3);
-    expect(sent("run_query")).toBe(4);
+    expect(sent("run_query")).toBe(5);
 
     // Selecting rows fills the status bar and the inspector.
     await rows.nth(0).click();
@@ -943,6 +943,31 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     expect(await tabs.allInnerTexts()).toEqual(["Overview", "Histogram", "List objects String"]);
     await shot("-list");
 
+    // An object under two rows is two selected rows and one object.
+    await data.nth(0).click();
+    await page.keyboard.press("ArrowRight");
+    const classRows = data.filter({ hasText: "<class>" });
+    await classRows.first().waitFor();
+    await data.filter({ hasText: "java.lang.String" }).filter({ hasNotText: "<class>" }).nth(1).click();
+    await page.keyboard.press("ArrowRight");
+    await classRows.nth(1).waitFor();
+    await classRows.nth(0).click();
+    const one = await status.getByText(/^1 selected/).innerText();
+    await classRows.nth(1).click({ modifiers: ["Control"] });
+    await status.getByText(one.replace(/^1 selected/, "2 selected")).waitFor();
+
+    // One submenu at a time.
+    await data.first().click({ button: "right" });
+    await item("Paths to GC roots").click();
+    const paths = page.getByRole("menu", { name: "Paths to GC roots" });
+    await paths.waitFor();
+    await item("Copy").click();
+    await page.getByRole("menu", { name: "Copy" }).waitFor();
+    expect(await paths.count()).toBe(0);
+    await shot("-submenu");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+
     // The rows of a result have the menu too: one object, by its own histogram.
     await data.first().click({ button: "right" });
     await item("Histogram").click();
@@ -1017,7 +1042,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     const object = await data.first().innerText();
     await runQuery(page, "dominator_tree");
     await status.getByText(/^25 of [\d,]+ rows$/).waitFor();
-    expect(sent("run_query")).toBe(5);
+    expect(sent("run_query")).toBe(6);
 
     // Back and forward, by button and by key.
     expect(await forward.isDisabled()).toBe(true);
@@ -1052,7 +1077,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await status.getByText("8,238 of 8,238 rows").waitFor();
     expect(await data.first().innerText()).toBe(object);
     expect(await active.innerText()).toBe("List objects String");
-    expect(sent("run_query")).toBe(5);
+    expect(sent("run_query")).toBe(6);
 
     // So does the query menu, and the history by keyboard.
     await page.keyboard.press("Control+w");
@@ -1060,7 +1085,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     await history.waitFor();
     await page.keyboard.press("Enter");
     await status.getByText("8,238 of 8,238 rows").waitFor();
-    expect(sent("run_query")).toBe(5);
+    expect(sent("run_query")).toBe(6);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

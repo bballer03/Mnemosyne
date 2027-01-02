@@ -5,16 +5,20 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** P2-05, P2-02, P2-03 (the fixes below)
+**Next three rows:** P2-31 (the fix below), P1-41, P1-42
 **Blocked:** none
 **Waiting for:** nothing
 
-## Fixes from gate 13 (do these first, in this order; details in the ledger notes)
-1. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
-2. P2-02: the footer counts one object twice.
-3. P2-03: two submenus stay open.
-4. P2-31 (new): name threads and the like as MAT does.
-5. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+## Fixes from gate 13 (do these first; details in the ledger notes)
+1. P2-31 (new): name threads and the like as MAT does.
+2. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## Gate 13 fixes 3 to 5 done (P2-05 palette classes, P2-02 footer, P2-03 submenus)
+- The palette asks its own histogram beside the running query (bridge
+  `heapClasses`, held once a heap in store.ts), so tests that count `run_query`
+  count one more; it says how many classes match.
+- Checks: target/fix13b/browser.sh (`.` under heavy.lock, MERGE_CLASS=
+  java.lang.String exported): 31 of 31. UI suite and lint pass. No Rust change.
 
 ## Before the next gate: a browser test that fails now and then
 'paths to GC roots open from a row…' sometimes times out at '4 paths found':

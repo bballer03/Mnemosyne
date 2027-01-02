@@ -1,4 +1,14 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 
 import { addresses, classNames, copyText, copyValues, MOST_VALUES, saveValues, selectionCopier } from "./copy";
 import { count, sentenceCase } from "./format";
@@ -24,9 +34,17 @@ type Props = {
   copy?: CopySource;
 };
 
+/** Which submenu of the menu is open: one at a time. */
+const OpenSubmenu = createContext<[string | undefined, Dispatch<SetStateAction<string | undefined>>]>([
+  undefined,
+  () => {},
+]);
+
 /** What can be run on the selected rows, grouped by set and category. */
 export function RowMenu({ at, groups, busy, onRun, onCustom, onClose, copy }: Props) {
+  const submenu = useState<string>();
   return (
+    <OpenSubmenu.Provider value={submenu}>
     <Menu at={at} label="Queries for the selected rows" onClose={onClose}>
       {groups.map((set, place) => (
         <div key={set.label ?? ""} role="group" aria-label={set.label} style={{ display: "contents" }}>
@@ -48,6 +66,7 @@ export function RowMenu({ at, groups, busy, onRun, onCustom, onClose, copy }: Pr
         </>
       ) : null}
     </Menu>
+    </OpenSubmenu.Provider>
   );
 }
 
@@ -86,7 +105,10 @@ type SubmenuProps = { label: string; disabled?: boolean; children: ReactNode; on
 
 /** An entry that opens the choices beside it, on a click or the right arrow. */
 function Submenu({ label, disabled, children, onOpen }: SubmenuProps) {
-  const [at, setAt] = useState<At>();
+  const id = useId();
+  const [shown, setShown] = useContext(OpenSubmenu);
+  const [placed, setAt] = useState<At>();
+  const at = shown === id ? placed : undefined;
   // Opened by the keyboard, the choices take the focus.
   const keyed = useRef(false);
   const choices = useRef<HTMLDivElement>(null);
@@ -97,6 +119,7 @@ function Submenu({ label, disabled, children, onOpen }: SubmenuProps) {
     const { right, left, top } = entry.getBoundingClientRect();
     // Beside the menu, on the side that has the room.
     const width = 290;
+    setShown(id);
     setAt({ x: right + width > window.innerWidth ? left - width : right, y: Math.min(top, window.innerHeight - 320) });
     onOpen?.();
   };

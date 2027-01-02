@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEv
 
 import { count, sentenceCase } from "./format";
 import { queryBridge, type QueryInfo } from "./query-client";
-import type { From, Run } from "./store";
+import { useWorkbenchStore, type From, type Run } from "./store";
 
 /** What can be run: a line of the palette. */
 type Entry = {
@@ -44,18 +44,9 @@ type Classes =
   /** Asked for, and not answered yet. */
   | "looking";
 
-/** Classes whose name holds the typed text, from a histogram held while the palette is open. */
+/** Classes whose name holds the typed text, from the histogram held for the palette. */
 function useClasses(text: string): Classes | undefined {
   const [found, setFound] = useState<Classes>();
-  const held = useRef<Promise<string> | undefined>(undefined);
-  useEffect(
-    () => () => {
-      const kept = held.current;
-      held.current = undefined;
-      void kept?.then((id) => queryBridge()?.closeQueryResult(id)).catch(() => undefined);
-    },
-    [],
-  );
   useEffect(() => {
     let wanted = true;
     const typed = text.trim();
@@ -66,8 +57,8 @@ function useClasses(text: string): Classes | undefined {
       return;
     }
     setFound("looking");
-    held.current ??= bridge.heapClasses().then((page) => page.resultId);
-    held.current
+    const { heapClasses, forgetClasses } = useWorkbenchStore.getState();
+    heapClasses()
       .then((resultId) =>
         bridge.getQueryRows({
           resultId,
@@ -85,7 +76,7 @@ function useClasses(text: string): Classes | undefined {
       })
       .catch((error: unknown) => {
         // Asked again at the next key.
-        held.current = undefined;
+        forgetClasses();
         if (wanted) setFound({ error: error instanceof Error ? error.message : String(error) });
       });
     return () => {
