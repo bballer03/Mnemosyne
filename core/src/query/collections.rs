@@ -359,7 +359,14 @@ impl<S: Snapshot> Reader<'_, S> {
             Layout::Empty => Reading::unbacked(0),
             Layout::Sized(size, None) => Reading::unbacked(self.count(number, size)?),
             Layout::Sized(size, Some(array)) => {
-                Reading::backed(self.count(number, size)?, self.length(number, array)?)
+                let size = self.count(number, size)?;
+                // As MAT: a hash table not made yet holds nothing and is
+                // counted so; a list without its array has no capacity.
+                match self.reference(number, array)? {
+                    None if !array.ends_with("table") => Reading::unbacked(size),
+                    None => Reading::backed(size, 0),
+                    Some(array) => Reading::backed(size, self.array_length(array)?),
+                }
             }
             Layout::Pairs(size, array) => {
                 Reading::backed(self.count(number, size)?, self.length(number, array)? / 2)

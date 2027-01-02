@@ -2,6 +2,18 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## QB6 (2027-01-02) P4-06 to P4-08: what the collection queries say, and where MAT is followed
+Choices: (a) new queries `collections_grouped_by_size` and `collection_fill_ratio`
+(flags `-segments=N`, `-collection`, `-size_attribute`, `-array_attribute`,
+`-include_subclasses`). (b) Where MAT's answers show a quirk, Mnemosyne answers
+as MAT does: a slot naming an object the dump does not hold counts, unless no
+slot of the array names one it holds; the old ConcurrentHashMap counts as full.
+(c) The range above the last one is "> 5.00" (MAT writes the largest double as
+its bound). (d) Collections that cannot be read are counted in a note.
+Reason: additions only; (b) keeps the numbers equal to MAT on every reference
+dump, and both quirks can be changed alone if you want the raw counts.
+Answer:
+
 ## Q96 (2027-01-02) merge of parity/b: two ways to write an argument's value
 Both branches added arguments that take a value, written differently:
 `immediate_dominators -skip X` and `path2gc -excludes X -numberOfPaths 5` (the

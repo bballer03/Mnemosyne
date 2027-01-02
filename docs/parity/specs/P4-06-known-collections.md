@@ -14,6 +14,8 @@ fill = size / capacity, 1.0 when both are 0. "-" means it has no such reading.
 **Observed in MAT's answers** (the reference dumps of Java 5 and 6 show them):
 - A slot that names an object the dump does not hold is used, unless no slot of the array
   names one it holds: then used = 0, and the size of an `Arrays$ArrayList` is 0 too.
+- A null backing array: a hash map (`table`) has capacity 0; a list (`elementData`) has no
+  capacity and is left out of fill ratios (an unreachable ArrayList of Java 6 and 7).
 - The old ConcurrentHashMap has fill 1.0 whatever its segments hold (they are counted
   themselves).
 - A skip list map is counted from `head.node.next`: its first node holds no entry. A null
