@@ -33,5 +33,7 @@ read maps and sets; lists and queues need their elements read here.
   `EnumMap` lists the values. Both are copied: these maps have no entry objects.
 - `hash_set_values` refuses a `CopyOnWriteArraySet`; ours lists it (a set, and readable).
 - An element the dump does not hold: MAT fails the whole command; ours lists the others.
+- An `ArrayList` of size 0 whose array is null (the hprofagent dumps, unreachable objects kept):
+  MAT stops with a NullPointerException; ours is an empty list, as its fields say.
 - Enum sets: MAT lists all constants or none (QB7); ours lists what the bits say.
 - A list of more than 10 million copies (`nCopies`) is "not available".

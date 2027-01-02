@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "parity"))
+import collection_queries  # noqa: E402
 import diff  # noqa: E402
 
 MAT_CSV = "Class Name,Objects,Shallow Heap,\nbyte[],2,48,\njava.lang.String,1,24,\n"
@@ -95,6 +96,37 @@ class ParityDiffTest(unittest.TestCase):
             {"object_id": "0x0000000000000010", "immediate_dominator": None, "retained_size": 500},
         ])
         self.assertEqual(diff.diff_dominators(mat, report), [("0x20", 300, None)])
+
+    def test_only_the_objects_mat_counts_twice_are_taken_off(self):
+        objects = diff.parse_objects(
+            'Label,Shallow Heap,Retained Heap,\n'
+            '"java.lang.String @ 0x20  a\nb",32,64,\n'
+            'char[200] @ 0x30  xx,416,416,\n'
+            'class java.lang.String @ 0x40,8,8,\n')
+        self.assertEqual(objects, {0x20: ("java.lang.String", 32, 64),
+                                   0x30: ("char[]", 416, 416),
+                                   0x40: ("class java.lang.String", 8, 8)})
+        table = {"java.lang.String": (20, 640), "char[]": (1, 416)}
+        self.assertEqual(diff.count_once(table, "java.lang.String", objects),
+                         {"java.lang.String": (19, 608), "char[]": (1, 416)})
+        del objects[0x20]
+        self.assertEqual(diff.count_once(table, "java.lang.String", objects), table)
+
+    def test_a_fault_of_any_length_is_shown(self):
+        self.assertEqual(diff.fault_text(("a", 1, 2)), "a: MAT 1 / Mnemosyne 2")
+        self.assertEqual(diff.fault_text(("a", "b", 3, [4])), "a / b / 3 / [4]")
+
+    def test_a_list_mat_stops_on_must_be_empty_by_its_fields(self):
+        def faults(short, fields, rows):
+            with (mock.patch.object(diff, "mat_query", return_value=f"size,data,\n{fields},\n"),
+                  mock.patch.object(diff, "our_rows", return_value=rows)):
+                return collection_queries.null_array_faults(
+                    diff, None, "extract_list_values", "0x1", short)
+        self.assertEqual(faults("ArrayList", "0,", []), [])
+        self.assertTrue(faults("ArrayList", "0,", ["0x2 | A | 8 | 8 | "]))
+        self.assertTrue(faults("ArrayList", "3,", []))
+        self.assertTrue(faults("ArrayList", "0,java.lang.Object[1] @ 0x3", []))
+        self.assertTrue(faults("Vector", "0,", []))
 
     def test_report_without_object_graph_has_no_dominators(self):
         report = {"summary": {"total_objects": 3}, "graph": {"dominators": [{"object_id": ""}]}}

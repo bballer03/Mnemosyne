@@ -1988,18 +1988,43 @@ def diff_custom_retained_sets(dump, top_level):
     return rows
 
 
+def parse_objects(text):
+    """{address: (class, shallow, retained)} of the objects MAT lists."""
+    objects = {}
+    # A label holds the object's text, which can hold line breaks, so a
+    # record is taken to end at its two sizes.
+    for name, address, shallow, retained in re.findall(
+            r'^"?([^\n@]+?) @ (0x[0-9a-f]+)[\s\S]*?,(\d+),(\d+),$', text, re.M):
+        # MAT labels an array with its length.
+        name = re.sub(r"\[\d+\]", "[]", name)
+        objects[int(address, 16)] = (name, int(shallow), int(retained))
+    return objects
+
+
+def count_once(table, name, objects):
+    """MAT's class table of a set given by the addresses of `objects` and by the
+    class `name`: MAT counts the objects of that class among them twice, and a
+    set holds them once (P1-06)."""
+    again = [shallow for cls, shallow, _ in objects.values() if cls == name]
+    if not again:
+        return table
+    count, shallow = table[name]
+    return {**table, name: (count - len(again), shallow - sum(again))}
+
+
 def diff_object_sets(dump, top_level):
     """[(command, MAT, ours)]: `histogram` and `list_objects` of the same set of
     objects, given by class names, addresses, an OQL select and the set flags."""
     addresses = " ".join(hex(a) for a, _ in top_level[:3])
     threads = '"select * from java.lang.Thread;"'
+    strings_too = f"histogram {addresses} java.lang.String"
     commands = [
         "histogram",
         "histogram java.util.AbstractMap",
         "histogram java.util.AbstractMap -include_subclasses",
         "histogram java.util.*Map",
         "histogram java.lang.Object[]",
-        f"histogram {addresses} java.lang.String",
+        strings_too,
         f"histogram {threads}",
         "histogram java.lang.Thread -include_subclasses -include_class_instance",
         "histogram no.such.Class",
@@ -2039,19 +2064,15 @@ def diff_object_sets(dump, top_level):
         text = mat_query(dump, same.replace(threads, threads[1:-1]))
         if not same.startswith("list_objects"):
             expected, actual = parse_histogram(text), {}
+            if same == strings_too:
+                expected = count_once(expected, "java.lang.String", parse_objects(
+                    mat_query(dump, f"list_objects {addresses}")))
             for name, objects, shallow in ours:
                 name = java_name(name)
                 before = actual.get(name, (0, 0))
                 actual[name] = (before[0] + int(objects), before[1] + int(shallow))
         else:
-            expected = {}
-            # A label holds the object's text, which can hold line breaks, so a
-            # record is taken to end at its two sizes.
-            for name, address, shallow, retained in re.findall(
-                    r'^"?([^\n@]+?) @ (0x[0-9a-f]+)[\s\S]*?,(\d+),(\d+),$', text, re.M):
-                # MAT labels an array with its length.
-                name = re.sub(r"\[\d+\]", "[]", name)
-                expected[int(address, 16)] = (name, int(shallow), int(retained))
+            expected = parse_objects(text)
             if len(expected) == 0 and csv_rows(text):
                 raise ToolError(f"no object read from MAT's answer to {same!r}")
             actual = {int(a, 16): (name, int(shallow), int(retained))
@@ -2779,12 +2800,20 @@ def compare_dump(source, dump, show):
             show(f"  {title}: not compared")
             continue
         show(f"  {title}: {f'{len(rows)} differ' if rows else 'equal'}")
-        for name, expected, actual in rows[:SHOWN]:
-            show(f"    {name}: MAT {expected} / Mnemosyne {actual}")
+        for row in rows[:SHOWN]:
+            show(f"    {fault_text(row)}")
         different += len(rows)
     bad_names = non_java_names(report)
     show(f"  class names not in Java form: {bad_names}")
     return different + bad_names
+
+
+def fault_text(row):
+    """Some sections say more, or less, of a fault than what each tool gave."""
+    if len(row) != 3:
+        return " / ".join(map(str, row))
+    name, expected, actual = row
+    return f"{name}: MAT {expected} / Mnemosyne {actual}"
 
 
 def diff_copied_cache(dump):

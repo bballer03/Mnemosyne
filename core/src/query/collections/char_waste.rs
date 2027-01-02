@@ -19,13 +19,6 @@ pub(in crate::query) fn wasting_arrays(
             "not available: the dump cannot be read, so what strings use is unknown".into(),
         );
     }
-    if !any_string_holds_chars(snapshot) {
-        return Err(
-            "not available: no String of this dump holds a char[] (Strings of Java 9 \
-             and later hold byte[], which they do not share)"
-                .into(),
-        );
-    }
     let ids = &snapshot.object_ids().0;
     let mut found = Vec::new();
     for number in walk(OperationPhase::Analyzing, "objects", 0..ids.len() as u32) {
@@ -42,6 +35,14 @@ pub(in crate::query) fn wasting_arrays(
         if length >= minimum && wastes(snapshot, number, length, minimum)? {
             found.push(number);
         }
+    }
+    // Such a dump can still hold a long char[] that nothing uses at all.
+    if found.is_empty() && !any_string_holds_chars(snapshot) {
+        return Err(
+            "not available: no String of this dump holds a char[] (Strings of Java 9 \
+             and later hold byte[], which they do not share)"
+                .into(),
+        );
     }
     Ok(found)
 }

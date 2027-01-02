@@ -294,6 +294,18 @@ OWN_SET = "-collection java.util.HashSet -array_attribute map.table -key_attribu
 EACH = 40
 
 
+def null_array_faults(d, dump, name, at, short):
+    """An `ArrayList` of size 0 without an array, by MAT's own reading of its
+    fields (it writes null as nothing), is an empty list. Any other case MAT
+    stops on is a fault."""
+    fields = [row[:2] for row in d.csv_rows(d.mat_query(
+        dump, f'oql "SELECT s.size, s.elementData FROM OBJECTS {at.lower()} s"'))]
+    rows = d.our_rows(dump, [name, at])
+    if short == "ArrayList" and fields == [["0", ""]] and not rows:
+        return []
+    return [(name, short, at, "MAT stops on it", fields, rows[:3])]
+
+
 def diff_values(d, dump):
     """`extract_list_values` of lists and sets and `hash_set_values` of sets."""
     names = {c["name"].replace("/", ".") for c in d.mat_classes(dump)}
@@ -327,6 +339,7 @@ def diff_values(d, dump):
     commands = [command + " " + OWN_SET if case[2] == OWN_SET else command
                 for command, case in zip(commands, cases)]
     kept = list(range(len(cases)))
+    faults, crashed = [], set()
     while True:
         try:
             pages = d.mat_reports(dump, [commands[i] for i in kept])
@@ -335,11 +348,18 @@ def diff_values(d, dump):
             log = (dump.parent / "mat/mat.log").read_text()
             lost = {int(n) for n in re.findall(
                 r"Ignoring result of 'c(\d+)_' due to Object 0x[0-9a-f]+ not found", log)}
+            # MAT stops on a list whose array is null, such as one that was
+            # being made; what ours says of it is checked by its fields.
+            stopped = {int(n) for n in re.findall(
+                r"Ignoring result of 'c(\d+)_' due to Cannot invoke .*getReferenceArray", log)}
+            crashed |= {kept[at] for at in stopped}
+            lost |= stopped
             if not lost or len(kept) < len(cases) - 20:
                 raise
             kept = [i for at, i in enumerate(kept) if at not in lost]
+    for name, at, short in (cases[i] for i in sorted(crashed)):
+        faults += null_array_faults(d, dump, name, at, short)
     cases = [cases[i] for i in kept]
-    faults = []
     # MAT lists the constants of an enum set by all or none of them, as in
     # `hash_entries`, so those are checked against the bits.
     sizes, views = enum_set_sizes(d, dump)

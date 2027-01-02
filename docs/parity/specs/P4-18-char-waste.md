@@ -15,7 +15,9 @@ reference/inspections/component_report.
    length minus the joined lengths is **more than** N. A `char[]` with no referrer at all is
    reported when longer than N (MAT does so on scripts/parity/shared_chars.py's dump).
    JDK 9+: Strings hold `byte[]` and never share it, so the question does not arise. When no
-   String has a `char[]`, answer "not available" with that reason (QB9).
+   String has a `char[]` and no unused `char[]` is long enough, answer "not available" with
+   that reason (QB9). Such a dump can hold an unused one, which MAT lists (observed on
+   names.hprof with unreachable objects kept).
 6. **Next actions:** the Strings (incoming), paths to GC roots.
 7. **Headless:** `-command="waste_in_char_arrays -minimumWaste 1"`.
 8. **Acceptance** (observed): default 50: 0 entries on generated-compressed and

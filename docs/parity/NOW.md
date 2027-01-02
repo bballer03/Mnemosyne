@@ -12,6 +12,18 @@ NEXT: BUILD phase=2
 ## Fixes from gate 13 (do these first; details in the ledger notes)
 1. Build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
 
+## Join of parity/b (b257b92) repaired
+- P1-06, harness: on the new shared-chars.hprof `histogram <addresses>
+  java.lang.String` names one String twice; MAT counts it twice, we count it once
+  (Q54). diff.py `count_once` wants exactly that gap.
+- P4-18, engine fault: `waste_in_char_arrays` said "not available" on a Java 9+
+  dump before it looked; MAT lists the char[] nothing uses (names.hprof, kept).
+- P4-13, harness: MAT stops with an exception on an ArrayList whose array is null
+  (hprofagent dumps, kept). Ours must be empty and MAT's OQL must say size 0.
+- A fault with more than three parts crashed diff.py's printing; `fault_text`.
+- Checks: target/join-full.log, join-keep.log (28 dumps each), join-rust.log,
+  join-session.log.
+
 ## Gate 13 fix 6 done (P2-31 object names)
 - `QueryTable::object_name` names the object in a row's `address` cell, for every
   such table. Loop B's P4-501 overlaps: after the join it should build on this
