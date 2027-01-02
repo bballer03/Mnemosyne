@@ -22,7 +22,7 @@ import { ResultTable } from "./ResultTable";
 import { Menu, type At } from "./Menu";
 import { ArgumentDialog, Palette, type Asked } from "./Palette";
 import { PathChoices, RowMenu } from "./RowMenu";
-import { excludedWords, MERGE_GROUPINGS, MERGED, withArguments } from "./paths";
+import { excludedWords, MERGE_GROUPINGS, MERGED, offerPathPresets, withArguments } from "./paths";
 import { DominatorBar, HistogramBar, isDominators, isHistogram } from "./Histogram";
 import { Overview } from "./Overview";
 import { isBusy, OVERVIEW, runningTab, useWorkbenchStore, visitAt, type From, type Tab } from "./store";
@@ -146,7 +146,10 @@ function useQueries(ready: boolean) {
     if (!ready) return;
     queryBridge()
       ?.listQueries()
-      .then(setQueries)
+      .then((listed) => {
+        offerPathPresets(listed);
+        setQueries(listed);
+      })
       .catch((reason) => setError(String(reason)));
   }, [ready]);
   return { queries, error };

@@ -11,6 +11,8 @@ export type QueryInfo = {
   objects: "none" | "optional" | "required" | "one";
   /** The arguments. One with a `default` takes a value; the others are on or off. */
   flags: { name: string; help: string; default?: string | null }[];
+  /** Menu entries that run the query with fixed arguments. */
+  presets?: { label: string; arguments: string[] }[];
 };
 
 export type QueryCell = string | number | boolean | null | [part: number, whole: number];

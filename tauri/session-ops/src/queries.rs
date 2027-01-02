@@ -274,6 +274,7 @@ pub fn list_queries() -> Value {
                         Some(json!({ "name": flag.name, "help": flag.help, "default": default }))
                     })
                     .collect::<Vec<_>>(),
+                "presets": query.presets,
                 "columns": query.columns,
                 "tree": query.has_levels(),
             })

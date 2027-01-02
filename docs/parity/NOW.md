@@ -5,12 +5,22 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** P1-41, P1-42, P1-44 (before the next gate)
+**Next three rows:** P1-42, P1-44 (before the next gate)
 **Blocked:** none
 **Waiting for:** nothing
 
 ## Fixes from gate 13 (do these first; details in the ledger notes)
-1. Build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+1. Build P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## P1-41 verified (preset menu entries)
+- `QuerySpec.presets` (label and arguments); the MCP tool list, `run --help` and
+  the row menu come from it. ui/src/workbench/paths.ts keeps only the footer
+  words and tab titles, by preset label.
+- P1-42: no query gives a text or composite result through the registry yet; the
+  nearest is `heap_dump_overview`, one row that is a list of named properties.
+  Its CLI and MCP names and shape must stay (P1-07 rule).
+- Checks: target/p1-41/full.sh (28 dumps, default mode; 32 browser tests; Rust
+  959; session-ops; 18 harness tests; UI), full.out. Clippy, fmt pass.
 
 ## Join of parity/b (b257b92) repaired
 - P1-06, harness: on the new shared-chars.hprof `histogram <addresses>

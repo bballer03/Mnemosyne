@@ -2026,6 +2026,7 @@ fn query_tools() -> impl Iterator<Item = Value> {
             "category": query.category,
             "description": query.help,
             "columns": query.columns,
+            "presets": query.presets,
             "params": params,
         })
     })

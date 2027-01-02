@@ -902,7 +902,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
 
     // Every query that takes objects, and no other.
     const registry = await page.evaluate(() =>
-      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; category: string; objects: string; flags: { name: string }[] }[]> } })
+      (window as never as { __MNEMOSYNE_QUERY_BRIDGE__: { listQueries: () => Promise<{ name: string; category: string; objects: string; flags: { name: string }[]; presets: { label: string }[] }[]> } })
         .__MNEMOSYNE_QUERY_BRIDGE__.listQueries(),
     );
     // The menu keeps each category together, in the order the registry first names them.
@@ -911,11 +911,10 @@ test("the row menu runs the registry's queries on the selected rows", async () =
       .sort((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category))
       // The row stands for many objects, so a query of exactly one is not offered.
       .filter((query) => query.objects !== "none" && query.objects !== "one")
-      // A query that follows references either way has an entry for each.
+      // A query with presets has an entry for each.
       .flatMap((query) => {
         const name = query.name.replace(/_/g, " ");
-        const either = query.flags.some((flag) => flag.name === "inbound");
-        if (either) return [`${name}: outgoing references`, `${name}: incoming references`];
+        if (query.presets.length) return query.presets.map((preset) => `${name}: ${preset.label}`.toLowerCase());
         // It asks for its exclusions first.
         return [query.name === "customized_retained_set" ? `${name}…` : name];
       });

@@ -47,6 +47,8 @@ pub struct QuerySpec {
     pub help: &'static str,
     pub flags: &'static [FlagSpec],
     pub objects: Objects,
+    /// The named argument sets that menus offer.
+    pub presets: &'static [Preset],
     pub columns: &'static [Column],
     /// A row can be opened into the rows under it.
     pub tree: bool,
@@ -59,6 +61,64 @@ impl QuerySpec {
         self.tree || self.flags.iter().any(|flag| flag.name == BY_PACKAGE)
     }
 }
+
+/// A menu entry that runs a query with fixed arguments.
+#[derive(Debug, Serialize)]
+pub struct Preset {
+    pub label: &'static str,
+    pub arguments: &'static [&'static str],
+}
+
+const fn preset(label: &'static str, arguments: &'static [&'static str]) -> Preset {
+    Preset { label, arguments }
+}
+
+const REFERENCE_PRESETS: &[Preset] = &[
+    preset("outgoing references", &[]),
+    preset("incoming references", &["-inbound"]),
+];
+
+// Weak references include the two lists the JVM keeps of objects to finalize.
+macro_rules! weak {
+    () => {
+        "java.lang.ref.WeakReference:referent java.lang.ref.Finalizer:unfinalized java.lang.Runtime:<Unfinalized>"
+    };
+}
+macro_rules! soft {
+    () => {
+        "java.lang.ref.SoftReference:referent"
+    };
+}
+macro_rules! phantom {
+    () => {
+        "java.lang.ref.PhantomReference:referent"
+    };
+}
+
+const PATH_PRESETS: &[Preset] = &[
+    preset("With all references", &["-excludes", ""]),
+    preset("Exclude weak references", &["-excludes", weak!()]),
+    preset("Exclude soft references", &["-excludes", soft!()]),
+    preset("Exclude phantom references", &["-excludes", phantom!()]),
+    preset(
+        "Exclude soft and weak references",
+        &["-excludes", concat!(weak!(), " ", soft!())],
+    ),
+    preset(
+        "Exclude phantom and weak references",
+        &["-excludes", concat!(weak!(), " ", phantom!())],
+    ),
+    preset(
+        "Exclude phantom and soft references",
+        &["-excludes", concat!(soft!(), " ", phantom!())],
+    ),
+    // What the query leaves out when it is not told otherwise.
+    preset("Exclude phantom, weak and soft", &[]),
+    preset(
+        "Exclude all Reference subclasses",
+        &["-excludes", "java.lang.ref.Reference:referent"],
+    ),
+];
 
 /// Whether a query works on objects given to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,6 +761,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the dump is: its sizes, counts and the JVM that wrote it",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: OVERVIEW_COLUMNS,
         tree: false,
         rows: heap_dump_overview,
@@ -711,6 +772,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count the objects no GC root reaches, by class",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: UNREACHABLE_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -721,6 +783,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the system properties of the JVM that wrote the dump",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: SYSTEM_PROPERTY_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -731,6 +794,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List what the heap is reached from, by type of GC root and class",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: ROOT_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -741,6 +805,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the few objects that retain the most, and what is left",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: TREE_COLUMNS,
         tree: false,
         rows: biggest_objects,
@@ -751,6 +816,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count objects and their shallow size by class, for the whole heap or a set",
         flags: HISTOGRAM_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: HISTOGRAM_COLUMNS,
         tree: false,
         rows: histogram,
@@ -761,6 +827,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the objects of a set with their shallow and retained sizes",
         flags: LIST_FLAGS,
         objects: Objects::Required,
+        presets: REFERENCE_PRESETS,
         columns: LIST_COLUMNS,
         tree: true,
         rows: list_objects,
@@ -771,6 +838,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Take a few objects of a big set: the first, the largest, or at random",
         flags: SAMPLE_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: LIST_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -781,6 +849,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the objects that a set's objects hold in one field",
         flags: SELECT_BY_FIELD_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: LIST_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -791,6 +860,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group collections and object arrays by how many elements they hold",
         flags: BY_SIZE_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: BY_SIZE_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -801,6 +871,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group collections and object arrays by how full they are, with the space wasted",
         flags: FILL_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: FILL_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -811,6 +882,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group arrays, primitive ones too, by their length and size",
         flags: &[INCLUDE_SUBCLASSES_FLAG],
         objects: Objects::Optional,
+        presets: &[],
         columns: ARRAYS_BY_SIZE_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -821,6 +893,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group the primitive arrays that hold one value only, as unused buffers do",
         flags: &[],
         objects: Objects::Optional,
+        presets: &[],
         columns: CONSTANT_ARRAY_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -834,6 +907,7 @@ pub const QUERIES: &[QuerySpec] = &[
             "how many characters no string may use before an array is listed (default 50)",
         )],
         objects: Objects::None,
+        presets: &[],
         columns: LIST_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -850,6 +924,7 @@ pub const QUERIES: &[QuerySpec] = &[
             ),
         ],
         objects: Objects::Optional,
+        presets: &[],
         columns: FOUND_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -866,6 +941,7 @@ pub const QUERIES: &[QuerySpec] = &[
             ),
         ],
         objects: Objects::Required,
+        presets: &[],
         columns: GROUPED_VALUE_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -876,6 +952,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group object arrays and collections by how full they are, in ranges up to 1",
         flags: ARRAY_FILL_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: FILL_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -886,6 +963,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group maps and hash sets by how badly their keys collide",
         flags: COLLISION_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: COLLISION_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -896,6 +974,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the key and value of each entry of maps and hash sets",
         flags: ENTRIES_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: ENTRIES_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -906,6 +985,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the values of one list, queue or set, in its order",
         flags: &[],
         objects: Objects::One,
+        presets: &[],
         columns: LIST_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -916,6 +996,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the values of one set",
         flags: SET_VALUES_FLAGS,
         objects: Objects::One,
+        presets: &[],
         columns: LIST_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -926,6 +1007,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Group by class what a set of objects references, level by level",
         flags: REFERENCE_FLAGS,
         objects: Objects::Required,
+        presets: REFERENCE_PRESETS,
         columns: CLASS_REFERENCES_COLUMNS,
         tree: true,
         rows: class_references,
@@ -936,6 +1018,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what one object is: its class, sizes, fields, statics and text",
         flags: &[],
         objects: Objects::One,
+        presets: &[],
         columns: INFO_COLUMNS,
         tree: true,
         rows: object_info,
@@ -946,6 +1029,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Give each object's whole value as text, and one primitive array's bytes",
         flags: &[],
         objects: Objects::Required,
+        presets: &[],
         columns: VALUE_COLUMNS,
         tree: false,
         rows: object_values,
@@ -956,6 +1040,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Name the fields through which the objects of a set can reference others",
         flags: REFERENCE_FIELD_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: FIELD_NAME_COLUMNS,
         tree: false,
         rows: reference_fields,
@@ -966,6 +1051,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count by class what would be freed if a set of objects went away",
         flags: THROUGH_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: HISTOGRAM_COLUMNS,
         tree: false,
         rows: histogram,
@@ -976,6 +1062,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count by class what a set of objects alone keeps if some references did not count",
         flags: EXCLUDED_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: HISTOGRAM_COLUMNS,
         tree: false,
         rows: histogram,
@@ -986,6 +1073,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Count by class the objects that directly keep a set of objects",
         flags: IMMEDIATE_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: IMMEDIATE_COLUMNS,
         tree: false,
         rows: dominator_tree,
@@ -996,6 +1084,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the objects no other object dominates, largest retained first",
         flags: DOMINATOR_FLAGS,
         objects: Objects::None,
+        presets: &[],
         columns: TREE_COLUMNS,
         tree: true,
         rows: dominator_tree,
@@ -1006,6 +1095,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Show the dominator tree under the objects of a set that none of the set dominates",
         flags: DOMINATOR_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: TREE_COLUMNS,
         tree: true,
         rows: dominator_tree,
@@ -1016,6 +1106,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Show why an object is alive: the shortest paths from it to GC roots",
         flags: PATH_FLAGS,
         objects: Objects::One,
+        presets: PATH_PRESETS,
         columns: PATH_COLUMNS,
         tree: true,
         rows: dominator_tree,
@@ -1026,6 +1117,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Show what keeps a set of objects alive: one shortest path to each, merged",
         flags: MERGE_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: merged_paths::OBJECT_COLUMNS,
         tree: true,
         rows: dominator_tree,
@@ -1036,6 +1128,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List what retains the most: objects, classes, class loaders or packages",
         flags: CONSUMER_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: TREE_COLUMNS,
         tree: false,
         rows: top_consumers,
@@ -1046,6 +1139,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the leak suspects: what retains most of the heap and where it piles up",
         flags: THRESHOLD_FLAGS,
         objects: Objects::None,
+        presets: &[],
         columns: LEAK_COLUMNS,
         tree: false,
         rows: find_leaks,
@@ -1057,6 +1151,7 @@ pub const QUERIES: &[QuerySpec] = &[
             "List references whose referent they keep alive themselves, so that it is never cleared",
         flags: SET_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: reference_leak::COLUMNS,
         tree: true,
         rows: reference_leaks,
@@ -1067,6 +1162,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the referents of these references are and what only they keep alive",
         flags: REFERENT_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: reference_statistics::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1077,6 +1173,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the soft references keep alive",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: reference_statistics::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1087,6 +1184,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the weak references keep alive",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: reference_statistics::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1097,6 +1195,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the phantom references keep alive",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: reference_statistics::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1107,6 +1206,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what the finalizer references keep alive",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: reference_statistics::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1117,6 +1217,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what a set of objects keeps alive and whether it wastes it",
         flags: SET_FLAGS,
         objects: Objects::Required,
+        presets: &[],
         columns: component_report::COLUMNS,
         tree: true,
         rows: component_report,
@@ -1127,6 +1228,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Report on the component of each class loader that retains much of the heap",
         flags: TOP_COMPONENT_FLAGS,
         objects: Objects::None,
+        presets: &[],
         columns: component_report::COLUMNS,
         tree: true,
         rows: component_report_top,
@@ -1137,6 +1239,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List where a large structure splits into many small parts",
         flags: SKIP_FLAGS,
         objects: Objects::None,
+        presets: &[],
         columns: DROP_COLUMNS,
         tree: true,
         rows: big_drops,
@@ -1147,6 +1250,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say whether finalization is stuck: what runs, what waits and the finalizer thread",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: finalizers::COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1157,6 +1261,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the threads with their stacks, and what each frame holds",
         flags: &[],
         objects: Objects::Optional,
+        presets: &[],
         columns: THREAD_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1167,6 +1272,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Say what each of some threads is and where it was",
         flags: &[],
         objects: Objects::Required,
+        presets: &[],
         columns: THREAD_DETAIL_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -1177,6 +1283,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "Write the stack of each of some threads",
         flags: &[],
         objects: Objects::Required,
+        presets: &[],
         columns: THREAD_STACK_COLUMNS,
         tree: false,
         rows: made_by_the_caller,
@@ -1187,6 +1294,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the class loaders, what each defined and how they are related",
         flags: LOADER_FLAGS,
         objects: Objects::Optional,
+        presets: &[],
         columns: LOADER_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -1197,6 +1305,7 @@ pub const QUERIES: &[QuerySpec] = &[
         help: "List the class names that more than one class has, and their loaders",
         flags: &[],
         objects: Objects::None,
+        presets: &[],
         columns: DUPLICATE_COLUMNS,
         tree: true,
         rows: made_by_the_caller,
@@ -4605,6 +4714,26 @@ impl<S: Snapshot> Rows for Source<'_, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_preset_gives_only_arguments_its_query_takes() {
+        for query in QUERIES {
+            let mut labels = HashSet::new();
+            for preset in query.presets {
+                assert!(labels.insert(preset.label), "{}", query.name);
+                let mut words = preset.arguments.iter();
+                while let Some(word) = words.next() {
+                    let name = word.strip_prefix('-').unwrap();
+                    let flag = query.flags.iter().find(|flag| flag.name == name);
+                    match flag.map(|flag| flag.value) {
+                        Some(FlagValue::Switch) => {}
+                        Some(FlagValue::Text(_)) => assert!(words.next().is_some()),
+                        _ => panic!("{}: {word}", query.name),
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_query_has_help_and_a_result_type() {

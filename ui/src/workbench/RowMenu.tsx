@@ -13,7 +13,7 @@ import {
 import { addresses, classNames, copyText, copyValues, MOST_VALUES, saveValues, selectionCopier } from "./copy";
 import { count, sentenceCase } from "./format";
 import { Menu, type At } from "./Menu";
-import { PATHS, presetArguments, PRESETS } from "./paths";
+import { PATHS, pathPresets } from "./paths";
 import { queryBridge, type QueryInfo } from "./query-client";
 import { message, type Selected, type Table } from "./table";
 
@@ -87,10 +87,10 @@ type PathsMenuProps = {
 export function PathChoices({ busy, onPick, onCustom }: PathsMenuProps) {
   return (
     <>
-      {PRESETS.map((preset) => (
-        <button key={preset.label} type="button" role="menuitem" disabled={busy} onClick={() => onPick(presetArguments(preset))}>
+      {pathPresets().map((preset) => (
+        <button key={preset.label} type="button" role="menuitem" disabled={busy} onClick={() => onPick(preset.arguments)}>
           {preset.label}
-          {preset.excludes === undefined ? <span className="wb-mono wb-muted">G</span> : null}
+          {preset.arguments.length === 0 ? <span className="wb-mono wb-muted">G</span> : null}
         </button>
       ))}
       <div role="separator" />
@@ -242,13 +242,14 @@ function Queries({ queries, busy, onRun, onCustom, onClose }: QueriesProps) {
           {group > 0 ? <div role="separator" /> : null}
           {queries
             .filter((query) => query.category === category)
-            // A list of objects opens to what they point at, or to what points at them.
+            // One entry for each preset; paths have theirs in a submenu.
             .flatMap((query) =>
-              query.flags.some((flag) => flag.name === "inbound")
-                ? [
-                    { query, label: `${sentenceCase(query.name)}: outgoing references`, flags: [] },
-                    { query, label: `${sentenceCase(query.name)}: incoming references`, flags: ["-inbound"] },
-                  ]
+              query.presets?.length && query.name !== PATHS
+                ? query.presets.map((preset) => ({
+                    query,
+                    label: `${sentenceCase(query.name)}: ${preset.label}`,
+                    flags: preset.arguments,
+                  }))
                 : [{ query, label: sentenceCase(query.name), flags: [] }],
             )
             .map(({ query, label, flags }) =>

@@ -780,11 +780,16 @@ def diff_path2gc(dump, classes):
             targets += [int(row[0]) for row in mat_sample(
                 dump, f'oql "SELECT s.@objectAddress FROM {name} s"', PATH_SAMPLE)]
     cases = [(target, paths, None) for target in targets for paths in (1, 30)]
-    cases += [(target, 30, excludes) for target in targets[1::3] for excludes in PATH_EXCLUDES]
+    # With the exclusions the menu offers by name; one without any is the None above.
+    offered = [arguments[1] for _, arguments in our_presets()["path2gc"] if arguments]
+    cases += [(target, 30, excludes) for target in targets[1::3]
+              for excludes in [*PATH_EXCLUDES, *offered]]
     rows = []
     for target, paths, excludes in cases:
         # MAT reads `$` in a pattern as the end of the name; ours takes it as it is.
-        theirs = "" if excludes is None else " -excludes " + excludes.replace("$", "\\$")
+        # MAT takes no empty value: a class there is none of leaves out nothing.
+        theirs = "" if excludes is None else \
+            " -excludes " + (excludes or "none.None:none").replace("$", "\\$")
         command = f"path2gc {target:#x} -numberOfPaths {paths}{theirs}"
         options = ["-numberOfPaths", str(paths)]
         if excludes is not None:
@@ -803,6 +808,38 @@ def diff_path2gc(dump, classes):
                           min(len(expected), len(actual)))
             rows.append((f"{command} (row {differ} of {len(expected)}/{len(actual)})",
                          expected[differ:differ + 2], actual[differ:differ + 2]))
+    return rows
+
+
+@functools.cache
+def our_presets():
+    """{query: [(label, arguments)]}: the menu entries the MCP tools declare."""
+    reply = subprocess.run([str(BIN), "serve"], capture_output=True, text=True, check=True,
+                           input=json.dumps({"id": 1, "method": "list_tools"}) + "\n")
+    tools = json.loads(reply.stdout.split("\n")[0])["result"]["tools"]
+    return {tool["name"].removeprefix("run_"): [(p["label"], p["arguments"]) for p in tool["presets"]]
+            for tool in tools if tool.get("presets")}
+
+
+def diff_presets(dump, top_level):
+    """[(command, MAT, ours)]: each entry of `list_objects` opens to what MAT's
+    OQL says is on that side. Those of `path2gc` and `class_references` are
+    compared with their queries."""
+    rows = [("a preset with nothing to compare it", None, query)
+            for query in our_presets()
+            if query not in ("list_objects", "path2gc", "class_references")]
+    for _, arguments in our_presets()["list_objects"]:
+        way = "inbounds" if "-inbound" in arguments else "outbounds"
+        for address, _ in top_level[:3]:
+            command = ["list_objects", hex(address), *arguments]
+            ours = {int(line.split(" | ")[0], 16)
+                    for line in our_rows(dump, command, expand=(1,))}
+            page = mat_query(dump, f'oql "SELECT s.@objectAddress FROM OBJECTS '
+                                   f'( SELECT OBJECTS {way}(o) FROM OBJECTS {address:#x} o ) s"')
+            theirs = {int(cell.replace(",", "")) for cell in
+                      (row[0] for row in list(csv.reader(io.StringIO(page)))[1:] if row)}
+            if theirs != ours:
+                rows.append((" ".join(command), sorted(theirs - ours)[:5], sorted(ours - theirs)[:5]))
     return rows
 
 
@@ -2728,6 +2765,7 @@ def compare_dump(source, dump, show):
         ("show dominator tree", None if no_graph else diff_shown_dominators(dump, top_level)),
         ("immediate dominators", None if no_graph else diff_immediate_dominators(dump)),
         ("object sets", None if no_graph else diff_object_sets(dump, top_level)),
+        ("preset menu entries", None if no_graph else diff_presets(dump, top_level)),
         ("custom retained sets",
          None if no_graph else diff_custom_retained_sets(dump, top_level)),
         ("class references", None if no_graph else diff_class_references(dump)),

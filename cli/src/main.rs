@@ -1824,6 +1824,21 @@ fn run_help() -> String {
             "\n  {}{objects}  ({})\n      {}",
             query.name, query.category, query.help
         ));
+        for preset in query.presets {
+            let arguments: String = preset
+                .arguments
+                .iter()
+                .map(|word| match word.contains(' ') || word.is_empty() {
+                    true => format!(" \"{word}\""),
+                    false => format!(" {word}"),
+                })
+                .collect();
+            let arguments = match arguments.as_str() {
+                "" => " (no arguments)",
+                given => given,
+            };
+            help.push_str(&format!("\n      {}:{arguments}", preset.label));
+        }
         for flag in query.flags {
             let value = match flag.value {
                 FlagValue::Switch => String::new(),
