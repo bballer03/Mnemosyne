@@ -12,7 +12,6 @@ import { ArtifactLoaderPage } from "../features/artifact-loader/ArtifactLoaderPa
 import { ArtifactExplorerPage } from "../features/artifact-explorer/ArtifactExplorerPage";
 import { ComparisonPage } from "../features/comparison/ComparisonPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
-import { HeapDominatorPage } from "../features/heap-explorer/HeapDominatorPage";
 import { HeapExplorerLayout } from "../features/heap-explorer/HeapExplorerLayout";
 import { HeapObjectInspectorPage } from "../features/heap-explorer/HeapObjectInspectorPage";
 import { HeapQueryConsolePage } from "../features/heap-explorer/HeapQueryConsolePage";
@@ -168,11 +167,7 @@ const pageRoutes: RouteObject[] = [
     children: [
       {
         index: true,
-        element: <Navigate to="dominators" replace />,
-      },
-      {
-        path: "dominators",
-        element: <HeapDominatorPage />,
+        element: <Navigate to="query-console" replace />,
       },
       {
         path: "object-inspector",

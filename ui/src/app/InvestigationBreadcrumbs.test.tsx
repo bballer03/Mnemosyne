@@ -13,7 +13,7 @@ describe("InvestigationBreadcrumbs", () => {
 
   it("renders home plus the current explorer surface", () => {
     const view = render(
-      <MemoryRouter initialEntries={["/heap-explorer/dominators"]}>
+      <MemoryRouter initialEntries={["/heap-explorer/query-console"]}>
         <Routes>
           <Route path="*" element={<InvestigationBreadcrumbs />} />
         </Routes>
@@ -22,12 +22,12 @@ describe("InvestigationBreadcrumbs", () => {
 
     const nav = view.getByRole("navigation", { name: /investigation/i });
     expect(nav).toHaveTextContent("Home");
-    expect(nav).toHaveTextContent("Dominator Tree");
+    expect(nav).toHaveTextContent("Query Console");
   });
 
   it("adds an object crumb when objectId is present outside the inspector", () => {
     const view = render(
-      <MemoryRouter initialEntries={["/heap-explorer/dominators?objectId=0xabc"]}>
+      <MemoryRouter initialEntries={["/heap-explorer/query-console?objectId=0xabc"]}>
         <Routes>
           <Route path="*" element={<InvestigationBreadcrumbs />} />
         </Routes>

@@ -26,7 +26,7 @@ export const WORKBENCH_PERSPECTIVES: readonly WorkbenchPerspective[] = [
     id: "dominator-browse",
     name: "Dominator Browse",
     description: "Retained-size tree with object inspection",
-    route: "/heap-explorer/dominators",
+    route: "/workbench",
     panes: ["Dominator tree", "Object inspector", "References"],
   },
   {

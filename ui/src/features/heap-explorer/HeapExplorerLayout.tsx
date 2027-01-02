@@ -34,7 +34,6 @@ export type HeapExplorerOutletContext = {
   };
   resolvedLeakId?: string;
   selectedRowIndex?: number;
-  setSelectedRowIndex: (rowIndex: number | undefined) => void;
 };
 
 export function HeapExplorerLayout() {
@@ -59,14 +58,6 @@ export function HeapExplorerLayout() {
   });
   const [seededSearch, setSeededSearch] = useState<string | undefined>();
   const isCompactLayout = useCompactLayout();
-
-  function handleSelectedRowIndexChange(rowIndex: number | undefined) {
-    setSelectedRowIndex(rowIndex);
-    setObjectId(
-      rowIndex === undefined ? undefined : artifact?.graph.dominators[rowIndex]?.objectId || undefined,
-      "dominators",
-    );
-  }
 
   useEffect(() => {
     const artifactChanged = previousArtifactRef.current !== artifact;
@@ -204,7 +195,6 @@ export function HeapExplorerLayout() {
               selectedObject,
               resolvedLeakId,
               selectedRowIndex,
-              setSelectedRowIndex: handleSelectedRowIndexChange,
             } satisfies HeapExplorerOutletContext}
           />
         </section>

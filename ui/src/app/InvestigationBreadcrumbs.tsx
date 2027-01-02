@@ -7,9 +7,6 @@ function labelForPath(pathname: string): string {
   if (pathname.includes("/object-inspector")) {
     return "Object Inspector";
   }
-  if (pathname.includes("/dominators")) {
-    return "Dominator Tree";
-  }
   if (pathname.includes("/query-console")) {
     return "Query Console";
   }

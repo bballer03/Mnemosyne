@@ -156,14 +156,6 @@ export const uiTestBatches: readonly UiTestBatch[] = [
     ],
   },
   {
-    id: "dominator-explorer",
-    rssCeilingMiB: 512,
-    files: [
-      "src/features/heap-explorer/HeapDominatorPage.test.tsx",
-      "src/features/heap-explorer/components/DominatorExplorerPanel.test.tsx",
-    ],
-  },
-  {
     id: "object-inspector",
     rssCeilingMiB: 512,
     files: ["src/features/heap-explorer/components/ObjectInspectorPanel.test.tsx"],

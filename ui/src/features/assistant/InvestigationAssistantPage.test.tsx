@@ -172,7 +172,7 @@ describe("InvestigationAssistantPage", () => {
     const links = view.getByRole("navigation", { name: /deterministic workbench links/i });
     expect(within(links).getByRole("link", { name: /dashboard/i })).toBeInTheDocument();
     expect(within(links).getByRole("link", { name: /object inspector/i })).toBeInTheDocument();
-    expect(within(links).getByRole("link", { name: /dominators/i })).toBeInTheDocument();
+    expect(within(links).getByRole("link", { name: /workbench/i })).toBeInTheDocument();
     expect(within(links).getByRole("link", { name: /query console/i })).toBeInTheDocument();
   });
 
@@ -399,8 +399,8 @@ describe("InvestigationAssistantPage", () => {
     expect(within(links).getByRole("link", { name: /object inspector/i }).getAttribute("href")).toBe(
       "/heap-explorer/object-inspector",
     );
-    expect(within(links).getByRole("link", { name: /dominators/i }).getAttribute("href")).toBe(
-      "/heap-explorer/dominators",
+    expect(within(links).getByRole("link", { name: /workbench/i }).getAttribute("href")).toBe(
+      "/workbench",
     );
     expect(within(links).getByRole("link", { name: /query console/i }).getAttribute("href")).toBe(
       "/heap-explorer/query-console",

@@ -5,38 +5,34 @@
  *   cargo build --manifest-path ../tauri/session-ops/Cargo.toml --bin mnemosyne-web
  *   DUMP=heap.hprof OBJECTS=54,059 MNEMOSYNE_WEB=path/to/mnemosyne-web bun run test:browser
  *
- * Needs Google Chrome. SCREENSHOT=file.png keeps a picture of the dashboard.
+ * Needs Google Chrome. SCREENSHOT=file.png keeps a picture of the old dashboard.
  *
- * The second test needs no server: ARTIFACT is `analyze --format json` output
- * and DOMINATORS its line, for example "12 of 9515". ARTIFACT_SCREENSHOT keeps
- * a picture of the dominator page.
- *
- * The third test needs BIG, a dump that takes many seconds to open (1 GB), and
+ * The second test needs BIG, a dump that takes many seconds to open (1 GB), and
  * BIG_OBJECTS, its object count as the dashboard writes it.
  * PROGRESS_SCREENSHOT and CANCELLED_SCREENSHOT keep pictures.
  *
- * The fourth test takes DUMP again, and FAILED_SCREENSHOT keeps a picture.
+ * The third test takes DUMP again, and FAILED_SCREENSHOT keeps a picture.
  *
- * The fifth takes DUMP again, and ENRICH_SCREENSHOT keeps a picture.
+ * The fourth takes DUMP again, and ENRICH_SCREENSHOT keeps a picture.
  *
- * The sixth takes DUMP and HUB, the id of an object with more than 100
+ * The fifth takes DUMP and HUB, the id of an object with more than 100
  * referrers, with HUB_REFERRERS, their number as the page writes it.
  * HUB_SCREENSHOT keeps a picture.
  *
- * The seventh takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
+ * The sixth takes DUMP and OBJECTS again, and QUERY_SCREENSHOT keeps a
  * picture.
  *
- * The eighth takes DUMP, OBJECTS and MNEMOSYNE_CLI, the release CLI, and
+ * The seventh takes DUMP, OBJECTS and MNEMOSYNE_CLI, the release CLI, and
  * RUN_QUERY_SCREENSHOT keeps a picture of the app it called from.
  *
- * The ninth takes DUMP, OBJECTS and MNEMOSYNE_CLI, for a dump of 863 classes
+ * The eighth takes DUMP, OBJECTS and MNEMOSYNE_CLI, for a dump of 863 classes
  * (generated-compressed.hprof); WORKBENCH_SCREENSHOT keeps a dark and a light
  * picture.
  *
- * The tenth takes DUMP, OBJECTS, MNEMOSYNE_CLI and MAT_DUMP, MAT's test dump
+ * The ninth takes DUMP, OBJECTS, MNEMOSYNE_CLI and MAT_DUMP, MAT's test dump
  * mat/sun_jdk6_18_x64.hprof; TABLE_SCREENSHOT keeps pictures.
  *
- * The eleventh takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
+ * The tenth takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
  * generated-compressed.hprof; MENU_SCREENSHOT keeps pictures.
  *
  * The fifteenth takes DUMP, OBJECTS, MNEMOSYNE_WEB and MNEMOSYNE_CLI, for
@@ -57,7 +53,6 @@ import { chromium, type Page } from "playwright-core";
 import { count, sharePercent, sizeCell } from "../src/workbench/format";
 
 const { DUMP, OBJECTS, MNEMOSYNE_WEB, SCREENSHOT } = process.env;
-const { ARTIFACT, DOMINATORS, ARTIFACT_SCREENSHOT } = process.env;
 const { BIG, BIG_OBJECTS, PROGRESS_SCREENSHOT, CANCELLED_SCREENSHOT } = process.env;
 
 const CLOSED = "The previous heap was closed; no heap is open.";
@@ -77,13 +72,13 @@ function status(url: URL, path: string, headers: Record<string, string>): Promis
 }
 
 /** An opened heap lands in the workbench. */
-async function opened(page: Page, timeout = 60_000) {
+async function inWorkbench(page: Page, timeout = 60_000) {
   await page.waitForURL("**/workbench", { timeout });
 }
 
 /** The pages not yet replaced are a link away from the workbench. */
 async function openOldViews(page: Page, timeout?: number) {
-  await opened(page, timeout);
+  await inWorkbench(page, timeout);
   await page.getByRole("link", { name: "Old views" }).click();
   await page.waitForURL("**/dashboard**");
 }
@@ -192,8 +187,8 @@ test("the local server serves the UI on a real dump, to its token only", async (
 
     // Going to Home does not open the dump again: the loaded heap stays.
     const analyses = () => commands.filter((command) => command === "run_desktop_analysis").length;
-    await page.getByRole("link", { name: "Dashboard", exact: true }).first().waitFor();
-    await page.goBack();
+    await page.getByRole("link", { name: "Home", exact: true }).first().click();
+    await page.getByRole("link", { name: "New workbench" }).click();
     await page.getByRole("link", { name: "Open or close" }).click();
     await page.getByRole("button", { name: "Open another" }).waitFor();
     await page.waitForTimeout(2_000);
@@ -216,38 +211,6 @@ test("the local server serves the UI on a real dump, to its token only", async (
     await server.exited;
   }
 }, 120_000);
-
-test("the dominator page of an artifact says how many top-level dominators the heap has", async () => {
-  if (!ARTIFACT || !DOMINATORS) {
-    throw new Error("set ARTIFACT and DOMINATORS");
-  }
-  const dist = resolve(import.meta.dir, "../dist");
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(incoming) {
-      const file = Bun.file(dist + new URL(incoming.url).pathname);
-      return new Response((await file.exists()) ? file : Bun.file(`${dist}/index.html`));
-    },
-  });
-  const browser = await chromium.launch({ channel: "chrome" });
-  try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    await page.goto(server.url.href);
-    await page.locator('input[type="file"]').setInputFiles(resolve(ARTIFACT));
-    await page.waitForURL("**/dashboard**", { timeout: 30_000 });
-    await page.getByRole("link", { name: "Heap Explorer" }).first().click();
-    const count = page.getByText(`This artifact holds ${DOMINATORS} top-level dominators.`);
-    await count.waitFor();
-    if (ARTIFACT_SCREENSHOT) {
-      await count.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: resolve(ARTIFACT_SCREENSHOT) });
-    }
-  } finally {
-    await browser.close();
-    server.stop(true);
-  }
-}, 60_000);
 
 test("opening a large dump shows its progress and is cancelled from the UI", async () => {
   if (!BIG || !BIG_OBJECTS || !MNEMOSYNE_WEB) {
@@ -653,7 +616,7 @@ test("the workbench opens a heap in tabs with a side inspector and a status bar"
     const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
 
     // The top bar and the first histogram row.
@@ -745,7 +708,7 @@ test("the workbench table scrolls, sorts, filters, sums, resizes and opens tree 
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(new TextDecoder().decode(first.value).trim());
-      await opened(page);
+      await inWorkbench(page);
     await openHistogram(page);
       await page.locator("tbody tr[aria-selected]").first().waitFor({ timeout: 60_000 });
       await work(page);
@@ -918,7 +881,7 @@ test("the row menu runs the registry's queries on the selected rows", async () =
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1025,7 +988,7 @@ test("the workbench keeps a history and goes back and forward through its tabs",
     const sent = (command: string) => commands().filter((name) => name === command).length;
 
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1113,7 +1076,7 @@ test("the palette and the argument dialog run any query of the registry", async 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -1237,7 +1200,7 @@ test("the workbench is used from the keyboard, copies rows and opens an address"
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     // The links can be pressed once the overview has loaded.
     await page.getByRole("table", { name: "Biggest objects by retained size" }).waitFor({ timeout: 60_000 });
     await page.getByRole("button", { name: "Open histogram" }).press("Enter");
@@ -1400,7 +1363,7 @@ test("the workbench opens on the overview, whose biggest objects are rows with a
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
 
     const active = page.getByRole("tablist", { name: "Results" }).getByRole("tab", { selected: true });
     const bars = page.getByRole("table", { name: "Biggest objects by retained size" });
@@ -1494,7 +1457,7 @@ test("the histogram groups its classes, filters them and shows each row's share 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -1639,7 +1602,7 @@ test("the histogram works out retained sizes on request, as an estimate or exact
       await route.fulfill({ response, body });
     });
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -1772,7 +1735,7 @@ test("an object list opens to what its objects reference and what references the
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (REFERENCES_SCREENSHOT) await page.screenshot({ path: resolve(REFERENCES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -1898,7 +1861,7 @@ test("objects are shown by class, by what they reference and by what references 
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (CLASSES_SCREENSHOT) await page.screenshot({ path: resolve(CLASSES_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -1985,7 +1948,7 @@ test("the inspector says what the selected object is, and its references take th
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await page.getByRole("button", { name: "Open histogram" }).waitFor({ timeout: 60_000 });
     const shot = async (name: string) => {
       if (INSPECTOR_SCREENSHOT) await page.screenshot({ path: resolve(INSPECTOR_SCREENSHOT.replace(/\.png$/, `${name}.png`)) });
@@ -2143,7 +2106,7 @@ test("the dominator tree shows what keeps objects alive, as objects or grouped",
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await page.getByRole("button", { name: "Open dominator tree" }).click({ timeout: 60_000 });
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2278,7 +2241,7 @@ test("selected objects open in the dominator tree, as objects or grouped", async
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2343,7 +2306,7 @@ test("immediate dominators count what directly keeps a set, and each row gives b
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const status = page.getByRole("contentinfo");
     await status.getByText("863 of 863 rows").waitFor({ timeout: 30_000 });
@@ -2431,7 +2394,7 @@ test("paths to GC roots open from a row, and one more is found on request", asyn
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2516,7 +2479,7 @@ test("paths to GC roots leave out the references that are chosen, and are search
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const rows = page.locator("tbody tr[aria-selected]");
     await rows.first().waitFor({ timeout: 60_000 });
@@ -2593,7 +2556,7 @@ test("the shortest paths of a set are merged, shown three ways, and give the obj
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(new TextDecoder().decode(first.value).trim());
-    await opened(page);
+    await inWorkbench(page);
     await openHistogram(page);
     const data = page.locator("tbody tr[aria-selected]");
     const row = (name: string) => data.filter({ has: page.getByTitle(name, { exact: true }) });
@@ -2687,7 +2650,7 @@ test("the retained set of selected objects, plain and with references left out",
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(url.href);
-    await opened(page);
+    await inWorkbench(page);
     const status = page.getByRole("contentinfo");
     const data = page.locator("tbody tr[aria-selected]:visible");
     const rowsOf = (count: number) => `${count.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} rows`;

@@ -21,9 +21,9 @@ describe("ModeRail", () => {
     );
     const rail = within(view.container);
 
-    expect(rail.getByRole("link", { name: "Dominator Tree" })).toHaveAttribute(
+    expect(rail.getByRole("link", { name: "Workbench" })).toHaveAttribute(
       "href",
-      "/heap-explorer/dominators",
+      "/workbench",
     );
     expect(rail.getByRole("link", { name: /object inspector/i })).toHaveAttribute(
       "href",

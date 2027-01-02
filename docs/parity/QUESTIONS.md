@@ -2,6 +2,20 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q99 (2027-01-02) P2-30: what "default screen" means, and which old pages stay
+Choices: (a) `/` stays the start screen (open a dump or import a JSON artifact);
+an opened heap goes to the workbench, which has "Open or close" and "Old views"
+links back. An imported JSON artifact still goes to the dashboard, as the
+workbench needs a heap.
+(b) Only the old dominator page is deleted (P2-14 replaces it). A JSON artifact's
+top dominators can no longer be browsed on a page of their own.
+(c) The other old pages wait for P6-05, as their replacements are not verified:
+dashboard (the only way to leak explain and fix), query console (P5-03), threads
+(P4), artifact explorer (collection, string and classloader analyses, P4),
+compare (P5-04), and the object inspector, which those pages link to by id.
+Reason: deleting them now would take features away; a revert brings (b) back.
+Answer:
+
 ## Q98 (2027-01-02) P2-20, P2-21: retained sets — choices
 Choices: (a) `-xfile path` is read by the command line only. The UI, the local
 server and MCP have no argument that reads a file, so none of them can be made

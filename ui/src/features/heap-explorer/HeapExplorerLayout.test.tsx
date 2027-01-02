@@ -1,6 +1,5 @@
 import "../../test/setup";
 
-import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -88,7 +87,7 @@ describe("HeapExplorerLayout", () => {
   });
 
   it("redirects heap explorer route access back to the loader when no artifact is loaded", () => {
-    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/dominators"] });
+    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/query-console"] });
     const view = render(<RouterProvider router={router} />);
     const page = within(view.container);
 
@@ -105,7 +104,7 @@ describe("HeapExplorerLayout", () => {
       });
     });
 
-    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/dominators"] });
+    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/query-console"] });
     const view = render(<RouterProvider router={router} />);
     const page = within(view.container);
 
@@ -190,7 +189,7 @@ describe("HeapExplorerLayout", () => {
     });
 
     const router = createMemoryRouter(heapExplorerRoutes(), {
-      initialEntries: ["/heap-explorer/dominators?objectId=0xfeedface"],
+      initialEntries: ["/heap-explorer/query-console?objectId=0xfeedface"],
     });
     const view = render(<RouterProvider router={router} />);
 
@@ -198,78 +197,6 @@ describe("HeapExplorerLayout", () => {
       expect(inspectionCalls).toEqual([["0xfeedface", false]]);
     });
     expect(within(view.getByLabelText(/object inspector panel/i)).getByText("com.example.DetachedObject")).toBeInTheDocument();
-  });
-
-  it("recovers normal shared selection after a manual row click from an unmatched objectId entry", async () => {
-    const user = userEvent.setup();
-
-    act(() => {
-      useArtifactStore.setState({
-        artifactName: "fixture.json",
-        loadError: undefined,
-        artifact: createArtifactFixture(),
-      });
-    });
-
-    const router = createMemoryRouter(heapExplorerRoutes(), {
-      initialEntries: ["/heap-explorer/dominators?objectId=0xdoesnotexist"],
-    });
-    const view = render(<RouterProvider router={router} />);
-    const page = within(view.container);
-
-    expect(page.getAllByText(/0xdoesnotexist/i).length).toBeGreaterThan(0);
-    expect(page.getByRole("link", { name: /open query console/i })).toHaveAttribute(
-      "href",
-      "/heap-explorer/query-console?objectId=0xdoesnotexist",
-    );
-
-    await user.click(page.getByRole("button", { name: /select com\.example\.cache 0xdeadbeef/i }));
-
-    expect(page.getAllByText(/com\.example\.Cache/i).length).toBeGreaterThan(0);
-    expect(page.getAllByText(/0xdeadbeef/i).length).toBeGreaterThan(0);
-    expect(useInvestigationStore.getState()).toMatchObject({
-      objectId: "0xdeadbeef",
-      originPane: "dominators",
-    });
-    expect(page.getByRole("link", { name: /open query console/i })).toHaveAttribute(
-      "href",
-      "/heap-explorer/query-console?objectId=0xdeadbeef",
-    );
-  });
-
-  it("lets user row selection override the seeded objectId after route entry", async () => {
-    const user = userEvent.setup();
-
-    act(() => {
-      useArtifactStore.setState({
-        artifactName: "fixture.json",
-        loadError: undefined,
-        artifact: createArtifactFixture(),
-      });
-    });
-
-    const router = createMemoryRouter(heapExplorerRoutes(), {
-      initialEntries: ["/heap-explorer/dominators?objectId=0xcafebabe"],
-    });
-    const view = render(<RouterProvider router={router} />);
-    const page = within(view.container);
-
-    expect(page.getByRole("button", { name: /select com\.example\.workqueue 0xcafebabe/i }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
-
-    await user.click(page.getByRole("button", { name: /select com\.example\.cache 0xdeadbeef/i }));
-
-    expect(page.getByRole("button", { name: /select com\.example\.cache 0xdeadbeef/i }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
-    expect(page.getByRole("button", { name: /select com\.example\.workqueue 0xcafebabe/i }).getAttribute("aria-pressed")).toBe(
-      "false",
-    );
-    expect(page.getByRole("link", { name: /open query console/i })).toHaveAttribute(
-      "href",
-      "/heap-explorer/query-console?objectId=0xdeadbeef",
-    );
   });
 
   it("stacks the heap explorer shell into one column on narrow screens", () => {
@@ -287,7 +214,7 @@ describe("HeapExplorerLayout", () => {
       });
     });
 
-    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/dominators"] });
+    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/query-console"] });
     const view = render(<RouterProvider router={router} />);
     const page = within(view.container);
     const layoutSection = page.getByLabelText(/mode rail/i).parentElement;

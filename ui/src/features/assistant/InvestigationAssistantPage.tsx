@@ -340,7 +340,7 @@ export function InvestigationAssistantPage() {
       <nav aria-label="Deterministic workbench links" style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
         <Link to="/dashboard">Dashboard</Link>
         <Link to="/heap-explorer/object-inspector">Object Inspector</Link>
-        <Link to="/heap-explorer/dominators">Dominators</Link>
+        <Link to="/workbench">Workbench</Link>
         <Link to="/heap-explorer/query-console">Query Console</Link>
         {selectedLeakId ? (
           <>

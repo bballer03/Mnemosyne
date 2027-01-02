@@ -3,7 +3,6 @@ import { Navigate, type RouteObject } from "react-router-dom";
 import { ArtifactLoaderPage } from "../features/artifact-loader/ArtifactLoaderPage";
 import { ArtifactExplorerPage } from "../features/artifact-explorer/ArtifactExplorerPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
-import { HeapDominatorPage } from "../features/heap-explorer/HeapDominatorPage";
 import { HeapExplorerLayout } from "../features/heap-explorer/HeapExplorerLayout";
 import { HeapObjectInspectorPage } from "../features/heap-explorer/HeapObjectInspectorPage";
 import { HeapQueryConsolePage } from "../features/heap-explorer/HeapQueryConsolePage";
@@ -34,8 +33,7 @@ const heapExplorerBranch: RouteObject = {
   path: "/heap-explorer",
   element: <HeapExplorerLayout />,
   children: [
-    { index: true, element: <Navigate to="dominators" replace /> },
-    { path: "dominators", element: <HeapDominatorPage /> },
+    { index: true, element: <Navigate to="query-console" replace /> },
     { path: "object-inspector", element: <HeapObjectInspectorPage /> },
     { path: "query-console", element: <HeapQueryConsolePage /> },
     { path: "threads", element: <HeapThreadsPage /> },
@@ -72,7 +70,7 @@ export function artifactExplorerRoutes(): RouteObject[] {
 
 /**
  * Dashboard cross-nav coverage: dashboard, artifact explorer, and heap
- * dominators (the destinations exercised by DashboardPage tests).
+ * explorer (the destinations exercised by DashboardPage tests).
  */
 export function dashboardRoutes(): RouteObject[] {
   return [

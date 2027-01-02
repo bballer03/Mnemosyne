@@ -114,7 +114,7 @@ describe("HeapThreadsPage", () => {
   it("is reachable via the Threads nav link in the mode rail", () => {
     seedArtifact();
 
-    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/dominators"] });
+    const router = createMemoryRouter(heapExplorerRoutes(), { initialEntries: ["/heap-explorer/query-console"] });
     const view = render(<RouterProvider router={router} />);
 
     expect(view.getByRole("link", { name: /^threads$/i })).toHaveAttribute("href", "/heap-explorer/threads");

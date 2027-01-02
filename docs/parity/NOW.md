@@ -5,9 +5,17 @@ NEXT: BUILD phase=2
 
 **Phase:** 2 (phase 1 passed its gate, number 12)
 **Current row:** none
-**Next three rows:** P2-30, P2-22, P2-23
+**Next three rows:** P2-22, P2-23, P2-29
 **Blocked:** none
 **Waiting for:** nothing
+
+## P2-30 done (workbench is the default)
+- A heap opened anywhere goes to /workbench (`destination` in
+  ArtifactLoaderPage.tsx); the workbench links "Open or close" (/) and "Old views".
+- Old dominator page deleted; the other old pages wait for P6-05 (Q99).
+- Browser tests: `inWorkbench(page)` after `goto`, `openOldViews(page)` for the
+  old pages. All 26: `flock ../heavy.lock bash target/p2-30/browser.sh .`
+- No Rust changed, so the Rust suite was not run.
 
 ## P2-20, P2-21 done (retained sets)
 - core/src/query/paths.rs `retained_through` (-f), `retained_without` (-x); the
@@ -15,7 +23,6 @@ NEXT: BUILD phase=2
 - `-xfile` is read by cli/src/main.rs only (Q98). P2-29: offer field names.
 - Checks: target/p2-20/diff.sh, browser.sh (all 27 tests: `.` under heavy.lock),
   time.py, m.py (ask MAT for a class table).
-- P2-30 (workbench as default) is due: do it next.
 
 ## For phases 3 and 4 (found in P2-20's full run, not touched)
 diff.py fails on the gate dumps, which P2-19's runs left out:
