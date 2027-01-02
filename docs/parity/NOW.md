@@ -1,13 +1,58 @@
 STATE: RUN
-NEXT: GATE phase=2
+NEXT: BUILD phase=2 HARD
 
 # Now
 
-**Phase:** 2 (phase 1 passed its gate, number 12)
+**Phase:** 2 (failed its gate once, number 13; phase 1 passed, number 12)
 **Current row:** none
-**Next three rows:** the phase 2 gate (all 30 rows of phase 2 are verified)
+**Next three rows:** P2-17 with P2-18, P2-23, P2-05 (the fixes below)
 **Blocked:** none
 **Waiting for:** nothing
+
+## Fixes from gate 13 (do these first, in this order; details in the ledger notes)
+1. P2-17, P2-18: a paths tab sticks on "Running…" and locks every query.
+2. P2-23: Ctrl C of a long range has the wrong row order; list rows lose their
+   field names, root kinds and values.
+3. P2-05: the palette finds no class on a fresh heap and cuts the list at 5.
+4. P2-02: the footer counts one object twice.
+5. P2-03: two submenus stay open.
+6. P2-31 (new): name threads and the like as MAT does.
+7. Small, with fix 1: a sort or filter has no Cancel in the UI (P2-25 note).
+8. Then build P1-41, P1-42 and P1-44 (phase 2 rows, still todo) before the next gate.
+
+## Gate 13 (first gate of phase 2, on 262e14d, clean build, empty cache, kept MAT answers): NO-GO
+- Verified 24 of 30 rows; sent back P2-02, P2-03, P2-05, P2-17, P2-18, P2-23;
+  missing: object names (P2-31), and three older phase 2 rows still todo that
+  the last runs passed over: P1-41, P1-42, P1-44.
+- diff.py, 27 reference and gate dumps, both modes: every phase 2 section equal.
+  mat_rows.py (only the two known MAT faults) and values.py (only MAT's
+  sign-extended Latin-1 in 2 strings) as before. Rust 956, session 70, pytests 15,
+  UI tests and build, clippy (stable), fmt pass. cancel-sort.py (0.2 s),
+  progress.py and time.py hold.
+- Browser: 29 of 30; the large-dump cancel took 2.9 s beside diff.py and loop B,
+  then 260, 85 and 89 ms in three runs of its own (limit 1.5 s).
+- New dump: JDK 17, serial GC, no compressed pointers, extreme field values,
+  shadowed fields, reference chains (target/gate13-new/Gate13.java). Equal to MAT.
+- Walkthrough: the overview gives the biggest object (a Thread, 30%) and Paths to
+  GC roots shows it is a thread root. Stuck at: which thread (no name, P2-31);
+  two submenus open at once; attribute names cut with "…" in the inspector.
+- Worst: (1) the stuck paths tab; (2) the copied selection is in the wrong order
+  and drops names; (3) class search in the palette and unnamed threads.
+- No MAT code or text found in the phase (read by the reviewer). No replaced code
+  left beyond what P6-05 already lists.
+- Time and peak memory, Mnemosyne against MAT: 1 GB 10.7, 11.6 and 11.5 s /
+  1184 MB against 44 s / 1267 MB; 206 MB 1.9 s / 262 MB against 10.4 s / 1054 MB.
+  Loop B was running (load average about 5). Gate 12 saw 9.4 to 10.2 s on 1 GB:
+  time it again at the next gate.
+
+## For phases 3 and 4 (seen at gate 13, rows not touched)
+- `cargo +1.101 clippy` fails: core/src/query/collections.rs:637
+  `chunks_exact_to_as_chunks` (from P4-11). CI uses stable, so CI will fail too.
+- diff.py --keep-unreachable differs on gate4, gate4-longchain, gate10 and
+  gate11: collections grouped by size, collection fill, map collision and array
+  fill ratio (MAT has one object more in a row). Default mode is equal.
+- gate10, gate11: thread overview and details (non-ASCII names); gate10 with
+  --keep-unreachable: top components. Noted since P2-20.
 
 ## P2-28 done (merged paths keep their search)
 - core `KeptPaths` (paths.rs), one slot in `QueryStore`, cleared with it. The
@@ -73,7 +118,7 @@ NEXT: GATE phase=2
 - Checks: target/p2-20/diff.sh, browser.sh (all 27 tests: `.` under heavy.lock),
   time.py, m.py (ask MAT for a class table).
 
-## For phases 3 and 4 (found in P2-20's full run, not touched)
+## Found in P2-20's full run
 diff.py fails on the gate dumps, which P2-19's runs left out:
 - gate10, gate11, both modes: thread overview and details, non-ASCII thread
   names: MAT's side shows `\uXXXX`, ours the characters.

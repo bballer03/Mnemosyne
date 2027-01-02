@@ -2,6 +2,42 @@
 
 Newest first. Write after "Answer:". The next run applies it.
 
+## Q105 (2027-01-02) Gate 13: are MAT's object names part of phase 2?
+
+Choice: yes, new row P2-31. MAT writes a thread's name beside it and the
+phase 2 screens show none, which is what stopped the gate's walkthrough.
+Answer:
+
+## Owner note 4 (2027-01-02) Rows that the plan missed
+**Question:** which old pages and platforms have no row yet?
+Answer: Add these rows to the ledger, all with area ui so that loop A takes them,
+then mark this applied. If a gate is running, add them after it. They are new
+rows, not gate findings. No page in the old look may be left at the end.
+Phase 3:
+- P3-510 Start screen in the workbench style, at `/`: open a dump, recent dumps,
+  progress and cancel while one opens, importing a JSON artifact, and clear errors.
+  Target: docs/parity/design/Start.png and States.png.
+Phase 4:
+- P4-510 Flame graph as a workbench tab, opened from the palette and the row menu.
+- P4-511 Policy check (ci-check) as a workbench tab: choose a policy file, see which
+  rules pass or fail, and open the rows behind a failed rule.
+- P4-512 What the old leak pages could do and the workbench cannot yet (explain,
+  source map, fix): a place beside the selection, labelled as advice. Share parts
+  with P6-02 and P6-03 and narrow those rows if this covers them.
+- P4-513 CI builds and tests the workspace, session-ops and the desktop app on
+  windows-latest. Watch for memory maps, replacing an index that is open, paths,
+  temporary files and long names. Fix what fails, never skip a test to pass.
+- P4-514 That CI job also uploads the unsigned portable Windows zip as a build
+  artifact of the pull request, after starting the program once on the runner and
+  opening a small dump with it. Do not publish a release and do not push a tag.
+Phase 6:
+- P6-05 also needs these to be done first, and then deletes `Old views`.
+- P6-510 The owner tries the Windows zip on his own PC. Write the exact steps and
+  where to download it in QUESTIONS.md. This row stays blocked until he answers.
+For rows without a picture, follow design/README.md: shared table or tree, same
+toolbar, same inspector, no new layout.
+Applied 2027-01-02 (gate 13): rows P3-510, P4-510 to P4-514 and P6-510 added; P6-05 noted.
+
 ## Q104 (2027-01-02) P2-28: which merged paths are kept, and for how long
 
 Choice: the session keeps the paths of the last search only, for its set and
